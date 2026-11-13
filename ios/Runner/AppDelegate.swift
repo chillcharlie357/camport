@@ -121,6 +121,14 @@ private final class TransferBackgroundBridge: NSObject, FlutterPlugin {
         if opened { result(nil) }
         else { self.fail(result, "settings_unavailable", "iOS could not open app settings; join the camera Wi-Fi in Settings") }
       }
+    case "joinCameraWifi":
+      // iOS has no public, unentitled API to join an arbitrary WPA network the
+      // way Android's WifiNetworkSpecifier does. Keep the scanner, but point the
+      // user to Settings for the actual Wi-Fi join, then continue discovery.
+      result([
+        "connected": false,
+        "message": "iOS 不支持应用自动加入相机 Wi-Fi；请在系统设置中手动连接相机网络后，返回继续发现相机。",
+      ])
     default:
       result(FlutterMethodNotImplemented)
     }
@@ -128,7 +136,7 @@ private final class TransferBackgroundBridge: NSObject, FlutterPlugin {
 
   private func beginTask() -> Bool {
     if task != .invalid { return true }
-    task = UIApplication.shared.beginBackgroundTask(withName: "Finish Sony PTP/IP transfer") { [weak self] in
+    task = UIApplication.shared.beginBackgroundTask(withName: "Finish camera PTP/IP transfer") { [weak self] in
       guard let self = self else { return }
       self.signalBudgetExpired()
       // The expiration handler runs on the main thread. Never wait for Dart's

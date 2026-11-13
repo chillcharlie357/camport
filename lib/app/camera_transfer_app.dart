@@ -2,9 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
-import '../data/adapters/fixture_camera_adapter.dart';
 import '../features/connection/connect_screen.dart';
-import '../features/gallery/gallery_screen.dart';
 import '../features/import_queue/import_queue_screen.dart';
 import 'app_runtime.dart';
 import 'app_theme.dart';
@@ -128,20 +126,15 @@ class _ConnectHome extends StatelessWidget {
     MaterialPageRoute(builder: (_) => ConnectScreen(runtime: runtime)),
   );
 
+  void _scanConnect(BuildContext context) => Navigator.of(context).push<void>(
+    MaterialPageRoute(
+      builder: (_) => ConnectScreen(runtime: runtime, scanOnOpen: true),
+    ),
+  );
+
   void _openQueue(BuildContext context) => Navigator.of(context).push<void>(
     MaterialPageRoute(builder: (_) => ImportQueueScreen(runtime: runtime)),
   );
-
-  void _openFixtureGallery(BuildContext context) {
-    Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => GalleryScreen(
-          adapter: FixtureCameraAdapter(),
-          cameraName: '本地示例 · 不会导入',
-        ),
-      ),
-    );
-  }
 
   @override
   Widget build(BuildContext context) {
@@ -169,38 +162,11 @@ class _ConnectHome extends StatelessWidget {
                       children: [
                         _TopBar(onOpenQueue: () => _openQueue(context)),
                         SizedBox(height: isCompact ? 36 : 56),
-                        if (isCompact)
-                          _MainContent(
-                            runtime: runtime,
-                            onConnect: () => _connect(context),
-                            onOpenPreview: () => _openFixtureGallery(context),
-                          )
-                        else
-                          Row(
-                            crossAxisAlignment: CrossAxisAlignment.center,
-                            children: [
-                              Expanded(
-                                flex: 6,
-                                child: _MainContent(
-                                  runtime: runtime,
-                                  onConnect: () => _connect(context),
-                                  onOpenPreview: () =>
-                                      _openFixtureGallery(context),
-                                ),
-                              ),
-                              const SizedBox(width: 64),
-                              const Expanded(
-                                flex: 5,
-                                child: _TransferProfile(),
-                              ),
-                            ],
-                          ),
-                        if (isCompact) ...[
-                          const SizedBox(height: 36),
-                          const _TransferProfile(),
-                        ],
-                        const SizedBox(height: 40),
-                        const _Footer(),
+                        _MainContent(
+                          runtime: runtime,
+                          onConnect: () => _connect(context),
+                          onScanConnect: () => _scanConnect(context),
+                        ),
                       ],
                     ),
                   ),
@@ -229,24 +195,13 @@ class _TopBar extends StatelessWidget {
           child: Icon(Icons.photo_camera_outlined, color: colors.primary),
         ),
         const SizedBox(width: 10),
-        Text('相机导入', style: Theme.of(context).textTheme.titleMedium),
+        Text('CamPort', style: Theme.of(context).textTheme.titleMedium),
         const Spacer(),
         TextButton.icon(
           onPressed: onOpenQueue,
           icon: const Icon(Icons.downloading_outlined, size: 18),
           label: const Text('导入队列'),
         ),
-        if (MediaQuery.sizeOf(context).width >= 480)
-          Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                'Sony 相机',
-                style: Theme.of(context).textTheme.bodySmall
-                    ?.copyWith(color: colors.onSurfaceVariant),
-              ),
-            ],
-          ),
       ],
     );
   }
@@ -256,16 +211,15 @@ class _MainContent extends StatelessWidget {
   const _MainContent({
     required this.runtime,
     required this.onConnect,
-    required this.onOpenPreview,
+    required this.onScanConnect,
   });
 
   final AppRuntime runtime;
   final VoidCallback onConnect;
-  final VoidCallback onOpenPreview;
+  final VoidCallback onScanConnect;
 
   @override
   Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
     final compact = MediaQuery.sizeOf(context).width < 720;
 
@@ -273,27 +227,14 @@ class _MainContent extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
-          'Sony ZV-E10',
-          style: textTheme.labelLarge?.copyWith(color: colors.primary),
-        ),
-        const SizedBox(height: 12),
-        Text(
           '导入相机照片',
           style: compact ? textTheme.headlineMedium : textTheme.displaySmall,
-        ),
-        const SizedBox(height: 16),
-        ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 470),
-          child: Text(
-            '连接相机 Wi-Fi，浏览真实文件并导入原片。未完成的任务会保存在导入队列中。',
-            style: textTheme.bodyLarge,
-          ),
         ),
         const SizedBox(height: 24),
         _CameraCard(
           runtime: runtime,
           onConnect: onConnect,
-          onOpenPreview: onOpenPreview,
+          onScanConnect: onScanConnect,
         ),
       ],
     );
@@ -304,17 +245,18 @@ class _CameraCard extends StatelessWidget {
   const _CameraCard({
     required this.runtime,
     required this.onConnect,
-    required this.onOpenPreview,
+    required this.onScanConnect,
   });
 
   final AppRuntime runtime;
   final VoidCallback onConnect;
-  final VoidCallback onOpenPreview;
+  final VoidCallback onScanConnect;
 
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
+    final profile = runtime.connected ? runtime.profile : null;
 
     return Card(
       child: Padding(
@@ -346,11 +288,9 @@ class _CameraCard extends StatelessWidget {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        runtime.profile?.displayName ?? 'ZV-E10',
+                        profile?.displayName ?? '未连接相机',
                         style: textTheme.titleLarge,
                       ),
-                      const SizedBox(height: 4),
-                      Text('一代机型 · Wi-Fi', style: textTheme.bodyMedium),
                     ],
                   ),
                 ),
@@ -364,9 +304,9 @@ class _CameraCard extends StatelessWidget {
             SizedBox(
               width: double.infinity,
               child: FilledButton.icon(
-                onPressed: onConnect,
-                icon: const Icon(Icons.wifi_tethering_rounded, size: 19),
-                label: Text(runtime.connected ? '管理连接与浏览图库' : '连接相机'),
+                onPressed: onScanConnect,
+                icon: const Icon(Icons.qr_code_scanner, size: 19),
+                label: const Text('扫码连接'),
               ),
             ),
             const SizedBox(height: 10),
@@ -374,9 +314,9 @@ class _CameraCard extends StatelessWidget {
               width: double.infinity,
               height: 52,
               child: OutlinedButton.icon(
-                onPressed: onOpenPreview,
-                icon: const Icon(Icons.photo_library_outlined, size: 19),
-                label: const Text('查看示例图库（不会导入）'),
+                onPressed: onConnect,
+                icon: const Icon(Icons.wifi_tethering_rounded, size: 19),
+                label: Text(runtime.connected ? '管理连接与浏览图库' : '连接相机'),
               ),
             ),
           ],
@@ -420,109 +360,6 @@ class _ConnectionStatus extends StatelessWidget {
           ],
         ),
       ),
-    );
-  }
-}
-
-class _TransferProfile extends StatelessWidget {
-  const _TransferProfile();
-
-  @override
-  Widget build(BuildContext context) {
-    final textTheme = Theme.of(context).textTheme;
-    final compact = MediaQuery.sizeOf(context).width < 720;
-
-    return Container(
-      width: double.infinity,
-      padding: EdgeInsets.all(compact ? 18 : 22),
-      decoration: BoxDecoration(
-        color: AppTheme.surface,
-        border: Border.all(color: AppTheme.line),
-        borderRadius: BorderRadius.circular(12),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text('支持的文件', style: textTheme.titleLarge),
-          const SizedBox(height: 16),
-          const Divider(height: 1),
-          const SizedBox(height: 4),
-          _FormatLine(label: '照片', formats: 'RAW  ·  JPEG'),
-          const Divider(height: 1),
-          _FormatLine(label: '视频', formats: 'MP4  ·  MTS'),
-          const Divider(height: 1),
-          const SizedBox(height: 14),
-          Text('原文件导入，不缩小、不转码。', style: textTheme.bodyMedium),
-        ],
-      ),
-    );
-  }
-}
-
-class _FormatLine extends StatelessWidget {
-  const _FormatLine({required this.label, required this.formats});
-
-  final String label;
-  final String formats;
-
-  @override
-  Widget build(BuildContext context) {
-    return Semantics(
-      label: '$label：$formats',
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          final largeText = MediaQuery.textScalerOf(context).scale(16) >= 20;
-          if (constraints.maxWidth < 300 || largeText) {
-            return Padding(
-              padding: const EdgeInsets.symmetric(vertical: 8),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(label, style: Theme.of(context).textTheme.bodyMedium),
-                  const SizedBox(height: 4),
-                  Text(formats, style: Theme.of(context).textTheme.titleMedium),
-                ],
-              ),
-            );
-          }
-
-          return SizedBox(
-            height: 48,
-            child: Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    label,
-                    style: Theme.of(context).textTheme.bodyMedium,
-                  ),
-                ),
-                Text(formats, style: Theme.of(context).textTheme.titleMedium),
-              ],
-            ),
-          );
-        },
-      ),
-    );
-  }
-}
-
-class _Footer extends StatelessWidget {
-  const _Footer();
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-
-    return Row(
-      children: [
-        Expanded(
-          child: Text(
-            '通过 Smartphone Connect / Send to Smartphone 连接。相机原片和已完成的本地文件不会因取消任务而删除。',
-            style: Theme.of(context).textTheme.bodySmall
-                ?.copyWith(color: colors.onSurfaceVariant),
-          ),
-        ),
-      ],
     );
   }
 }

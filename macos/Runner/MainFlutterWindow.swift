@@ -79,7 +79,7 @@ private final class TransferBackgroundBridge {
       if activity == nil {
         activity = ProcessInfo.processInfo.beginActivity(
           options: [.userInitiated, .idleSystemSleepDisabled],
-          reason: "Import Sony camera files over PTP/IP")
+          reason: "Import camera files over PTP/IP")
       }
       result(["message": "Idle system sleep is prevented during this transfer. Explicit sleep or quitting can interrupt it; the Dart queue must persist progress."])
     case "update":
@@ -108,6 +108,13 @@ private final class TransferBackgroundBridge {
       let url = FileManager.default.fileExists(atPath: modern.path) ? modern : legacy
       if NSWorkspace.shared.open(url) { result(nil) }
       else { fail(result, "settings_unavailable", "macOS could not open System Settings; open Wi-Fi settings manually") }
+    case "joinCameraWifi":
+      // macOS has no public API to join an arbitrary WPA network on demand.
+      // Keep the scanner, but direct the user to join the camera Wi-Fi manually.
+      result([
+        "connected": false,
+        "message": "macOS 不支持应用自动加入相机 Wi-Fi；请在系统 Wi-Fi 设置中手动连接相机网络后，返回继续发现相机。",
+      ])
     default:
       result(FlutterMethodNotImplemented)
     }

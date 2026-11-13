@@ -9,6 +9,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../data/local/thumbnail_disk_cache.dart';
 import '../data/adapters/camera_session_factory.dart';
+import '../data/sony/sony_qr.dart';
 import '../domain/models/camera_capabilities.dart';
 import '../domain/models/camera_file.dart';
 import '../domain/models/camera_page.dart';
@@ -55,7 +56,7 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
       supportDirectory: await getApplicationSupportDirectory(),
       cacheDirectory: await getApplicationCacheDirectory(),
       importDirectory: Directory(
-        '${(await getApplicationDocumentsDirectory()).path}/Sony Imports',
+        '${(await getApplicationDocumentsDirectory()).path}/CamPort Imports',
       ),
     );
     try {
@@ -88,7 +89,9 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
   Future<CameraProfile>? _connecting;
   Future<void> _writes = Future.value();
   String? _lastProfileId;
+  String? _cameraWifiGateway;
   int _generation = 0;
+  int _discoveryGeneration = 0;
   int connectionEpoch = 0;
   bool _closed = false;
   bool _autoResume = false;
@@ -112,6 +115,60 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   File get _settings => File('${supportDirectory.path}/runtime.json');
+
+  Future<Map<String, Object?>> _prepareCameraNetwork({
+    String? expectedGateway,
+  }) async {
+    late final Map<String, Object?> network;
+    try {
+      network = await background.prepareNetwork().timeout(
+        const Duration(seconds: 15),
+      );
+    } on TimeoutException {
+      _cameraWifiGateway = null;
+      try {
+        await background.releaseNetwork();
+      } catch (cleanupError) {
+        debugPrint('CamPort runtime: route cleanup failed: $cleanupError');
+      }
+      throw const CameraWifiUnavailableException('连接相机 Wi-Fi 超时，请重新扫描相机二维码。');
+    }
+    networkMessage = network['message'] as String?;
+    if (network['connected'] != true) {
+      final failure = CameraWifiUnavailableException(
+        networkMessage ?? '相机 Wi-Fi 已断开，请重新扫码连接。',
+      );
+      _cameraWifiGateway = null;
+      try {
+        await background.releaseNetwork();
+      } catch (cleanupError) {
+        debugPrint('CamPort runtime: route cleanup failed: $cleanupError');
+      }
+      throw failure;
+    }
+    final actualGateway = network['host'];
+    if (expectedGateway != null && actualGateway != expectedGateway) {
+      debugPrint(
+        'CamPort runtime: camera route mismatch expected=$expectedGateway actual=${actualGateway ?? 'unknown'}',
+      );
+      _cameraWifiGateway = null;
+      try {
+        await background.releaseNetwork();
+      } catch (cleanupError) {
+        debugPrint('CamPort runtime: route cleanup failed: $cleanupError');
+      }
+      throw const CameraWifiUnavailableException(
+        '手机当前连接的不是相机 Wi-Fi，请重新扫描相机二维码。',
+      );
+    }
+    return network;
+  }
+
+  /// Releases the process Wi-Fi binding and forgets the transient QR route.
+  Future<void> releaseCameraNetwork() async {
+    _cameraWifiGateway = null;
+    await background.releaseNetwork();
+  }
 
   Future<void> _initialize() async {
     await supportDirectory.create(recursive: true);
@@ -217,35 +274,96 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<void> search() async {
     if (discovering || connecting || queue.isRunning) return;
+    final generation = ++_discoveryGeneration;
+    final stopwatch = Stopwatch()..start();
     discovering = true;
     error = null;
     endpoints = const [];
     _notify();
     try {
-      final network = await background.prepareNetwork().timeout(
-        const Duration(seconds: 15),
+      debugPrint('CamPort discovery: prepare network');
+      final network = await _prepareCameraNetwork(
+        expectedGateway: _cameraWifiGateway,
       );
+      if (generation != _discoveryGeneration) return;
       networkMessage = network['message'] as String?;
+      debugPrint(
+        'CamPort discovery: network connected=${network['connected']} host=${network['host'] ?? 'none'}',
+      );
       if (network['connected'] != true) {
         throw StateError(networkMessage ?? '请先连接相机 Wi-Fi');
       }
-      endpoints = await sessionRegistry.discover();
+      final found = await sessionRegistry.discover();
+      if (generation != _discoveryGeneration) return;
+      endpoints = found;
+      debugPrint('CamPort discovery: found ${endpoints.length} camera(s)');
       if (endpoints.isEmpty) {
         error = StateError('没有发现相机；请确认智能手机连接模式，或手动输入相机 IP');
       }
     } catch (e) {
+      debugPrint('CamPort discovery failed: $e');
       error = e;
     } finally {
       discovering = false;
-      if (!connected && !queue.isRunning && !connecting) {
+      if (!connected &&
+          !queue.isRunning &&
+          !connecting &&
+          endpoints.isEmpty &&
+          _cameraWifiGateway == null) {
         try {
+          debugPrint('CamPort discovery: releasing network; no camera found');
           await background.releaseNetwork();
         } catch (failure) {
           error ??= failure;
         }
+      } else if (!connected && endpoints.isNotEmpty) {
+        debugPrint(
+          'CamPort discovery: retaining camera Wi-Fi route for connection',
+        );
       }
+      debugPrint(
+        'CamPort discovery: finished endpoints=${endpoints.length} elapsed=${stopwatch.elapsedMilliseconds}ms error=${error ?? 'none'}',
+      );
       _notify();
     }
+  }
+
+  /// Joins a camera Wi-Fi network from scanned QR credentials. After a
+  /// successful join, the caller should invoke [search] to discover and then
+  /// handshake with the camera.
+  Future<Map<String, Object?>> joinCameraWifi(
+    CameraWifiCredential credential,
+  ) async {
+    if (discovering || connecting || queue.isRunning) {
+      throw StateError('正在连接或导入，请先完成当前操作再扫码');
+    }
+    // A new QR attempt supersedes any route identity from a previous scan.
+    _cameraWifiGateway = null;
+    networkMessage = null;
+    error = null;
+    _notify();
+    late final Map<String, Object?> result;
+    try {
+      result = await background.joinCameraWifi(
+        ssid: credential.ssid,
+        password: credential.password,
+        security: credential.security,
+      );
+    } catch (_) {
+      try {
+        await background.releaseNetwork();
+      } catch (cleanupError) {
+        debugPrint('CamPort runtime: QR route cleanup failed: $cleanupError');
+      }
+      rethrow;
+    }
+    final gateway = result['host'];
+    _cameraWifiGateway = result['connected'] == true && gateway is String
+        ? gateway
+        : null;
+    networkMessage = result['message'] as String?;
+    _notify();
+    return result;
   }
 
   Future<CameraProfile> connectProfile(CameraProfile target) =>
@@ -268,22 +386,35 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
       );
     }
     if (connected && profile?.id == target.id) return Future.value(profile!);
+    var connectTarget = target;
+    final cameraGateway = _cameraWifiGateway;
+    if (cameraGateway != null &&
+        target.connectionConfiguration['host'] == cameraGateway) {
+      connectTarget = CameraProfile(
+        id: target.id,
+        displayName: target.displayName,
+        model: target.model,
+        firmware: target.firmware,
+        connectionKind: target.connectionKind,
+        connectionConfiguration: {
+          ...target.connectionConfiguration,
+          'cameraWifiGateway': cameraGateway,
+        },
+      );
+    }
     final generation = ++_generation;
-    final operation = _connect(target, generation, forTransfer: forTransfer)
-        .catchError((Object failure, StackTrace stack) async {
-          // A failed explicit connection should not retain a process-wide
-          // camera Wi-Fi binding. The queue owns its network lease while it
-          // is running, and cancellation has its own cleanup path.
-          if (!_closed &&
-              generation == _generation &&
-              !queue.isRunning &&
-              !connected) {
-            try {
-              await background.releaseNetwork();
-            } catch (_) {
-              // Preserve the original connection error for the UI.
-            }
-          }
+    final operation =
+        _connectWithStorageRetry(
+          connectTarget,
+          generation,
+          forTransfer: forTransfer,
+        ).catchError((Object failure, StackTrace stack) async {
+          debugPrint(
+            'CamPort runtime: connection failed camera=${connectTarget.model ?? connectTarget.displayName}: $failure',
+          );
+          // Keep the explicitly joined camera route while the connection UI
+          // offers retry. It is released when that route is left, or when the
+          // user starts a fresh QR join.
           Error.throwWithStackTrace(failure, stack);
         });
     _connecting = operation;
@@ -296,17 +427,50 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
     });
   }
 
+  Future<CameraProfile> _connectWithStorageRetry(
+    CameraProfile target,
+    int generation, {
+    required bool forTransfer,
+  }) async {
+    try {
+      return await _connect(target, generation, forTransfer: forTransfer);
+    } on CameraStorageUnavailableException catch (error) {
+      debugPrint(
+        'CamPort runtime: camera session is ready but storage is empty; retrying once after 2s: $error',
+      );
+      await Future<void>.delayed(const Duration(seconds: 2));
+      if (_closed || generation != _generation) throw StateError('连接已取消');
+      return _connect(target, generation, forTransfer: forTransfer);
+    }
+  }
+
   Future<CameraProfile> _connect(
     CameraProfile target,
     int generation, {
     required bool forTransfer,
   }) async {
     error = null;
-    final network = await background.prepareNetwork().timeout(
-      const Duration(seconds: 15),
+    final host = target.connectionConfiguration['host'] ?? 'unknown';
+    final port = target.connectionConfiguration['port'] ?? '15740';
+    debugPrint(
+      'CamPort runtime: preparing network for ${target.model ?? target.displayName} at $host:$port',
+    );
+    final configuredGateway =
+        target.connectionConfiguration['cameraWifiGateway'];
+    final expectedGateway =
+        configuredGateway ??
+        (_cameraWifiGateway != null &&
+                target.connectionConfiguration['host'] == _cameraWifiGateway
+            ? _cameraWifiGateway
+            : null);
+    final network = await _prepareCameraNetwork(
+      expectedGateway: expectedGateway,
     );
     if (_closed || generation != _generation) throw StateError('连接已取消');
     networkMessage = network['message'] as String?;
+    debugPrint(
+      'CamPort runtime: network ready=${network['connected']} host=${network['host'] ?? 'unknown'}',
+    );
     if (network['connected'] != true) {
       throw StateError(networkMessage ?? '请先连接相机 Wi-Fi');
     }
@@ -319,11 +483,17 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
     if (_closed || generation != _generation) throw StateError('连接已取消');
     _adapter = null;
     final adapter = sessionRegistry.create(target, _guid);
+    debugPrint(
+      'CamPort runtime: adapter=${sessionRegistry.adapterId(target)} created',
+    );
     _opening = adapter;
     CameraProfile? previousProfile;
     final previousLastId = _lastProfileId;
     try {
       final result = await adapter.connect(target);
+      debugPrint(
+        'CamPort runtime: adapter connected model=${result.model ?? result.displayName}',
+      );
       if (sessionRegistry.adapterId(result) !=
           sessionRegistry.adapterId(target)) {
         throw StateError('相机适配器标识发生变化，请重新连接');
@@ -347,9 +517,11 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
       _adapter = adapter;
       _opening = null;
       connectionEpoch++;
+      debugPrint('CamPort runtime: profile persisted; session ready');
       _notify();
       return result;
     } catch (e) {
+      debugPrint('CamPort runtime: adapter connection failed: $e');
       await adapter.close();
       if (identical(_adapter, adapter)) _adapter = null;
       if (identical(_opening, adapter)) _opening = null;
@@ -459,6 +631,10 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
 
   void _backgroundEvent(BackgroundTransferEvent event) {
     if (_closed) return;
+    if (event == BackgroundTransferEvent.networkLost) {
+      unawaited(_handleCameraNetworkLost());
+      return;
+    }
     if (event == BackgroundTransferEvent.resumeRequested) {
       if (_autoResume && _lifecyclePaused) {
         unawaited(_resumeAfterLifecyclePause());
@@ -487,6 +663,45 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
+  Future<void> _handleCameraNetworkLost() async {
+    ++_generation;
+    ++_discoveryGeneration;
+    _cameraWifiGateway = null;
+    endpoints = const [];
+    error = const CameraWifiUnavailableException('相机 Wi-Fi 已断开，请重新扫码连接相机。');
+    final opening = _opening;
+    final active = _adapter;
+    _opening = null;
+    _adapter = null;
+    connectionEpoch++;
+    _notify();
+    try {
+      await opening?.close();
+    } catch (failure) {
+      debugPrint(
+        'CamPort runtime: closing interrupted session failed: $failure',
+      );
+    }
+    if (!identical(active, opening)) {
+      try {
+        await active?.close();
+      } catch (failure) {
+        debugPrint(
+          'CamPort runtime: closing interrupted session failed: $failure',
+        );
+      }
+    }
+    if (queue.isRunning) {
+      _lifecyclePaused = false;
+      try {
+        await queue.pause();
+      } catch (failure) {
+        error = failure;
+        _notify();
+      }
+    }
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed && _autoResume) {
@@ -504,22 +719,30 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<void> cancelConnection() async {
-    if (_connecting == null) return;
-    ++_generation;
     final pending = _connecting;
+    final hasWork = pending != null || discovering;
+    if (!hasWork) {
+      await releaseCameraNetwork();
+      return;
+    }
+    ++_generation;
+    ++_discoveryGeneration;
+    endpoints = const [];
     Object? cleanupError;
     try {
       await _opening?.close();
       // Release also cancels a platform permission/network request in progress.
       // Do this before awaiting the Dart connection so cancellation is prompt.
-      if (!connected && !queue.isRunning) await background.releaseNetwork();
+      if (!connected && !queue.isRunning) await releaseCameraNetwork();
     } catch (failure) {
       cleanupError = failure;
     }
-    try {
-      await pending;
-    } catch (_) {
-      // The caller of connectProfile receives the cancellation error.
+    if (pending != null) {
+      try {
+        await pending;
+      } catch (_) {
+        // The caller of connectProfile receives the cancellation error.
+      }
     }
     _opening = null;
     _notify();
@@ -534,7 +757,7 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
     _opening = null;
     await _adapter?.close();
     _adapter = null;
-    await background.releaseNetwork();
+    await releaseCameraNetwork();
     _notify();
   }
 
@@ -550,7 +773,7 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
     await _adapter?.close();
     try {
       await background.stop();
-      await background.releaseNetwork();
+      await releaseCameraNetwork();
     } catch (_) {
       /* Native process cleanup is idempotent. */
     }

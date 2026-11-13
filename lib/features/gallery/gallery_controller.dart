@@ -145,6 +145,8 @@ final class GalleryController extends ChangeNotifier {
   Future<void> loadFiles() async {
     if (_isDisposed) return;
 
+    final stopwatch = Stopwatch()..start();
+    debugPrint('CamPort gallery: first page load started');
     final requestGeneration = ++_requestGeneration;
     _isLoading = true;
     _loadError = null;
@@ -159,9 +161,15 @@ final class GalleryController extends ChangeNotifier {
       _nextCursor = page.nextCursor;
       _identities = photoIdentities(_files, cameraId: cameraId);
       _reconcileSelection();
+      debugPrint(
+        'CamPort gallery: first page loaded files=${page.items.length} hasMore=${page.nextCursor != null} elapsed=${stopwatch.elapsedMilliseconds}ms',
+      );
     } catch (error) {
       if (!_isCurrentRequest(requestGeneration)) return;
       _loadError = error;
+      debugPrint(
+        'CamPort gallery: first page failed after ${stopwatch.elapsedMilliseconds}ms: $error',
+      );
     } finally {
       if (_isCurrentRequest(requestGeneration)) {
         _isLoading = false;

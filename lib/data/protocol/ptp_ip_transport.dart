@@ -3,6 +3,8 @@ import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart';
+
 import 'ptp_codec.dart';
 
 class PtpResponse {
@@ -69,7 +71,11 @@ class PtpIpTransport {
     final c = _Link(timeout);
     _link = c;
     try {
+      debugPrint('CamPort PTP/IP: opening command socket $host:$port');
       c.command = await _open(c, host, port);
+      debugPrint(
+        'CamPort PTP/IP: command socket connected; sending InitCommandReq',
+      );
       await c.command!.write(
         _packet(1, [
           ...guid,
@@ -86,6 +92,9 @@ class PtpIpTransport {
       final bytes = await c.command!.read(ack.body);
       final reader = PtpReader(bytes);
       final connectionId = reader.uint32();
+      debugPrint(
+        'CamPort PTP/IP: InitCommandAck accepted connectionId=$connectionId',
+      );
       // 16-byte responder GUID is opaque. Friendly name is NUL-terminated,
       // unlike a length-prefixed PTP dataset string.
       final view = ByteData.sublistView(bytes);
@@ -102,6 +111,7 @@ class PtpIpTransport {
       if (view.getUint32(bytes.length - 4, Endian.little) != 0x10000) {
         throw const FormatException('Unsupported PTP/IP version');
       }
+      debugPrint('CamPort PTP/IP: opening event socket $host:$port');
       c.event = await _open(c, host, port);
       await c.event!.write(_packet(3, ptpPackUint32(connectionId)));
       final eventAck = await _header(c.event!);
@@ -113,12 +123,14 @@ class PtpIpTransport {
         throw const FormatException('Unsolicited command packet');
       }
       c.initialized = true;
+      debugPrint('CamPort PTP/IP: InitEventAck accepted; transport ready');
       unawaited(_events(c));
       final interval = keepAliveInterval;
       if (interval != null) {
         c.keepAlive = Timer.periodic(interval, (_) => unawaited(_probe(c)));
       }
     } catch (error, stack) {
+      debugPrint('CamPort PTP/IP: initialization failed: $error\n$stack');
       c.fail(error, stack);
       rethrow;
     }

@@ -233,4 +233,53 @@ void main() {
       expect(calls, isEmpty);
     },
   );
+
+  test('joinCameraWifi forwards args and parses the native response', () async {
+    final received = <MethodCall>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      received.add(call);
+      return {
+        'connected': true,
+        'message': '已连接二维码指定的相机 Wi-Fi。',
+        'host': '192.168.122.1',
+      };
+    });
+    final result = await background.joinCameraWifi(
+      ssid: 'DIRECT-7H:ZV-E10',
+      password: '12345678',
+      security: 'WPA',
+    );
+    expect(result['connected'], isTrue);
+    expect(result['host'], '192.168.122.1');
+    expect(received.single.method, 'joinCameraWifi');
+    expect(received.single.arguments, {
+      'ssid': 'DIRECT-7H:ZV-E10',
+      'password': '12345678',
+      'security': 'WPA',
+      'hidden': false,
+    });
+  });
+
+  test(
+    'joinCameraWifi rejects empty ssid and WPA without a password',
+    () async {
+      await expectLater(
+        background.joinCameraWifi(ssid: '', password: '', security: 'nopass'),
+        throwsArgumentError,
+      );
+      await expectLater(
+        background.joinCameraWifi(ssid: 'x', password: '', security: 'WPA'),
+        throwsArgumentError,
+      );
+      expect(calls, isEmpty);
+    },
+  );
+
+  test('joinCameraWifi rejects a malformed native response', () async {
+    messenger.setMockMethodCallHandler(channel, (_) async => {'bogus': true});
+    await expectLater(
+      background.joinCameraWifi(ssid: 'x', password: 'p', security: 'WPA'),
+      throwsFormatException,
+    );
+  });
 }

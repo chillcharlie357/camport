@@ -5,10 +5,12 @@ import android.app.NotificationManager
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.location.LocationManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.util.Log
 import android.widget.Toast
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodCall
@@ -27,7 +29,17 @@ class TransferBackgroundBridge(private val app: CameraTransferApplication) : Met
     private var permissionInFlight = false
     private var pendingNetworkPrepare: MethodChannel.Result? = null
     private var localPermissionRequest: Pair<Int, String>? = null
+    private var pendingJoin: MethodChannel.Result? = null
+    private var pendingJoinArgs: JoinArgs? = null
+    private var joinPermissionRequest: Pair<Int, List<String>>? = null
     private var nextLocalPermissionRequestCode = 5_000
+
+    private data class JoinArgs(
+        val ssid: String,
+        val password: String,
+        val security: String,
+        val hidden: Boolean,
+    )
     internal var service: CameraTransferService? = null
         private set
     private val network = TransferNetwork(app) {
@@ -98,9 +110,11 @@ class TransferBackgroundBridge(private val app: CameraTransferApplication) : Met
                 "releaseNetwork" -> {
                     check(service == null && pendingStart == null) { "Stop the active transfer before releasing Wi-Fi" }
                     cancelNetworkPreparation("已取消网络准备并断开相机会话。")
+                    cancelJoin("已取消连接相机 Wi-Fi 并断开相机会话。")
                     network.release()
                     result.success(null)
                 }
+                "joinCameraWifi" -> joinCameraWifi(call, result)
                 "openWifiSettings" -> {
                     val host = activity.get()
                     check(host != null && resumed) { "Open Wi-Fi settings while the app is visible" }
@@ -227,6 +241,132 @@ class TransferBackgroundBridge(private val app: CameraTransferApplication) : Met
         }
     }
 
+    private fun joinCameraWifi(call: MethodCall, result: MethodChannel.Result) {
+        val ssid = call.argument<String>("ssid")?.trim()
+        require(!ssid.isNullOrBlank()) { "ssid is required" }
+        val password = call.argument<String>("password") ?: ""
+        val security = call.argument<String>("security") ?: "nopass"
+        require(security == "WPA" || security == "nopass") { "security must be 'WPA' or 'nopass'" }
+        require(security != "WPA" || password.isNotBlank()) { "password is required for WPA" }
+        val hidden = call.argument<Boolean>("hidden") ?: false
+        if (Build.VERSION.SDK_INT < 29) {
+            result.success(joinDenied(
+                null, "unsupported",
+                "当前 Android 版本不支持扫码连接 Wi-Fi；请在系统 Wi-Fi 设置中手动连接相机。",
+            ))
+            return
+        }
+        if (service != null || pendingStart != null) {
+            result.error("transfer_active", "请先暂停或停止当前传输，再连接相机 Wi-Fi。", null)
+            return
+        }
+        val host = activity.get()
+        if (host == null || !resumed || host.isFinishing || host.isDestroyed || closingTask) {
+            result.success(joinDenied(null, "foregroundRequired", "扫码连接 Wi-Fi 需要在应用前台进行；请打开应用后重试。"))
+            return
+        }
+        if (pendingJoin != null || joinPermissionRequest != null || network.isJoining ||
+            permissionInFlight || pendingNetworkPrepare != null
+        ) {
+            result.success(joinDenied(null, "requestInProgress", "已有连接或权限操作正在进行；请完成系统提示或等待连接结果。"))
+            return
+        }
+        val required = joinRequiredPermissions()
+        val undeclared = required.filterNot { declared(it) }
+        if (undeclared.isNotEmpty()) {
+            result.success(joinDenied(
+                undeclared.joinToString(","), "missingDeclaration",
+                "当前 Android 构建缺少连接 Wi-Fi 所需权限声明（${undeclared.joinToString(", ")}）；请更新应用后重试。",
+            ))
+            return
+        }
+        val ungranted = required.filterNot { app.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }
+        if (ungranted.isNotEmpty()) {
+            requestJoinPermission(JoinArgs(ssid, password, security, hidden), ungranted, result)
+            return
+        }
+        if (Build.VERSION.SDK_INT in 29..32 && !locationEnabled()) {
+            result.success(joinDenied(null, "locationDisabled", "连接相机 Wi-Fi 需要开启系统定位服务；请在系统设置中开启定位后重试。"))
+            return
+        }
+        startJoin(JoinArgs(ssid, password, security, hidden), result)
+    }
+
+    private fun joinRequiredPermissions(): List<String> {
+        val sdk = Build.VERSION.SDK_INT
+        val target = app.applicationInfo.targetSdkVersion
+        val permissions = mutableListOf<String>()
+        when {
+            sdk >= 33 -> permissions.add(Manifest.permission.NEARBY_WIFI_DEVICES)
+            sdk in 29..32 -> permissions.add(Manifest.permission.ACCESS_FINE_LOCATION)
+        }
+        if (sdk >= 37 && target >= 37) permissions.add(ACCESS_LOCAL_NETWORK)
+        return permissions.distinct()
+    }
+
+    private fun startJoin(args: JoinArgs, result: MethodChannel.Result) {
+        Log.i("CameraTransfer", "Starting camera Wi-Fi network request")
+        pendingJoin = result
+        pendingJoinArgs = args
+        network.joinCameraWifi(args.ssid, args.password, args.security, args.hidden) { description ->
+            val pending = pendingJoin
+            pendingJoin = null
+            pendingJoinArgs = null
+            Log.i(
+                "CameraTransfer",
+                "Camera Wi-Fi request completed connected=${description["connected"]} gateway=${description["host"] ?: "unknown"}",
+            )
+            pending?.success(description)
+        }
+    }
+
+    private fun requestJoinPermission(args: JoinArgs, permissions: List<String>, result: MethodChannel.Result) {
+        val code = nextLocalPermissionRequestCode
+        nextLocalPermissionRequestCode = if (code >= 65_535) 5_000 else code + 1
+        pendingJoin = result
+        pendingJoinArgs = args
+        joinPermissionRequest = code to permissions
+        Log.i("CameraTransfer", "Requesting Wi-Fi permissions count=${permissions.size}")
+        try {
+            activity.get()!!.requestPermissions(permissions.toTypedArray(), code)
+        } catch (_: RuntimeException) {
+            pendingJoin = null
+            pendingJoinArgs = null
+            joinPermissionRequest = null
+            result.success(joinDenied(null, "requestUnavailable", "无法申请连接 Wi-Fi 所需权限；请在应用权限设置中允许后重试。"))
+        }
+    }
+
+    private fun cancelJoin(message: String) {
+        val result = pendingJoin ?: return
+        pendingJoin = null
+        pendingJoinArgs = null
+        joinPermissionRequest = null
+        result.success(joinDenied(null, "cancelled", message))
+    }
+
+    @Suppress("DEPRECATION")
+    private fun locationEnabled(): Boolean {
+        val manager = app.getSystemService(LocationManager::class.java) ?: return false
+        return try {
+            manager.isLocationEnabled
+        } catch (_: RuntimeException) {
+            false
+        }
+    }
+
+    private fun declared(permission: String): Boolean =
+        app.packageManager.getPackageInfo(app.packageName, PackageManager.GET_PERMISSIONS)
+            .requestedPermissions?.contains(permission) == true
+
+    private fun joinDenied(permission: String?, status: String, message: String): Map<String, Any?> = mapOf(
+        "connected" to false,
+        "message" to message,
+        "permission" to permission,
+        "permissionStatus" to status,
+        "host" to null,
+    )
+
     private fun cancelNetworkPreparation(message: String) {
         val result = pendingNetworkPrepare ?: return
         pendingNetworkPrepare = null
@@ -300,6 +440,31 @@ class TransferBackgroundBridge(private val app: CameraTransferApplication) : Met
     }
 
     fun onPermissionResult(requestCode: Int) {
+        val joinRequest = joinPermissionRequest
+        if (joinRequest != null && requestCode == joinRequest.first) {
+            joinPermissionRequest = null
+            val result = pendingJoin ?: return
+            val args = pendingJoinArgs ?: return
+            pendingJoin = null
+            pendingJoinArgs = null
+            val stillMissing = joinRequest.second.filterNot {
+                app.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED
+            }
+            if (stillMissing.isNotEmpty()) {
+                Log.w("CameraTransfer", "Wi-Fi permissions denied count=${stillMissing.size}")
+                result.success(joinDenied(
+                    stillMissing.joinToString(","), "permissionDenied",
+                    "连接相机 Wi-Fi 所需权限未获允许（${stillMissing.joinToString(", ")}）；请在系统应用设置中允许后重试。应用未自动连接相机或切换 Wi-Fi。",
+                ))
+            } else if (Build.VERSION.SDK_INT in 29..32 && !locationEnabled()) {
+                Log.w("CameraTransfer", "Wi-Fi permissions granted but location service is disabled")
+                result.success(joinDenied(null, "locationDisabled", "连接相机 Wi-Fi 需要开启系统定位服务；请在系统设置中开启定位后重试。"))
+            } else {
+                Log.i("CameraTransfer", "Wi-Fi permissions granted")
+                startJoin(args, result)
+            }
+            return
+        }
         val localRequest = localPermissionRequest
         if (localRequest != null && requestCode == localRequest.first) {
             localPermissionRequest = null
@@ -387,7 +552,9 @@ class TransferBackgroundBridge(private val app: CameraTransferApplication) : Met
 
     internal fun engineStopping() {
         cancelNetworkPreparation("Dart 引擎已停止；下次打开应用后可重新申请本地网络权限。")
+        cancelJoin("Dart 引擎已停止；相机 Wi-Fi 连接已取消，下次打开应用后可重新扫码。")
         localPermissionRequest = null
+        joinPermissionRequest = null
         failStart("engine_stopped", "The Dart engine stopped; resume the persisted queue on next launch")
         try {
             stopRuntime()
@@ -399,7 +566,9 @@ class TransferBackgroundBridge(private val app: CameraTransferApplication) : Met
     internal fun taskRemoved() {
         closingTask = true
         cancelNetworkPreparation("应用已关闭，未继续准备网络；请重新打开应用后连接相机。")
+        cancelJoin("应用已关闭，相机 Wi-Fi 连接已取消；请重新打开应用后连接相机。")
         localPermissionRequest = null
+        joinPermissionRequest = null
         permissionInFlight = false
         if (service != null || pendingStart != null) emit("pauseRequested")
         failStart("task_closed", "The application task was closed")

@@ -257,7 +257,7 @@ class _GalleryScreenState extends State<GalleryScreen> {
       ..hideCurrentSnackBar()
       ..showSnackBar(
         const SnackBar(
-          content: Text('相机集成完成后可导入；此示例图库不会传输文件。'),
+          content: Text('未连接相机，无法导入原片。'),
           duration: Duration(seconds: 3),
         ),
       );
@@ -274,7 +274,7 @@ class _GalleryScreenState extends State<GalleryScreen> {
         _scheduleViewport();
         return Scaffold(
           appBar: AppBar(
-            title: const Text('图库'),
+            title: const Text('相机图库'),
             actions: [
               if (widget.onOpenQueue != null)
                 IconButton(
@@ -351,7 +351,7 @@ class _GalleryScreenState extends State<GalleryScreen> {
                         child: _GalleryMessage(
                           icon: Icons.error_outline,
                           title: widget.cameraName == null
-                              ? '示例文件载入失败'
+                              ? '相机文件载入失败'
                               : '相机文件载入失败',
                           detail: widget.cameraName == null
                               ? '请重新载入图库。'
@@ -457,7 +457,7 @@ class _PreviewNotice extends StatelessWidget {
         builder: (context, constraints) {
           final largeText = MediaQuery.textScalerOf(context).scale(16) >= 20;
           final title = Text(
-            cameraName ?? '示例图库',
+            cameraName ?? '相机图库',
             style: Theme.of(context).textTheme.titleMedium,
           );
           final state = Text(
@@ -547,7 +547,7 @@ class _SelectionBar extends StatelessWidget {
       message: selectedCount == 0
           ? '先选择文件'
           : isDemo
-          ? '示例文件仅供预览；不会传输'
+          ? '未连接相机，无法导入'
           : '将所选原始文件加入导入队列',
       child: FilledButton.icon(
         onPressed: selectedCount == 0 ? null : onImport,

@@ -143,7 +143,7 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
                       const SizedBox(height: 24),
                       Text(
                         widget.isDemo
-                            ? '示例文件仅供查看；未连接相机，不会传输文件。'
+                            ? '未连接相机，无法导入原片。'
                             : '当前为缩略图预览；只有选择导入时才传输原片。',
                       ),
                     ],

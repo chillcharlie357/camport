@@ -3,6 +3,7 @@
 基于已批准的首版范围与 B 布局，覆盖 Android、iOS、macOS、Windows。
 
 - `index.html`：可离线浏览的完整画板，包含 12 个移动页面、2 个桌面页面；点击按钮进入流程演示。
+- `connection-flow-v2.html`：新版连接页交互稿，突出扫码主流程、已连 Wi-Fi 搜索、连接进度与失败恢复。
 - `print.html`：五页打印版。
 - `exports/`：高清图片与五页 PDF。
 

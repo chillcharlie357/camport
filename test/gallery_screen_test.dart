@@ -66,7 +66,7 @@ void main() {
       expect(find.text('已选 1 个文件'), findsOneWidget);
       await tester.tap(find.text('导入'));
       await tester.pumpAndSettle();
-      expect(find.textContaining('不会传输文件'), findsOneWidget);
+      expect(find.textContaining('无法导入'), findsOneWidget);
     },
   );
 
@@ -117,7 +117,7 @@ void main() {
     adapter.files.clear();
     await tester.tap(find.byTooltip('更多'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('重新载入示例文件'));
+    await tester.tap(find.text('重新载入相机文件'));
     await tester.pumpAndSettle();
     expect(find.text('0 项 · 0 个文件'), findsOneWidget);
     expect(tester.takeException(), isNull);

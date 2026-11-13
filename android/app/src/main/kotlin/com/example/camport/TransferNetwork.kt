@@ -6,6 +6,8 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.net.wifi.WifiManager
+import android.net.wifi.WifiNetworkSpecifier
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
@@ -23,15 +25,98 @@ internal class TransferNetwork(context: Context, private val onLost: () -> Unit)
     private var multicastLock: WifiManager.MulticastLock? = null
     private var explicitlyPrepared = false
     private var lost = false
+    private var qrSession = false
+    private var joinCompletion: ((Map<String, Any?>) -> Unit)? = null
+    private var joinDeadline: Runnable? = null
+
+    val isJoining: Boolean get() = joinCompletion != null
+
+    fun joinCameraWifi(
+        ssid: String,
+        password: String,
+        security: String,
+        hidden: Boolean,
+        completion: (Map<String, Any?>) -> Unit,
+    ) {
+        Log.i("CameraTransfer", "Wi-Fi join requested security=$security hidden=$hidden")
+        if (Build.VERSION.SDK_INT < 29) {
+            completion(joinFailure("当前 Android 不支持扫码连接 Wi-Fi；请在系统 Wi-Fi 设置中手动连接相机。"))
+            return
+        }
+        check(!isJoining) { "A camera Wi-Fi connection is already in progress" }
+        release()
+        qrSession = true
+        joinCompletion = completion
+        val observer = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                if (callback !== this || !isJoining) return
+                try {
+                    previousBinding = connectivity.boundNetworkForProcess
+                    selected = network
+                    check(isWifi(network))
+                    check(connectivity.bindProcessToNetwork(network))
+                    Log.i("CameraTransfer", "Wi-Fi available and process route bound network=$network")
+                    acquireMulticast()
+                    explicitlyPrepared = true
+                    lost = false
+                    finishJoin(description(network))
+                } catch (_: RuntimeException) {
+                    Log.w("CameraTransfer", "Wi-Fi available but route setup failed")
+                    failJoin("无法使用相机 Wi-Fi；请检查系统权限后重试，或在系统 Wi-Fi 设置中手动连接。")
+                }
+            }
+
+            override fun onUnavailable() {
+                if (callback !== this) return
+                Log.w("CameraTransfer", "Wi-Fi request unavailable or not approved")
+                failJoin("相机 Wi-Fi 连接未获批准或不可用；请确认相机已开启 Wi-Fi 后重试，也可在系统设置中手动连接。")
+            }
+
+            override fun onLost(network: Network) {
+                if (callback !== this || selected != network) return
+                Log.w("CameraTransfer", "Camera Wi-Fi network lost network=$network")
+                failJoin("相机 Wi-Fi 已断开；请重新扫码连接，或在系统 Wi-Fi 设置中手动连接。")
+                onLost()
+            }
+        }
+        callback = observer
+        val deadline = Runnable {
+            if (callback === observer && isJoining) {
+                failJoin("连接相机 Wi-Fi 超时（45 秒）；请重新扫码连接，或在系统 Wi-Fi 设置中手动连接。")
+            }
+        }
+        joinDeadline = deadline
+        main.postDelayed(deadline, 45_000)
+        try {
+            val specifier = WifiNetworkSpecifier.Builder()
+                .setSsid(ssid)
+                .setIsHiddenSsid(hidden)
+                .apply { if (security == "WPA") setWpa2Passphrase(password) }
+                .build()
+            val request = NetworkRequest.Builder()
+                .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .setNetworkSpecifier(specifier)
+                .build()
+            connectivity.requestNetwork(request, observer, main, 45_000)
+            Log.i("CameraTransfer", "Android Wi-Fi network request submitted")
+        } catch (_: RuntimeException) {
+            Log.e("CameraTransfer", "Android Wi-Fi network request failed")
+            failJoin("无法请求连接相机 Wi-Fi；请检查二维码、Wi-Fi 和系统权限，或在系统设置中手动连接。")
+        }
+    }
 
     fun prepare(explicit: Boolean, canReplace: Boolean = true): Map<String, Any?> {
+        if (isJoining) return joinFailure("正在连接相机 Wi-Fi；请完成系统确认后等待连接结果。")
         val current = selected
         if (current != null && !lost && isWifi(current)) {
             check(connectivity.bindProcessToNetwork(current)) { "Could not retain the camera Wi-Fi route" }
             acquireMulticast()
             explicitlyPrepared = explicitlyPrepared || explicit
+            Log.i("CameraTransfer", "Camera Wi-Fi route retained network=$current")
             return description(current)
         }
+        if (qrSession) return joinFailure("二维码指定的相机 Wi-Fi 未连接；请重新扫码，或断开会话后在系统设置中手动连接。")
         check(canReplace) { "Stop the active transfer before changing its Wi-Fi route" }
         // No INTERNET/VALIDATED requirement: a camera DIRECT AP is normally offline.
         val wifi = connectivity.allNetworks.firstOrNull { isWifi(it) }
@@ -75,6 +160,7 @@ internal class TransferNetwork(context: Context, private val onLost: () -> Unit)
             retention = keeper
             connectivity.requestNetwork(request, keeper)
             check(isWifi(wifi)) { "Camera Wi-Fi disconnected while preparing its route" }
+            Log.i("CameraTransfer", "Current Wi-Fi route bound network=$wifi explicit=$explicit")
             return description(wifi)
         } catch (error: RuntimeException) {
             release()
@@ -84,10 +170,20 @@ internal class TransferNetwork(context: Context, private val onLost: () -> Unit)
 
     fun releaseAfterTransfer() {
         // An explicitly prepared PTP session belongs to the caller until disconnect.
-        if (!explicitlyPrepared && !lost) release()
+        if (!explicitlyPrepared && !lost) {
+            Log.i("CameraTransfer", "Releasing temporary Wi-Fi route after transfer")
+            release()
+        } else {
+            Log.i("CameraTransfer", "Keeping explicitly selected camera Wi-Fi route")
+        }
     }
 
     fun release() {
+        Log.i("CameraTransfer", "Releasing selected Wi-Fi route network=${selected ?: "none"}")
+        val completion = joinCompletion
+        joinCompletion = null
+        joinDeadline?.let(main::removeCallbacks)
+        joinDeadline = null
         unregister()
         releaseMulticast()
         val pinned = selected
@@ -102,8 +198,31 @@ internal class TransferNetwork(context: Context, private val onLost: () -> Unit)
             previousBinding = null
             explicitlyPrepared = false
             lost = false
+            qrSession = false
+            Log.i("CameraTransfer", "Wi-Fi route released")
+            completion?.invoke(joinFailure("相机 Wi-Fi 连接已取消；需要时请重新扫码连接。"))
         }
     }
+
+    private fun finishJoin(description: Map<String, Any?>) {
+        joinDeadline?.let(main::removeCallbacks)
+        joinDeadline = null
+        val completion = joinCompletion
+        joinCompletion = null
+        Log.i("CameraTransfer", "Wi-Fi join complete gateway=${description["host"] ?: "unknown"}")
+        completion?.invoke(description)
+    }
+
+    private fun failJoin(message: String) {
+        Log.w("CameraTransfer", "Wi-Fi join failed: $message")
+        val completion = joinCompletion
+        joinCompletion = null
+        runCatching { release() }
+        completion?.invoke(joinFailure(message))
+    }
+
+    private fun joinFailure(message: String): Map<String, Any?> =
+        mapOf("connected" to false, "message" to message, "host" to null)
 
     private fun unregister() {
         val observers = listOfNotNull(callback, retention)
@@ -139,7 +258,7 @@ internal class TransferNetwork(context: Context, private val onLost: () -> Unit)
             ?.gateway?.hostAddress
         return mapOf(
             "connected" to true,
-            "message" to "已绑定当前 Wi-Fi；请确认这是相机的 DIRECT 网络。",
+            "message" to if (qrSession) "已连接二维码指定的相机 Wi-Fi。" else "已绑定当前 Wi-Fi；请确认这是相机的 DIRECT 网络。",
             "host" to gateway,
         )
     }

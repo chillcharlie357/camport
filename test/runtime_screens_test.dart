@@ -216,6 +216,7 @@ void main() {
       await tester.pumpWidget(
         MaterialApp(home: ConnectScreen(runtime: runtime)),
       );
+      await tester.ensureVisible(find.text('打开 Wi-Fi 设置'));
       await tester.tap(find.text('打开 Wi-Fi 设置'));
       await tester.pumpAndSettle();
       expect(background.settingsOpened, 1);
@@ -320,21 +321,46 @@ void main() {
     },
   );
 
-  testWidgets('sample gallery stays separate and never creates import jobs', (
+  testWidgets('disconnected home has no samples, brand, or default model', (
     tester,
   ) async {
+    addTearDown(() => tester.binding.setSurfaceSize(null));
     await tester.pumpWidget(
       CameraTransferApp(runtimeFactory: () async => runtime),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.text('查看示例图库（不会导入）'));
-    await tester.pumpAndSettle();
-    expect(find.textContaining('示例'), findsWidgets);
+    for (final width in [390.0, 800.0, 1200.0]) {
+      await tester.binding.setSurfaceSize(Size(width, 1000));
+      await tester.pumpAndSettle();
+      expect(find.text('未连接相机'), findsOneWidget);
+      expect(find.text('未连接'), findsOneWidget);
+      expect(
+        find.textContaining(RegExp(r'示例|Sony|ZV-E10|一代', caseSensitive: false)),
+        findsNothing,
+      );
+      expect(
+        find.ancestor(
+          of: find.text('扫码连接'),
+          matching: find.byWidgetPredicate((widget) => widget is FilledButton),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.ancestor(
+          of: find.text('连接相机'),
+          matching: find.byWidgetPredicate(
+            (widget) => widget is OutlinedButton,
+          ),
+        ),
+        findsOneWidget,
+      );
+      expect(tester.takeException(), isNull);
+    }
+    expect(runtime.connected, isFalse);
+    expect(runtime.profile, isNull);
     expect(runtime.queue.jobs, isEmpty);
     expect(source.downloads, 0);
     expect(background.preparations, 0);
-    await tester.pageBack();
-    await tester.pumpAndSettle();
     expect(background.disposed.isCompleted, isFalse);
     await tester.tap(find.text('导入队列'));
     await tester.pumpAndSettle();
