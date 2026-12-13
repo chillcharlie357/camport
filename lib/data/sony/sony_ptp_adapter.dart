@@ -3,9 +3,9 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 import 'dart:math' as math;
-import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart';
 import 'package:image/image.dart' as img;
 
 import '../../domain/models/camera_capabilities.dart';
@@ -13,7 +13,9 @@ import '../../domain/models/camera_file.dart';
 import '../../domain/models/camera_page.dart';
 import '../../domain/models/camera_profile.dart';
 import '../../domain/models/transfer_progress.dart';
+import '../../domain/ports/camera_adapter.dart';
 import '../../domain/ports/camera_session.dart';
+import '../../domain/ports/raw_preview_source.dart';
 import '../protocol/ptp_codec.dart';
 import '../protocol/ptp_ip_transport.dart';
 
@@ -28,11 +30,12 @@ const _ocGetPartialLargeObject = 0x9219;
 const _ocLegacyGetPartialObject = 0x9211;
 const _pcRemote =
     '相机没有提供存储卡内容传输。请关闭 PC Remote（电脑遥控），在相机上使用 Smartphone Connect（智能手机连接）后重试。';
+const _noStorage = '相机已连接，但没有开放存储卡内容。请确认相机已插入存储卡，并处于“发送到智能手机”连接状态后重试。';
 
 /// Read-only Sony contents/PTP adapter. No capture, delete, device-log or
 /// short-video/transcoding operations are sent. Original destinations must be
 /// caller-owned .part files; final rename/hash verification belongs to the queue.
-class SonyPtpCameraAdapter implements CameraSession {
+class SonyPtpCameraAdapter implements CameraSession, RawPreviewSource {
   SonyPtpCameraAdapter({
     required Uint8List guid,
     PtpIpTransport? transport,
@@ -60,6 +63,9 @@ class SonyPtpCameraAdapter implements CameraSession {
   final Set<int> _operations = {};
   final Map<int, _Storage> _storages = {};
   final Map<String, CameraFile> _metadata = {};
+  // Keep up to eight large GetThumb responses (2 MiB each) for detail views.
+  // The gallery only retains a downscaled copy. Never request the image twice.
+  final _largeThumbnails = <(String, String?), Uint8List>{};
   final Map<String, _Expected> _expected = {};
   List<_ObjectRef>? _handles;
   _Download? _active;
@@ -92,14 +98,20 @@ class SonyPtpCameraAdapter implements CameraSession {
     _cacheNamespace = null;
     _storages.clear();
     _metadata.clear();
+    _largeThumbnails.clear();
     _operations.clear();
     _handles = null;
     _epoch = _nonce();
     try {
+      debugPrint('CamPort PTP: opening command/event channels at $host:$port');
       await _transport.connect(host: host, port: port, guid: _guid);
+      debugPrint('CamPort PTP: command/event channels initialized');
       _check(generation);
       final info = _DeviceInfo.parse(
         (await _call(0x1001, generation, transactionId: 0)).data,
+      );
+      debugPrint(
+        'CamPort PTP: device info manufacturer=${info.manufacturer} model=${info.model} operations=${info.operations.length}',
       );
       _check(generation);
       if (!RegExp(
@@ -121,52 +133,82 @@ class SonyPtpCameraAdapter implements CameraSession {
           _operations.contains(0x9212) ||
           config['mediaServer'] == 'true' ||
           manualZve10;
+      var standardSession = false;
       var sonySession = false;
       var contentsEnabled = false;
-      if (wantsContents) {
+      if (_operations.contains(0x1002)) {
+        try {
+          await _call(0x1002, generation, parameters: [1], transactionId: 0);
+          standardSession = true;
+          debugPrint('CamPort PTP: standard session opened');
+        } on SonyPtpResponseException catch (e) {
+          if (e.code == 0x201e) {
+            standardSession = true;
+            debugPrint('CamPort PTP: standard session already open');
+          } else if (e.code != 0x2005) {
+            rethrow;
+          }
+        }
+      }
+
+      // Start with ordinary PTP storage enumeration. Several Sony bodies
+      // expose the card after OpenSession alone; forcing SDIO negotiation
+      // first can leave older bodies reporting an empty storage list.
+      var ids = standardSession
+          ? await _readStorageIds(generation, 'standard PTP session')
+          : <int>[];
+      if (ids.isEmpty && wantsContents) {
+        if (standardSession) {
+          try {
+            await _call(0x1003, generation);
+          } on SonyPtpResponseException catch (e) {
+            debugPrint(
+              'CamPort PTP: CloseSession before Sony retry returned 0x${e.code.toRadixString(16)}',
+            );
+          }
+          standardSession = false;
+        }
         try {
           await _call(0x9210, generation, parameters: [1, 1], transactionId: 0);
           sonySession = true;
+          debugPrint('CamPort PTP: Sony contents session opened');
         } on SonyPtpResponseException catch (e) {
           if (e.code != 0x2005) rethrow;
         }
-      }
-      if (!sonySession) {
-        if (!_operations.contains(0x1002)) throw UnsupportedError(_pcRemote);
-        await _call(0x1002, generation, parameters: [1], transactionId: 0);
-      }
-      if (wantsContents ||
-          (_operations.contains(0x9201) && _operations.contains(0x9202))) {
-        try {
-          await _call(0x9201, generation, parameters: [1, 0, 0]);
-          await _call(0x9201, generation, parameters: [2, 0, 0]);
-          final ext = PtpReader(
-            (await _call(0x9202, generation, parameters: [300])).data,
-          );
-          ext.uint16();
-          ext.arrays16();
-          ext.arrays16();
-          if (ext.remaining != 0) {
-            throw const FormatException('Invalid Sony extended device info');
+        if (sonySession &&
+            (_operations.contains(0x9201) && _operations.contains(0x9202))) {
+          try {
+            await _call(0x9201, generation, parameters: [1, 0, 0]);
+            await _call(0x9201, generation, parameters: [2, 0, 0]);
+            final ext = PtpReader(
+              (await _call(0x9202, generation, parameters: [300])).data,
+            );
+            ext.uint16();
+            ext.arrays16();
+            ext.arrays16();
+            if (ext.remaining != 0) {
+              throw const FormatException('Invalid Sony extended device info');
+            }
+            // Extended arrays contain property/control codes, not operations.
+            await _call(0x9201, generation, parameters: [3, 0, 0]);
+            await _call(0x9212, generation, parameters: [2, 1, 0]);
+            contentsEnabled = true;
+          } on SonyPtpResponseException catch (e) {
+            throw UnsupportedError('$_pcRemote（${e.code.toRadixString(16)}）');
           }
-          // Extended arrays contain property/control codes, not operations.
-          await _call(0x9201, generation, parameters: [3, 0, 0]);
-          await _call(0x9212, generation, parameters: [2, 1, 0]);
-          contentsEnabled = true;
-        } on SonyPtpResponseException catch (e) {
-          throw UnsupportedError('$_pcRemote（${e.code.toRadixString(16)}）');
         }
+        if (sonySession) {
+          ids = await _readStorageIds(generation, 'Sony contents session');
+        }
+      }
+      if (ids.isEmpty && !standardSession && !sonySession) {
+        throw UnsupportedError(_pcRemote);
       }
       if (![0x1004, 0x1005, 0x1007, 0x1008].every(_operations.contains)) {
         throw UnsupportedError(_pcRemote);
       }
-      final storageReader = PtpReader(
-        (await _call(0x1004, generation)).data,
-        maxArrayElements: 256,
-      );
-      final ids = storageReader.arrays32();
-      if (storageReader.remaining != 0 || ids.isEmpty) {
-        throw UnsupportedError(_pcRemote);
+      if (ids.isEmpty) {
+        throw const CameraStorageUnavailableException(_noStorage);
       }
       for (final id in ids) {
         if (id == 0 || id == 0xffffffff || _storages.containsKey(id)) {
@@ -174,13 +216,14 @@ class SonyPtpCameraAdapter implements CameraSession {
         }
         await _refreshStorage(id, generation);
       }
+      debugPrint('CamPort PTP: initialized ${ids.length} storage unit(s)');
       final identity = _identity(info, profile);
       _check(generation);
       final id = identity ?? 'sony:unverified:${_nonce()}';
       _cacheNamespace = identity == null ? null : 'sony-ptp-v1:$id';
       _profile = CameraProfile(
         id: id,
-        displayName: info.model.isEmpty ? 'Sony 相机' : info.model,
+        displayName: info.model.isEmpty ? '相机' : info.model,
         model: info.model,
         firmware: info.firmware,
         connectionKind: profile.connectionKind,
@@ -196,15 +239,21 @@ class SonyPtpCameraAdapter implements CameraSession {
       );
       _check(generation);
       _ready = true;
+      debugPrint(
+        'CamPort PTP: connection ready; identityVerified=${identity != null} contents=$contentsEnabled',
+      );
       return _profile!;
-    } catch (error) {
+    } catch (error, stackTrace) {
+      debugPrint('CamPort PTP: connection failed: $error\n$stackTrace');
       if (_generation == generation) {
         _ready = false;
         await _transport.close();
       }
       if (error is SonyPtpResponseException &&
           (error.operation == 0x1004 || error.operation == 0x1005)) {
-        throw UnsupportedError('$_pcRemote（${error.code.toRadixString(16)}）');
+        throw CameraStorageUnavailableException(
+          '$_noStorage（PTP 0x${error.code.toRadixString(16)}）',
+        );
       }
       rethrow;
     } finally {
@@ -235,12 +284,15 @@ class SonyPtpCameraAdapter implements CameraSession {
   }
 
   @override
-  Future<CameraPage<CameraFile>> listFiles({String? cursor}) async {
+  Future<CameraPage<CameraFile>> listFiles({
+    String? cursor,
+    bool newestFirst = false,
+  }) async {
     _requireConnected();
     final generation = _generation;
     var index = 0;
     if (cursor == null) {
-      final refs = <_ObjectRef>[];
+      var refs = <_ObjectRef>[];
       for (final id in _storages.keys.toList()) {
         final r = PtpReader(
           (await _call(0x1007, generation, parameters: [id, 0, 0])).data,
@@ -261,6 +313,9 @@ class SonyPtpCameraAdapter implements CameraSession {
         }
       }
       _check(generation);
+      // Match the gallery sort order: newest-first scans the newest handles
+      // first, so recent photos and dates surface without a full-card scan.
+      if (newestFirst) refs = refs.reversed.toList();
       _handles = refs;
       _snapshot++;
     } else {
@@ -424,12 +479,28 @@ class SonyPtpCameraAdapter implements CameraSession {
     );
   }
 
+  Future<List<int>> _readStorageIds(int generation, String session) async {
+    final response = await _call(0x1004, generation, maxDataBytes: 4096);
+    final reader = PtpReader(response.data, maxArrayElements: 256);
+    final ids = reader.arrays32();
+    if (reader.remaining != 0) {
+      throw const FormatException('Invalid storage ID list');
+    }
+    debugPrint(
+      'CamPort PTP: storage enumeration session=$session count=${ids.length} ids=${ids.map(_hex).join(",")}',
+    );
+    return ids;
+  }
+
   @override
   Future<Uint8List?> loadThumbnail(String fileId) async {
     _requireConnected();
     final generation = _generation;
     final ref = _ref(fileId);
     if (!_operations.contains(0x100a)) return null;
+    final file = _metadata[fileId];
+    final key = (fileId, file?.thumbnailKey);
+    _largeThumbnails.remove(key);
     try {
       final response = await _call(
         0x100a,
@@ -441,14 +512,42 @@ class SonyPtpCameraAdapter implements CameraSession {
       final bytes = response.data;
       final dimensions = _previewHeader(bytes);
       if (dimensions == null) return null;
-      final result = await Isolate.run(() => _resizePreview(bytes, dimensions));
+      const edge = CameraAdapter.maxThumbnailEdge;
+      final result = await Isolate.run(
+        () => _resizePreview(bytes, dimensions, edge),
+      );
       _check(generation);
+      if (result != null &&
+          file?.format == CameraFileFormat.raw &&
+          math.max(dimensions[0], dimensions[1]) > edge) {
+        _largeThumbnails[key] = bytes;
+        if (_largeThumbnails.length > 8) {
+          _largeThumbnails.remove(_largeThumbnails.keys.first);
+        }
+      }
       return result;
     } on SonyPtpResponseException {
       return null;
     } on FormatException {
       return null;
     }
+  }
+
+  @override
+  Future<RawPreview?> loadRawPreview(CameraFile file) async {
+    _requireConnected();
+    final generation = _generation;
+    final bytes = _largeThumbnails[(file.id, file.thumbnailKey)];
+    if (bytes == null || file.format != CameraFileFormat.raw) return null;
+    final dimensions = _previewHeader(bytes);
+    if (dimensions == null) return null;
+    final image = await Isolate.run(
+      () => _resizePreview(bytes, dimensions, 2048),
+    );
+    _check(generation);
+    if (image == null) return null;
+    // GetThumb alone cannot establish embedded-preview provenance.
+    return RawPreview(bytes: image, quality: RawPreviewQuality.thumbnail);
   }
 
   @override
@@ -668,14 +767,29 @@ class SonyPtpCameraAdapter implements CameraSession {
     int? transactionId,
   }) async {
     _check(generation);
-    final response = await _transport.command(
-      operation,
-      parameters: parameters,
-      maxDataBytes: maxDataBytes,
-      sink: sink,
-      transactionId: transactionId,
+    final stopwatch = Stopwatch()..start();
+    debugPrint(
+      'CamPort PTP: command 0x${operation.toRadixString(16)} start dataLimit=$maxDataBytes sink=${sink != null}',
     );
+    late final PtpResponse response;
+    try {
+      response = await _transport.command(
+        operation,
+        parameters: parameters,
+        maxDataBytes: maxDataBytes,
+        sink: sink,
+        transactionId: transactionId,
+      );
+    } catch (error) {
+      debugPrint(
+        'CamPort PTP: command 0x${operation.toRadixString(16)} failed after ${stopwatch.elapsedMilliseconds}ms: $error',
+      );
+      rethrow;
+    }
     _check(generation);
+    debugPrint(
+      'CamPort PTP: command 0x${operation.toRadixString(16)} response=0x${response.code.toRadixString(16)} bytes=${response.receivedBytes} elapsed=${stopwatch.elapsedMilliseconds}ms',
+    );
     if (response.code != _ok) {
       throw SonyPtpResponseException(operation, response.code);
     }
@@ -720,6 +834,7 @@ class SonyPtpCameraAdapter implements CameraSession {
   Future<void> close() async {
     ++_generation;
     _ready = false;
+    _largeThumbnails.clear();
     _handles = null;
     _active?.cancelled = true;
     await _transport.close();
@@ -966,14 +1081,14 @@ List<int>? _previewHeader(Uint8List bytes) {
   return [width, height];
 }
 
-Uint8List? _resizePreview(Uint8List bytes, List<int> dimensions) {
+Uint8List? _resizePreview(Uint8List bytes, List<int> dimensions, int maxEdge) {
   try {
     const maxPixels = 8 * 1024 * 1024;
     img.Image? decoded;
     if (bytes[0] == 0xff) {
       final edge = math.max(dimensions[0], dimensions[1]);
       var scale = 1;
-      while (scale < 8 && edge ~/ (scale * 2) >= 512) {
+      while (scale < 8 && edge ~/ (scale * 2) >= maxEdge) {
         scale *= 2;
       }
       decoded = img.JpegDecoder(
@@ -988,11 +1103,11 @@ Uint8List? _resizePreview(Uint8List bytes, List<int> dimensions) {
       decoded = decoder.decodeFrame(0);
     }
     if (decoded == null) return null;
-    if (decoded.width > 512 || decoded.height > 512) {
+    if (decoded.width > maxEdge || decoded.height > maxEdge) {
       decoded = img.copyResize(
         decoded,
-        width: decoded.width >= decoded.height ? 512 : null,
-        height: decoded.height > decoded.width ? 512 : null,
+        width: decoded.width >= decoded.height ? maxEdge : null,
+        height: decoded.height > decoded.width ? maxEdge : null,
       );
     }
     return img.encodeJpg(decoded, quality: 85);

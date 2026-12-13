@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:camport/domain/models/camera_file.dart';
 import 'package:camport/domain/models/transfer_job.dart';
 import 'package:camport/domain/models/transfer_progress.dart';
+import 'package:camport/domain/ports/import_destination.dart';
 import 'package:camport/domain/ports/camera_adapter.dart';
 import 'package:camport/features/import_queue/transfer_queue.dart';
 
@@ -84,6 +85,29 @@ class ControlledAdapter implements CameraAdapter {
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class NamedTestDestination implements ImportDestination {
+  NamedTestDestination(this.directory);
+
+  @override
+  final Directory directory;
+  @override
+  String get kind => 'testTarget';
+  @override
+  String get identity => 'test-target-1';
+  @override
+  Future<Set<String>> existingNames() =>
+      PrivateImportDestination(directory).existingNames();
+  @override
+  bool publishReserved(File partial, TransferJob job) =>
+      PrivateImportDestination(directory).publishReserved(partial, job);
+  @override
+  Future<bool> isPublished(TransferJob job) =>
+      PrivateImportDestination(directory).isPublished(job);
+  @override
+  void releaseReservation(TransferJob job) =>
+      PrivateImportDestination(directory).releaseReservation(job);
 }
 
 Future<void> until(bool Function() condition) async {
@@ -184,6 +208,92 @@ void main() {
       expect(
         reopened.jobs.every((j) => j.state == TransferState.completed),
         true,
+      );
+    },
+  );
+
+  test('private target and publication survive a queue restart', () async {
+    final q = queue();
+    await q.add(
+      cameraId: 'camera',
+      files: [source()],
+      target: PrivateImportDestination(destination),
+    );
+    expect(q.jobs.single.targetKind, 'appPrivate');
+    expect(q.jobs.single.targetId, destination.absolute.path);
+    expect(q.jobs.single.publishState, PublishState.pending);
+    await q.start();
+    expect(q.jobs.single.publishState, PublishState.published);
+    expect(
+      await File(q.jobs.single.destinationPath).readAsBytes(),
+      adapter.bytes,
+    );
+    await q.close();
+    final reopened = queue();
+    await reopened.ready;
+    expect(reopened.jobs.single.state, TransferState.completed);
+    expect(reopened.jobs.single.publishState, PublishState.published);
+    expect(reopened.jobs.single.targetId, destination.absolute.path);
+    await reopened.start();
+    expect(adapter.calls, 1);
+  });
+
+  test(
+    'queue opens completed jobs saved before target fields existed',
+    () async {
+      final q = queue();
+      await q.add(
+        cameraId: 'camera',
+        files: [source()],
+        destination: destination,
+      );
+      await q.start();
+      await q.close();
+      final stateFile = File('${state.path}/queue.json');
+      final stateJson =
+          jsonDecode(await stateFile.readAsString()) as Map<String, dynamic>;
+      final oldJob = (stateJson['jobs'] as List).single as Map<String, dynamic>;
+      oldJob.remove('targetKind');
+      oldJob.remove('targetId');
+      oldJob.remove('publishState');
+      await stateFile.writeAsString(jsonEncode(stateJson));
+      final reopened = queue();
+      await reopened.ready;
+      expect(reopened.jobs.single.state, TransferState.completed);
+      expect(reopened.jobs.single.targetId, destination.absolute.path);
+      expect(reopened.jobs.single.publishState, PublishState.published);
+      expect(
+        await File(reopened.jobs.single.destinationPath).readAsBytes(),
+        adapter.bytes,
+      );
+    },
+  );
+
+  test(
+    'target implementation is resolved by durable identity after restart',
+    () async {
+      final named = NamedTestDestination(destination);
+      final first = TransferQueue(
+        directory: state,
+        resolveAdapter: (_) async => adapter,
+        resolveDestination: (_) => named,
+      );
+      opened.add(first);
+      await first.add(cameraId: 'camera', files: [source()], target: named);
+      await first.close();
+      final reopened = TransferQueue(
+        directory: state,
+        resolveAdapter: (_) async => adapter,
+        resolveDestination: (_) => named,
+      );
+      opened.add(reopened);
+      await reopened.ready;
+      await reopened.start();
+      expect(reopened.jobs.single.targetId, 'test-target-1');
+      expect(reopened.jobs.single.publishState, PublishState.published);
+      expect(
+        await File(reopened.jobs.single.destinationPath).readAsBytes(),
+        adapter.bytes,
       );
     },
   );
@@ -369,6 +479,7 @@ void main() {
       final job = (json['jobs'] as List).single as Map<String, dynamic>;
       job['state'] = 'copying'; // Crash after rename, before completed state.
       job['commitPending'] = true;
+      job['publishState'] = 'publishing';
       await file.writeAsString(jsonEncode(json));
       final reopened = queue();
       await reopened.ready;
@@ -392,6 +503,7 @@ void main() {
     final job = (json['jobs'] as List).single as Map<String, dynamic>;
     job['state'] = 'copying';
     job['commitPending'] = true;
+    job['publishState'] = 'publishing';
     await file.writeAsString(jsonEncode(json));
     final reopened = queue();
     await reopened.ready;

@@ -11,16 +11,18 @@ import '../../domain/models/gallery_entry.dart' show isPhoto, photoIdentity;
 import '../../domain/models/transfer_job.dart';
 import '../../domain/models/transfer_progress.dart';
 import '../../domain/ports/camera_adapter.dart';
+import '../../domain/ports/import_destination.dart';
 
 /// A single-owner durable queue. Use one instance per dedicated state directory.
 ///
 /// [add] and [retry] only save intent. [start]/[resume] run serially until idle.
-/// Each attempt resolves an adapter anew; the resolver must validate the source
+/// Each download resolves an adapter anew; the resolver must validate the source
 /// identity (including version/length/capture time) before returning it.
 final class TransferQueue extends ChangeNotifier {
   TransferQueue({
     required this.directory,
     required this.resolveAdapter,
+    this.resolveDestination,
     this.onStart,
     this.onStop,
     this.onProgress,
@@ -30,6 +32,7 @@ final class TransferQueue extends ChangeNotifier {
 
   final Directory directory;
   final Future<CameraAdapter> Function(TransferJob) resolveAdapter;
+  final ImportDestination Function(TransferJob)? resolveDestination;
   final Future<void> Function(int pending)? onStart;
   final Future<void> Function()? onStop;
   final Future<void> Function(TransferJob)? onProgress;
@@ -77,16 +80,48 @@ final class TransferQueue extends ChangeNotifier {
     _jobs[_jobs.indexWhere((j) => j.id == job.id)] = job;
   }
 
-  Future<void> add({
+  ImportDestination _target(TransferJob job) {
+    final target = job.targetKind == 'appPrivate'
+        ? PrivateImportDestination(Directory(job.targetId))
+        : resolveDestination?.call(job) ??
+              (throw StateError('无法访问保存目标：${job.targetKind}'));
+    if (target.kind != job.targetKind ||
+        target.identity != job.targetId ||
+        target.directory.absolute.path !=
+            File(job.destinationPath).parent.absolute.path) {
+      throw StateError('Import target no longer matches saved job');
+    }
+    return target;
+  }
+
+  // Keep private renames on the same volume. Other targets must never
+  // expose a partially downloaded original in their final directory.
+  String _stagingDirectory(String kind, String destinationPath) =>
+      kind == 'appPrivate'
+      ? File(destinationPath).parent.path
+      : '${directory.absolute.path}/staging';
+
+  Future<List<TransferJob>> add({
     required String cameraId,
     required List<CameraFile> files,
-    required Directory destination,
+    Directory? destination,
+    ImportDestination? target,
   }) async {
     _checkOpen();
     await ready;
-    await _exclusive(() async {
+    return _exclusive(() async {
       _checkOpen();
       if (cameraId.isEmpty) throw ArgumentError('cameraId is empty');
+      if ((destination == null) == (target == null)) {
+        throw ArgumentError('Specify exactly one import destination');
+      }
+      final selected = target ?? PrivateImportDestination(destination!);
+      if (selected.kind.isEmpty ||
+          selected.identity.isEmpty ||
+          !selected.directory.isAbsolute ||
+          (selected.kind != 'appPrivate' && resolveDestination == null)) {
+        throw ArgumentError('Invalid import target');
+      }
       if (files.any((f) => f.byteLength < 0)) {
         throw ArgumentError('Original file length must be nonnegative');
       }
@@ -111,14 +146,16 @@ final class TransferQueue extends ChangeNotifier {
             (await _alreadyImported(
               cameraId: cameraId,
               file: file,
-              destination: destination,
+              destination: selected.directory,
+              targetKind: selected.kind,
+              targetId: selected.identity,
               additions: additions,
             ))) {
           continue;
         }
         final id = _newId();
-        final path = await _available(
-          destination.absolute.path,
+        final path = await _availableName(
+          selected,
           _safeName(file.name),
           occupied,
         );
@@ -137,7 +174,11 @@ final class TransferQueue extends ChangeNotifier {
                 ? photoIdentity(file, cameraId: cameraId)
                 : null,
             destinationPath: path,
-            temporaryPath: '${destination.absolute.path}/.camera-$id.part',
+            targetKind: selected.kind,
+            targetId: selected.identity,
+            publishState: PublishState.pending,
+            temporaryPath:
+                '${_stagingDirectory(selected.kind, path)}/.camera-$id.part',
             state: TransferState.queued,
             bytesTransferred: 0,
             totalBytes: file.byteLength,
@@ -145,13 +186,16 @@ final class TransferQueue extends ChangeNotifier {
           ),
         );
         // Apply the same schema rules used on restart before publishing state.
-        TransferJob.fromJson(additions.last.toJson());
+        final saved = TransferJob.fromJson(additions.last.toJson());
+        _validateStoredPaths(saved);
+        _target(saved);
       }
-      if (additions.isEmpty) return;
+      if (additions.isEmpty) return const [];
       // Publish the new jobs only after durable save succeeds.
       await _save([..._jobs, ...additions]);
       _jobs.addAll(additions);
       _notify();
+      return List.unmodifiable(additions);
     });
   }
 
@@ -159,10 +203,14 @@ final class TransferQueue extends ChangeNotifier {
     required String cameraId,
     required CameraFile file,
     required Directory destination,
+    required String targetKind,
+    required String targetId,
     required List<TransferJob> additions,
   }) async {
     for (final job in [..._jobs, ...additions]) {
       if (job.cameraId != cameraId ||
+          job.targetKind != targetKind ||
+          job.targetId != targetId ||
           job.cameraFileId != file.id ||
           job.sourceVersion != file.thumbnailKey ||
           (job.sourceName != null && job.sourceName != file.name) ||
@@ -336,18 +384,17 @@ final class TransferQueue extends ChangeNotifier {
       await _exclusive(() async {
         active.check();
         var job = await _reconcile(_job(id));
-        if (job.state == TransferState.completed) {
+        if (job.state == TransferState.completed ||
+            job.state == TransferState.failed) {
           await _save(_with(job));
           _replace(job);
+          _notify();
           return;
         }
-        if (job.lastError?.startsWith('Partial length') ?? false) {
-          throw const _ValidationError(
-            'Partial length exceeds expected original length; preserve and inspect the partial',
-          );
-        }
         job = job.copyWith(
-          state: TransferState.connecting,
+          state: job.publishState == PublishState.verified
+              ? TransferState.copying
+              : TransferState.connecting,
           attemptCount: job.attemptCount + 1,
           clearError: true,
         );
@@ -355,38 +402,35 @@ final class TransferQueue extends ChangeNotifier {
         _replace(job);
         _notify();
       });
-      if (_job(id).state == TransferState.completed) return false;
-      active.check();
       var job = _job(id);
-      // Source identity is validated by the parent's resolver on EVERY attempt.
-      final adapter = await active.wait(resolveAdapter(job));
+      if (job.state == TransferState.completed ||
+          job.state == TransferState.failed) {
+        return false;
+      }
       active.check();
       final partial = File(job.temporaryPath!);
-      await partial.parent.create(recursive: true);
-      active.check();
-      final type = await FileSystemEntity.type(
-        partial.path,
-        followLinks: false,
-      );
-      if (type != FileSystemEntityType.notFound &&
-          type != FileSystemEntityType.file) {
-        throw const _ValidationError('Unsafe partial path');
-      }
-      await _exclusive(() async {
+      // A verified original needs only its saved digest and the target.
+      if (job.publishState != PublishState.verified) {
+        final adapter = await active.wait(resolveAdapter(job));
         active.check();
-        job = _job(id).copyWith(state: TransferState.copying);
-        await _save(_with(job));
-        _replace(job);
-        _notify();
-      });
-      active.check();
-      if (await _partialLength(job) < job.totalBytes) {
-        await _consume(adapter, job, active);
-      } else if (!await partial.exists() && job.totalBytes == 0) {
-        await partial.create(exclusive: true);
+        await partial.parent.create(recursive: true);
+        await _exclusive(() async {
+          active.check();
+          job = _job(id).copyWith(state: TransferState.copying);
+          await _save(_with(job));
+          _replace(job);
+          _notify();
+        });
+        active.check();
+        if (await _partialLength(job) < job.totalBytes) {
+          await _consume(adapter, job, active);
+        } else if (!await partial.exists() && job.totalBytes == 0) {
+          await partial.create(exclusive: true);
+        }
       }
       active.check();
-      if (!await partial.exists() || await partial.length() != job.totalBytes) {
+      if (await _partialLength(job) != job.totalBytes ||
+          !await partial.exists()) {
         throw const _ValidationError(
           'Original length mismatch; incomplete partial retained',
         );
@@ -400,8 +444,7 @@ final class TransferQueue extends ChangeNotifier {
       active.check();
       final checksum = await active.wait(_hash(partial, active: active));
       active.check();
-      if (job.commitPending &&
-          job.checksum != null &&
+      if (job.publishState == PublishState.verified &&
           checksum != job.checksum) {
         throw const _ValidationError(
           'Partial checksum mismatch; file retained without committing',
@@ -411,35 +454,36 @@ final class TransferQueue extends ChangeNotifier {
         active.check();
         var next = _job(id).copyWith(
           checksum: checksum,
-          commitPending: true,
+          publishState: PublishState.verified,
           bytesTransferred: job.totalBytes,
         );
+        await _save(_with(next));
+        _replace(next);
+        _notify();
         while (true) {
+          active.check();
           // Persist the exact destination and hash before the rename. A crash
           // after rename is reconciled only with the matching length AND hash.
           final occupied = _jobs
               .where((j) => j.id != id)
               .map((j) => j.destinationPath.toLowerCase())
               .toSet();
-          final path = await _available(
-            File(next.destinationPath).parent.path,
+          final path = await _availableName(
+            _target(next),
             next.fileName,
             occupied,
           );
           next = next.copyWith(
+            publishState: PublishState.publishing,
             destinationPath: path,
             fileName: _basename(path),
           );
           await _save(_with(next));
           _replace(next);
+          _notify();
           active.check();
-          if (!_commitReserved(partial, next)) continue;
-          active.committed = true;
-          next = next.copyWith(
-            state: TransferState.completed,
-            commitPending: false,
-            clearError: true,
-          );
+          if (!await _target(next).publishReserved(partial, next)) continue;
+          next = await _published(next);
           await _save(_with(next));
           _replace(next);
           _notify();
@@ -452,20 +496,26 @@ final class TransferQueue extends ChangeNotifier {
       await active.cancelSubscription();
       final cleanupError = active.cleanupError;
       if (cleanupError != null) _wanted = false;
-      // Once renamed, never pretend cancellation or a callback failure undid it.
-      if (active.committed) {
-        final job = await _reconcile(_job(id));
-        await _exclusive(() async {
-          await _save(_with(job));
-          _replace(job);
-          _notify();
-        });
-        return false;
+      // An acknowledgement may be lost after a target commits. Only the
+      // target can tell whether publishing again would create a duplicate.
+      var recovered = _job(id);
+      if (recovered.state == TransferState.completed) return false;
+      if (recovered.commitPending) {
+        recovered = await _reconcile(recovered);
+        if (recovered.state == TransferState.completed ||
+            recovered.state == TransferState.failed) {
+          await _exclusive(() async {
+            await _save(_with(recovered));
+            _replace(recovered);
+            _notify();
+          });
+          return false;
+        }
       }
       final aborted = error is _Aborted;
       final transient = cleanupError == null && !aborted && _isTransient(error);
       await _exclusive(() async {
-        final job = _job(id);
+        final job = recovered;
         final count = await _partialLength(job);
         final next = job.copyWith(
           state: active.cancelled
@@ -575,66 +625,78 @@ final class TransferQueue extends ChangeNotifier {
     return File(job.temporaryPath!).length();
   }
 
-  Future<TransferJob> _reconcile(TransferJob job) async {
-    if (job.state == TransferState.completed) {
-      final destination = File(job.destinationPath);
-      // A completed queue record is not evidence that the published file still
-      // exists or contains the bytes verified when it was imported.
+  Future<TransferJob> _published(TransferJob job) async {
+    if (job.targetKind != 'appPrivate') {
+      // Copy-based targets can leave a private staging file after publication.
+      final partial = File(job.temporaryPath!);
       try {
-        if (job.checksum != null &&
-            await FileSystemEntity.type(destination.path, followLinks: false) ==
-                FileSystemEntityType.file &&
-            await destination.length() == job.totalBytes &&
-            await _hash(destination) == job.checksum) {
-          return job;
-        }
+        if (await partial.exists()) await partial.delete();
       } on FileSystemException {
-        // A removed volume or revoked permission affects this entry, not the
-        // entire queue. Keep the original path and let the user retry.
+        // Retry cleanup on the next load. Never undo a confirmed publication.
       }
-      return job.copyWith(
-        state: TransferState.failed,
-        lastError: '已导入文件缺失、不可读取或内容已变化；原目标保留，请检查后重新导入',
-      );
     }
-    final partialLength = await _partialLength(job);
-    final partialExists =
-        job.temporaryPath != null && await File(job.temporaryPath!).exists();
-    if (job.commitPending && job.checksum != null && partialExists) {
-      // Crash after exclusive reservation but before rename. Never remove an
-      // arbitrary same-name file, including a zero-byte file of unknown origin.
-      _releaseReservation(job);
-    }
-    if (job.commitPending && job.checksum != null && !partialExists) {
-      final file = File(job.destinationPath);
-      if (await FileSystemEntity.type(file.path, followLinks: false) ==
-              FileSystemEntityType.file &&
-          await file.length() == job.totalBytes &&
-          await _hash(file) == job.checksum) {
+    return job.copyWith(
+      state: TransferState.completed,
+      bytesTransferred: job.totalBytes,
+      publishState: PublishState.published,
+      clearError: true,
+    );
+  }
+
+  Future<TransferJob> _reconcile(TransferJob job) async {
+    // An unavailable destination affects one job, not the queue snapshot.
+    try {
+      final target = _target(job);
+      if (job.state == TransferState.completed || job.commitPending) {
+        if (await target.isPublished(job)) return await _published(job);
+        if (job.state == TransferState.completed ||
+            !await File(job.temporaryPath!).exists()) {
+          return job.copyWith(
+            state: TransferState.failed,
+            publishState: PublishState.pending,
+            lastError: job.state == TransferState.completed
+                ? '已导入文件缺失、不可读取或内容已变化；原目标保留，请检查后重新导入'
+                : 'Committed file length/checksum mismatch; original destination preserved',
+          );
+        }
+        target.releaseReservation(job);
+      }
+      final partialLength = await _partialLength(job);
+      if (job.publishState == PublishState.verified &&
+          !await File(job.temporaryPath!).exists()) {
         return job.copyWith(
-          state: TransferState.completed,
-          bytesTransferred: job.totalBytes,
-          commitPending: false,
-          clearError: true,
+          state: TransferState.failed,
+          publishState: PublishState.pending,
+          bytesTransferred: 0,
+          clearChecksum: true,
+          lastError: '暂存文件已丢失，请连接相机后重试',
         );
       }
       return job.copyWith(
+        bytesTransferred: partialLength,
+        publishState: job.commitPending
+            ? PublishState.verified
+            : job.publishState,
+        state: partialLength > job.totalBytes
+            ? TransferState.failed
+            : job.state == TransferState.copying ||
+                  job.state == TransferState.connecting
+            ? TransferState.interrupted
+            : job.state,
+        lastError: partialLength > job.totalBytes
+            ? 'Partial length exceeds expected original length; preserved without appending'
+            : null,
+      );
+    } catch (error) {
+      // Retain uncertain publication intent until the target can be queried.
+      return job.copyWith(
         state: TransferState.failed,
-        lastError: 'Committed file length/checksum mismatch; original destination preserved',
+        publishState: job.publishState == PublishState.published
+            ? PublishState.publishing
+            : job.publishState,
+        lastError: _describe(error),
       );
     }
-    return job.copyWith(
-      bytesTransferred: partialLength,
-      state: partialLength > job.totalBytes
-          ? TransferState.failed
-          : job.state == TransferState.copying ||
-                job.state == TransferState.connecting
-          ? TransferState.interrupted
-          : job.state,
-      lastError: partialLength > job.totalBytes
-          ? 'Partial length exceeds expected original length; preserved without appending'
-          : null,
-    );
   }
 
   Future<void> _load() async {
@@ -685,7 +747,7 @@ final class TransferQueue extends ChangeNotifier {
       if (job.temporaryPath == null) {
         job = job.copyWith(
           temporaryPath:
-              '${File(job.destinationPath).parent.path}/.camera-${_newId()}.part',
+              '${_stagingDirectory(job.targetKind, job.destinationPath)}/.camera-${job.targetKind == 'appPrivate' ? _newId() : job.id}.part',
         );
       }
       if (job.fileName.isEmpty) {
@@ -724,15 +786,18 @@ final class TransferQueue extends ChangeNotifier {
               .first)
           .toString();
 
-  static String _reservation(TransferJob job) =>
-      'camport-reservation-v1\n${job.id}\n${job.checksum}\n';
-
-  static void _validateStoredPaths(TransferJob job) {
+  void _validateStoredPaths(TransferJob job) {
     final destination = File(job.destinationPath);
     final name = job.fileName.isEmpty
         ? _basename(job.destinationPath)
         : job.fileName;
     if (!destination.isAbsolute ||
+        (job.targetKind == 'appPrivate' &&
+            (job.targetId != destination.parent.path ||
+                !Directory(job.targetId).isAbsolute)) ||
+        (job.publishState == PublishState.verified && job.checksum == null) ||
+        (job.publishState == PublishState.published &&
+            job.state != TransferState.completed) ||
         name != _safeName(name) ||
         _basename(job.destinationPath) != name ||
         (job.commitPending && job.checksum == null)) {
@@ -743,48 +808,14 @@ final class TransferQueue extends ChangeNotifier {
     final partial = job.temporaryPath;
     if (partial != null &&
         (!File(partial).isAbsolute ||
-            File(partial).parent.path != destination.parent.path ||
+            File(partial).parent.path !=
+                _stagingDirectory(job.targetKind, job.destinationPath) ||
             _basename(partial) != _safeName(_basename(partial)) ||
+            (job.targetKind != 'appPrivate' &&
+                _basename(partial) != '.camera-${job.id}.part') ||
             !partial.endsWith('.part') ||
             partial == destination.path)) {
       throw const FormatException('Unsafe transfer partial path');
-    }
-  }
-
-  static void _releaseReservation(TransferJob job) {
-    final file = File(job.destinationPath);
-    final marker = utf8.encode(_reservation(job));
-    if (FileSystemEntity.typeSync(file.path, followLinks: false) ==
-            FileSystemEntityType.file &&
-        file.lengthSync() == marker.length &&
-        listEquals(file.readAsBytesSync(), marker)) {
-      file.deleteSync();
-    }
-  }
-
-  static bool _commitReserved(File partial, TransferJob job) {
-    final destination = File(job.destinationPath);
-    try {
-      // Unlike rename, exclusive create never overwrites an existing file, even
-      // if another importer creates it after the preceding collision scan.
-      destination.createSync(exclusive: true);
-    } on FileSystemException {
-      if (FileSystemEntity.typeSync(destination.path, followLinks: false) !=
-          FileSystemEntityType.notFound) {
-        return false;
-      }
-      rethrow;
-    }
-    try {
-      // A brief, identifiable reservation is the only final-path content before
-      // atomic publication of the original. A crash before this marker is
-      // written may leave an empty file; preserve it rather than guess ownership.
-      destination.writeAsStringSync(_reservation(job), flush: true);
-      partial.renameSync(destination.path);
-      return true;
-    } catch (_) {
-      _releaseReservation(job);
-      rethrow;
     }
   }
 
@@ -836,8 +867,8 @@ final class TransferQueue extends ChangeNotifier {
     return value;
   }
 
-  static Future<String> _available(
-    String directory,
+  static Future<String> _availableName(
+    ImportDestination target,
     String name,
     Set<String> occupied,
   ) async {
@@ -846,19 +877,14 @@ final class TransferQueue extends ChangeNotifier {
     final stem = dot > 0 ? name.substring(0, dot) : name;
     final extension = dot > 0 ? name.substring(dot) : '';
     // Case-fold even on case-sensitive hosts for portable queue destinations.
-    final existing = <String>{};
-    if (await Directory(directory).exists()) {
-      await for (final entry in Directory(directory).list(followLinks: false)) {
-        existing.add(_basename(entry.path).toLowerCase());
-      }
-    }
+    final existing = (await target.existingNames())
+        .map((value) => value.toLowerCase())
+        .toSet();
     for (var suffix = 0; ; suffix++) {
       final candidateName = suffix == 0 ? name : '$stem ($suffix)$extension';
-      final path = '$directory/$candidateName';
+      final path = '${target.directory.absolute.path}/$candidateName';
       if (!occupied.contains(path.toLowerCase()) &&
-          !existing.contains(candidateName.toLowerCase()) &&
-          await FileSystemEntity.type(path, followLinks: false) ==
-              FileSystemEntityType.notFound) {
+          !existing.contains(candidateName.toLowerCase())) {
         return path;
       }
     }
@@ -873,7 +899,6 @@ final class _Attempt {
   StreamSubscription<TransferProgress>? subscription;
   Future<void>? _cancelling;
   bool cancelled = false;
-  bool committed = false;
   Object? cleanupError;
   bool get aborted => _abort.isCompleted;
   void check() {

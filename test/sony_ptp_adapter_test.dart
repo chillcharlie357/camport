@@ -8,6 +8,7 @@ import 'package:camport/data/protocol/ptp_codec.dart';
 import 'package:camport/data/protocol/ptp_ip_transport.dart';
 import 'package:camport/data/sony/sony_ptp_adapter.dart';
 import 'package:camport/domain/models/camera_profile.dart';
+import 'package:camport/domain/ports/raw_preview_source.dart';
 
 import 'ptp_ip_transport_test.dart' as tcp show Camera, packet, start, data;
 
@@ -71,6 +72,7 @@ Uint8List object(
   int store = 0x10001,
   int parent = 42,
   bool directory = false,
+  String extension = 'JPG',
   String modified = '20261111T120000',
 }) => Uint8List.fromList([
   ...ptpPackUint32(store),
@@ -88,7 +90,7 @@ Uint8List object(
   ...ptpPackUint16(directory ? 1 : 0),
   ...ptpPackUint32(0),
   ...ptpPackUint32(0),
-  ...str('DSC_${handle.toString().padLeft(4, '0')}.JPG'),
+  ...str('DSC_${handle.toString().padLeft(4, '0')}.$extension'),
   ...str('20261110T100000'),
   ...str(modified),
   ...str(''),
@@ -115,9 +117,12 @@ class CameraTransport extends PtpIpTransport {
   String modified = '20261111T120000';
   int size = 2 * 1024 * 1024 + 7;
   List<int> stores = [0x10001];
+  bool emptyStandardStorage = false;
+  int _storageReads = 0;
   List<int> handles = [1, 2, 3, 4, 5];
   final directories = <int>{};
   final errors = <int, int>{};
+  String extension = 'JPG';
   Uint8List? thumbnail;
   int? failOffset;
   bool shortSuccess = false;
@@ -176,6 +181,7 @@ class CameraTransport extends PtpIpTransport {
           ),
         );
       case 0x1002:
+      case 0x1003:
       case 0x9210:
       case 0x9201:
       case 0x9212:
@@ -189,7 +195,9 @@ class CameraTransport extends PtpIpTransport {
           ],
         );
       case 0x1004:
-        return result(bytes: a32(stores));
+        _storageReads++;
+        final first = _storageReads == 1 && emptyStandardStorage;
+        return result(bytes: a32(first ? const [] : stores));
       case 0x1005:
         return result(
           bytes: storage(free: free, label: label),
@@ -203,6 +211,7 @@ class CameraTransport extends PtpIpTransport {
             size,
             store: parameters.first == 90 ? 0x20001 : 0x10001,
             directory: directories.contains(parameters.first),
+            extension: extension,
             modified: modified,
           ),
         );
@@ -341,9 +350,13 @@ void main() {
   test(
     'Sony exact contents handshake, session zero TID and truthful capabilities',
     () async {
+      wire.emptyStandardStorage = true;
       final profile = await adapter.connect(candidate());
-      expect(wire.calls.take(8).map((c) => c.op), [
+      expect(wire.calls.take(11).map((c) => c.op), [
         0x1001,
+        0x1002,
+        0x1004,
+        0x1003,
         0x9210,
         0x9201,
         0x9201,
@@ -354,14 +367,17 @@ void main() {
       ]);
       expect(wire.calls[0].tid, 0);
       expect(wire.calls[1].tid, 0);
-      expect(wire.calls[1].params, [1, 1]);
-      expect(wire.calls[2].params, [1, 0, 0]);
-      expect(wire.calls[3].params, [2, 0, 0]);
-      expect(wire.calls[4].params, [300]);
-      expect(wire.calls[5].params, [3, 0, 0]);
-      expect(wire.calls[6].params, [2, 1, 0]);
+      expect(wire.calls[1].params, [1]);
+      expect(wire.calls[4].tid, 0);
+      expect(wire.calls[4].params, [1, 1]);
+      expect(wire.calls[5].params, [1, 0, 0]);
+      expect(wire.calls[6].params, [2, 0, 0]);
+      expect(wire.calls[7].params, [300]);
+      expect(wire.calls[8].params, [3, 0, 0]);
+      expect(wire.calls[9].params, [2, 1, 0]);
       expect(profile.id, isNot('manual:camera'));
       expect(profile.connectionConfiguration['host'], '192.168.122.1');
+      expect(profile.connectionConfiguration['mediaServer'], 'true');
       expect(adapter.cacheNamespace, isNotNull);
       final caps = await adapter.discoverCapabilities();
       expect(caps.canListFiles, isTrue);
@@ -379,18 +395,28 @@ void main() {
   });
   test('mediaServer flag permits Sony session negotiation even if operation not listed', () async {
     wire.ops = basicOps;
+    wire.emptyStandardStorage = true;
     await adapter.connect(candidate(extra: {'mediaServer': 'true'}));
-    expect(wire.calls[1].op, 0x9210);
+    expect(wire.calls[4].op, 0x9210);
     expect((await adapter.discoverCapabilities()).canDownloadOriginals, isTrue);
   });
-  test('manual ZV-E10 tries contents while standard session fallback handles unsupported SDIO', () async {
+  test('manual ZV-E10 prefers standard session and only tries contents when storage is empty', () async {
+    wire.ops = basicOps;
+    wire.model = 'ZV-E10';
+    await adapter.connect(candidate(model: 'ZV-E10'));
+    expect(wire.calls[1].op, 0x1002);
+    expect(wire.calls.any((c) => c.op == 0x9210), isFalse);
+  });
+  test('unsupported SDIO contents falls back to a PC Remote error for manual ZV-E10', () async {
     wire.ops = basicOps;
     wire.model = 'ZV-E10';
     wire.errors[0x9210] = 0x2005;
-    await adapter.connect(candidate(model: 'ZV-E10'));
-    expect(wire.calls[1].op, 0x9210);
-    expect(wire.calls[2].op, 0x1002);
-    expect(wire.calls.any((c) => c.op == 0x9212), isTrue);
+    wire.emptyStandardStorage = true;
+    await expectLater(
+      adapter.connect(candidate(model: 'ZV-E10')),
+      throwsA(predicate((e) => '$e'.contains('PC Remote'))),
+    );
+    expect(wire.calls[4].op, 0x9210);
   });
   for (final host in [
     '8.8.8.8',
@@ -417,6 +443,7 @@ void main() {
       );
       wire.manufacturer = 'Sony';
       wire.stores = [];
+      wire.errors[0x9210] = 0x2005;
       await expectLater(
         adapter.connect(candidate()),
         throwsA(
@@ -430,6 +457,7 @@ void main() {
   test(
     'unsupported contents mode is rejected rather than exposing PC Remote',
     () async {
+      wire.emptyStandardStorage = true;
       wire.errors[0x9212] = 0x2005;
       await expectLater(
         adapter.connect(candidate()),
@@ -525,9 +553,7 @@ void main() {
       await expectLater(
         adapter.connect(candidate()),
         throwsA(
-          predicate(
-            (e) => '$e'.contains('PC Remote') && '$e'.contains('Smartphone'),
-          ),
+          predicate((e) => '$e'.contains('智能手机') && '$e'.contains('0x2013')),
         ),
       );
     },
@@ -576,6 +602,54 @@ void main() {
       expect(await adapter.loadThumbnail('00010001:00000001'), isNull);
     },
   );
+  test(
+    'large GetThumb stays a thumbnail without requesting the original',
+    () async {
+      await adapter.connect(candidate());
+      wire.extension = 'ARW';
+      final raw = await adapter.describeFile('00010001:00000001');
+      wire.thumbnail = img.encodeJpg(img.Image(width: 1200, height: 800));
+      await adapter.loadThumbnail(raw.id);
+      wire.thumbnail = null; // The gallery already received the camera image.
+
+      final preview = await adapter.loadRawPreview(raw);
+
+      expect(preview?.quality, RawPreviewQuality.thumbnail);
+      expect(img.decodeJpg(preview!.bytes)?.width, 1200);
+      expect(wire.calls.last.op, 0x100a);
+      expect(
+        wire.calls.where(
+          (c) =>
+              c.op == 0x1009 ||
+              c.op == 0x101b ||
+              c.op == 0x9211 ||
+              c.op == 0x9219,
+        ),
+        isEmpty,
+      );
+    },
+  );
+  test('small or missing camera image has no enhanced RAW preview', () async {
+    await adapter.connect(candidate());
+    wire.extension = 'ARW';
+    final raw = await adapter.describeFile('00010001:00000001');
+    wire.thumbnail = img.encodeJpg(img.Image(width: 320, height: 240));
+    await adapter.loadThumbnail(raw.id);
+    expect(await adapter.loadRawPreview(raw), isNull);
+    wire.thumbnail = null;
+    await adapter.loadThumbnail(raw.id);
+    expect(await adapter.loadRawPreview(raw), isNull);
+    expect(
+      wire.calls.where(
+        (c) =>
+            c.op == 0x1009 ||
+            c.op == 0x101b ||
+            c.op == 0x9211 ||
+            c.op == 0x9219,
+      ),
+      isEmpty,
+    );
+  });
   test('resume uses actual part length and known source bytes with 1MiB large chunks', () async {
     await adapter.connect(candidate());
     final meta = await adapter.describeFile('00010001:00000001');

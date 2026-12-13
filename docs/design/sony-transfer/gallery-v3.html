@@ -1,0 +1,349 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CamPort · Android 图库设计 v3</title>
+  <style>
+    @font-face{font-family:"Noto Sans SC";src:url("assets/fonts/NotoSansSC-ui.woff2") format("woff2");font-weight:100 900;font-display:swap}
+    @font-face{font-family:"IBM Plex Sans";src:url("assets/fonts/IBMPlexSans-ui.woff2") format("woff2");font-weight:100 700;font-display:swap}
+    :root{--canvas:#f3f4f5;--surface:#fff;--raised:#eceff2;--accent:#3c6489;--text:#252a30;--muted:#66717e;--line:#d4d9de;--success:#3b755b}
+    *{box-sizing:border-box}
+    body{margin:0;background:#e9ecef;color:var(--text);font-family:"IBM Plex Sans","Noto Sans SC",sans-serif;font-weight:400;-webkit-font-smoothing:antialiased}
+    button{font:inherit;color:inherit;cursor:pointer}
+    button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+    .board{max-width:1480px;margin:auto;padding:42px 40px 64px}
+    .board-head{display:flex;align-items:end;justify-content:space-between;gap:24px;padding-bottom:24px;border-bottom:1px solid #c8d0d7}
+    .board-head h1{font-size:28px;font-weight:500;letter-spacing:0;margin:0 0 8px}
+    .board-head p{color:var(--muted);font-size:14px;margin:0}
+    .board-tag{padding:8px 12px;border:1px solid #aeb9c3;border-radius:5px;font-size:12px;color:#526170;white-space:nowrap}
+    .board-intro{margin:20px 0 26px;color:#526170;font-size:13px;line-height:1.75;max-width:850px}
+    .screens{display:grid;grid-template-columns:repeat(3,minmax(280px,1fr));align-items:start;gap:24px}
+    .screen-title{display:flex;gap:10px;align-items:baseline;margin:0 0 10px}
+    .screen-title small{font-size:11px;color:#7a8793}
+    .screen-title h2{font-size:15px;font-weight:500;margin:0}
+    .screen-note{margin:10px 0 0;color:var(--muted);font-size:12px;line-height:1.65}
+    .phone{width:min(100%,375px);height:812px;margin:auto;background:var(--canvas);border:1px solid #bbc5ce;border-radius:27px;overflow:hidden;position:relative;box-shadow:0 4px 14px #17222d0d;display:flex;flex-direction:column}
+    .statusbar{height:34px;flex:none;padding:0 23px;display:flex;align-items:center;justify-content:space-between;font-size:11px;color:#38424c}
+    .appbar{height:52px;flex:none;padding:0 16px;display:flex;align-items:center;gap:10px}
+    .appbar strong{font-size:18px;font-weight:500}
+    .spacer{flex:1}
+    .iconbtn{width:44px;height:44px;border:0;background:transparent;display:grid;place-items:center;border-radius:5px}
+    .iconbtn svg,.ctrl svg,.meta-icon{width:20px;height:20px;stroke:currentColor;fill:none;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+    .camera-line{height:38px;padding:0 18px 4px;display:flex;align-items:center;justify-content:space-between;font-size:12px}
+    .camera-line b{font-weight:500}
+    .connected{display:inline-flex;align-items:center;gap:6px;color:var(--success);font-size:11px}
+    .connected i{width:6px;height:6px;background:currentColor;border-radius:50%}
+    .controls{padding:9px 16px 12px;display:flex;gap:8px;border-bottom:1px solid var(--line)}
+    .ctrl{height:42px;flex:1;min-width:0;border:1px solid #aeb9c3;background:#fff;border-radius:5px;display:flex;align-items:center;justify-content:center;gap:7px;font-size:12px;color:#384653}
+    .ctrl svg{width:17px;height:17px}
+    .ctrl .chevron{width:13px;height:13px}
+    .sectionline{display:flex;align-items:center;justify-content:space-between;padding:14px 18px 10px}
+    .sectionline h3{font-size:16px;font-weight:500;margin:0}
+    .sectionline span{font-size:11px;color:var(--muted)}
+    .grid{display:grid;grid-template-columns:1fr 1fr;gap:13px 9px;padding:0 12px 18px;overflow:auto;scrollbar-width:thin}
+    .tile{min-width:0;padding:0;border:0;text-align:left;background:transparent;border-radius:4px}
+    .thumb{height:120px;position:relative;border-radius:4px;overflow:hidden;background:#dbe0e4}
+    .thumb img{width:100%;height:100%;object-fit:cover;display:block}
+    .select{position:absolute;right:7px;top:7px;width:21px;height:21px;border:1px solid #fff;border-radius:50%;background:#1115;color:white;display:grid;place-items:center}
+    .select svg{width:14px;height:14px;stroke:currentColor;fill:none;stroke-width:2}
+    .fname{font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:7px 1px 0}
+    .fmeta{display:flex;justify-content:space-between;gap:6px;color:var(--muted);font-size:10px;padding:4px 1px 0}
+    .fmeta em{font-style:normal;color:#526170;border:1px solid #b3bdc6;border-radius:3px;padding:1px 4px}
+    .selection{min-height:66px;flex:none;background:white;border-top:1px solid var(--line);display:flex;align-items:center;gap:10px;padding:9px 14px}
+    .selection-label{font-size:12px;color:var(--muted);flex:1}
+    .selection-label b{display:block;color:var(--text);font-weight:500;margin-bottom:3px}
+    .import-btn{height:42px;min-width:132px;background:#303841;color:white;border:0;border-radius:5px;font-size:13px;font-weight:500}
+    .nav-safe{height:24px;flex:none;display:grid;place-items:center}
+    .nav-safe:after{content:"";width:92px;height:4px;background:#8d969f;border-radius:4px}
+    .pop{position:absolute;z-index:5;background:#fff;border:1px solid #bbc5ce;border-radius:7px;box-shadow:0 8px 24px #17222d20}
+    .sort-pop{left:16px;right:16px;top:176px;padding:6px}
+    .pop button{width:100%;height:46px;border:0;background:white;text-align:left;padding:0 12px;border-radius:4px;font-size:13px;display:flex;align-items:center;justify-content:space-between}
+    .pop button.active{background:#e8eef3;color:#315778}
+    .pop svg{width:17px;height:17px;stroke:currentColor;fill:none;stroke-width:1.8}
+    .scrim{position:absolute;inset:0;background:#151a2080;z-index:6}
+    .sheet{position:absolute;z-index:7;bottom:0;left:0;right:0;background:#fff;border-radius:17px 17px 0 0;padding:9px 18px 20px;box-shadow:0 -12px 32px #17222d24}
+    .handle{width:34px;height:4px;background:#c2c9d0;border-radius:3px;margin:1px auto 14px}
+    .sheet-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:14px}
+    .sheet-head h3{font-size:17px;font-weight:500;margin:0}
+    .sheet-head button{border:0;background:transparent;color:var(--accent);font-size:13px;padding:8px}
+    .month-row{height:42px;display:flex;align-items:center;justify-content:space-between;border-top:1px solid var(--line);font-size:13px;font-weight:500}
+    .month-row button{width:40px;height:40px;background:transparent;border:0;font-size:20px;color:#536170}
+    .weekdays,.days{display:grid;grid-template-columns:repeat(7,1fr);text-align:center}
+    .weekdays span{height:31px;display:grid;place-items:center;color:var(--muted);font-size:10px}
+    .day{height:45px;border:0;background:transparent;border-radius:5px;font-size:12px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px}
+    .day i{width:4px;height:4px;background:#8495a3;border-radius:50%}
+    .day.chosen{background:#e5edf5;color:#2d5577;font-weight:500}
+    .day.chosen i{background:var(--accent)}
+    .day.muted{color:#aab2ba}
+    .all-dates{margin-top:12px;width:100%;height:44px;border:1px solid #aeb9c3;background:white;border-radius:5px;font-size:13px}
+    .done{margin-top:9px;width:100%;height:46px;border:0;background:#303841;color:#fff;border-radius:5px;font-weight:500}
+    .viewer{flex:1;min-height:0;background:#15181b;display:flex;flex-direction:column;color:white;position:relative}
+    .viewerbar{height:54px;flex:none;padding:0 13px;display:flex;align-items:center;gap:8px}
+    .viewerbar .iconbtn{color:white}
+    .viewerbar strong{font-size:14px;font-weight:400;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    .canvas{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;overflow:hidden;position:relative}
+    .canvas img{width:100%;max-height:100%;object-fit:contain;transition:transform .2s ease}
+    .canvas.zoom img{transform:scale(1.8)}
+    .zoom-indicator{position:absolute;right:13px;bottom:13px;width:42px;height:42px;border:1px solid #ffffff80;border-radius:50%;background:#15181b88;color:white;display:grid;place-items:center}
+    .zoom-indicator svg{width:19px;height:19px;stroke:currentColor;fill:none;stroke-width:1.8}
+    .preview-bottom{flex:none;background:#f3f4f5;color:var(--text);padding:15px 18px 10px}
+    .preview-title{font-size:15px;font-weight:500;margin:0 0 5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    .preview-detail{font-size:11px;color:var(--muted);margin:0 0 14px}
+    .view-switch{display:flex;border:1px solid #aeb9c3;border-radius:5px;padding:3px;margin-bottom:13px;background:#fff}
+    .view-switch button{height:38px;flex:1;border:0;border-radius:3px;background:transparent;color:#526170;font-size:12px}
+    .view-switch button.active{background:#e5edf5;color:#2e587b;font-weight:500}
+    .original-state{display:flex;align-items:center;gap:9px;padding:0 1px 13px;color:#526170;font-size:11px}
+    .original-state svg{width:16px;height:16px;stroke:var(--success);fill:none;stroke-width:1.8}
+    .preview-bottom .import-btn{width:100%;height:46px}
+    .state-menu{position:absolute;right:10px;top:48px;z-index:8;background:white;color:var(--text);width:220px;padding:6px;border:1px solid var(--line);border-radius:6px;box-shadow:0 6px 20px #0003}
+    .state-menu button{width:100%;height:42px;border:0;background:transparent;text-align:left;padding:0 10px;font-size:12px}
+    .destination-sheet{position:absolute;z-index:7;bottom:0;left:0;right:0;background:#fff;border-radius:17px 17px 0 0;padding:9px 18px 19px;box-shadow:0 -12px 32px #17222d24}
+    .destination-sheet h3{font-size:17px;font-weight:500;margin:0 0 4px}
+    .destination-sheet .summary{font-size:11px;color:var(--muted);margin:0 0 12px}
+    .dest-option{width:100%;min-height:67px;border:1px solid #b7c1ca;border-radius:5px;background:#fff;padding:9px 10px;display:flex;align-items:center;gap:10px;text-align:left;margin-top:7px}
+    .dest-option.active{border:1.5px solid var(--accent);background:#f6f9fb}
+    .dest-option>svg{width:21px;height:21px;flex:none;stroke:#526170;fill:none;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+    .dest-option.active>svg{stroke:var(--accent)}
+    .dest-option span{flex:1;min-width:0}
+    .dest-option b{display:block;font-size:13px;font-weight:500}
+    .dest-option small{display:block;color:var(--muted);font-size:10px;margin-top:4px;line-height:1.45}
+    .dest-option .radio{width:18px;height:18px;border:1px solid #95a2ad;border-radius:50%;flex:none;position:relative}
+    .dest-option.active .radio{border-color:var(--accent)}
+    .dest-option.active .radio:after{content:"";position:absolute;inset:4px;border-radius:50%;background:var(--accent)}
+    .remember{display:flex;align-items:center;gap:9px;min-height:43px;font-size:11px;color:#526170}
+    .remember i{width:17px;height:17px;border:1px solid var(--accent);border-radius:3px;background:#e5edf5;display:grid;place-items:center;color:var(--accent);font-style:normal;font-size:12px}
+    .queue-head{padding:15px 18px 13px;display:flex;align-items:center;gap:9px;border-bottom:1px solid var(--line)}
+    .queue-head h3{font-size:17px;font-weight:500;margin:0}
+    .queue-status{margin-left:auto;font-size:11px;color:var(--success)}
+    .queue-job{padding:16px 18px;border-bottom:1px solid var(--line)}
+    .queue-job-title{display:flex;align-items:center;justify-content:space-between;font-size:12px}
+    .queue-job-title b{font-weight:500}
+    .queue-progress{height:4px;background:#dce2e8;border-radius:3px;margin:13px 0 9px;overflow:hidden}
+    .queue-progress i{display:block;width:68%;height:100%;background:var(--accent)}
+    .queue-meta{display:flex;justify-content:space-between;font-size:10px;color:var(--muted)}
+    .save-location{margin:13px 18px;padding:12px;border:1px solid var(--line);border-radius:5px;background:#fff}
+    .save-location-label{font-size:10px;color:var(--muted);margin-bottom:6px}
+    .save-location-path{display:flex;align-items:center;gap:8px;font-size:12px;color:#34424d}
+    .save-location-path svg{width:17px;height:17px;stroke:#526170;fill:none;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+    .queue-action{padding:0 18px}
+    .queue-action button{width:100%;height:44px;border:1px solid #aeb9c3;background:#fff;border-radius:5px;font-size:12px}
+    .hidden{display:none!important}
+    .spec{max-width:1180px;margin:30px auto 0;padding:19px 22px;background:#fff;border:1px solid #cbd2d8;border-radius:7px;display:grid;grid-template-columns:repeat(3,1fr);gap:18px}
+    .spec div{font-size:12px;line-height:1.75;color:#526170}
+    .spec b{display:block;color:var(--text);font-size:13px;font-weight:500;margin-bottom:4px}
+    @media(max-width:1000px){.board{padding:28px 22px}.screens{grid-template-columns:repeat(2,minmax(270px,1fr))}.screens article:last-child{grid-column:1/-1}.screens article:last-child .phone{margin:0 auto}}
+    @media(max-width:650px){.board{padding:24px 14px 36px}.board-head{align-items:start;flex-direction:column;gap:12px}.board-head h1{font-size:23px}.board-intro{font-size:12px}.screens{grid-template-columns:1fr;gap:26px}.screens article:last-child{grid-column:auto}.phone{height:min(812px,calc(100dvh - 150px));min-height:650px}.spec{grid-template-columns:1fr;padding:16px}}
+    @media(prefers-reduced-motion:reduce){*,*:before,*:after{scroll-behavior:auto!important;transition:none!important}}
+  </style>
+</head>
+<body>
+  <main class="board">
+    <header class="board-head">
+      <div>
+        <h1>图库与原图预览 · Android</h1>
+        <p>在现有银灰工作台基线上补齐日期、时间顺序与原图查看。</p>
+      </div>
+      <div class="board-tag">CamPort · 交互设计 v3</div>
+    </header>
+    <p class="board-intro">日期与排序留在图库第一层，扫描中标注结果未完整；格式筛选与同名 RAW/JPEG 合并保留在右上角“…”中。默认保存到 Pictures/CamPort，也可选 Downloads/CamPort。JPEG/PNG 的全分辨率查看会保存原片；RAW 只显示相机可提供的预览。</p>
+
+    <section class="screens">
+      <article>
+        <div class="screen-title"><small>01</small><h2>图库：日期与排序入口</h2></div>
+        <div class="phone" id="gallery-phone">
+          <div class="statusbar"><span>9:41</span><span>●●●　◉　92%</span></div>
+          <header class="appbar">
+            <strong>相机图库</strong><span class="spacer"></span>
+            <button class="iconbtn" aria-label="导入队列"><svg viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M5 17v4h14v-4"/></svg></button>
+            <button class="iconbtn" id="gallery-more" aria-label="筛选与显示"><svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg></button>
+          </header>
+          <div class="camera-line"><b>ZV-E10 <span style="font-weight:400;color:var(--muted)">· 卡 1</span></b><span class="connected"><i></i>已连接</span></div>
+          <div class="controls">
+            <button class="ctrl" id="date-open"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18M8 14h.01M12 14h.01M16 14h.01"/></svg><span id="date-label">全部日期</span><svg class="chevron" viewBox="0 0 24 24"><path d="m7 10 5 5 5-5"/></svg></button>
+            <button class="ctrl" id="sort-open"><svg viewBox="0 0 24 24"><path d="M4 7h11M4 12h8M4 17h5M18 5v14m-3-3 3 3 3-3"/></svg><span id="sort-label">最新优先</span><svg class="chevron" viewBox="0 0 24 24"><path d="m7 10 5 5 5-5"/></svg></button>
+          </div>
+          <div class="sectionline"><h3 id="day-title">最近拍摄</h3><span id="item-count">24 个文件</span></div>
+          <div class="grid" id="photo-grid">
+            <button class="tile" data-name="DSC_1428.JPG" data-paired="true" data-image="coast" data-time="11月10日 16:42" data-size="29.5 MB"><div class="thumb"><img src="assets/coast.jpg" alt="海岸照片"><span class="select"></span></div><div class="fname">DSC_1428.JPG + ARW</div><div class="fmeta"><span>16:42 · 29.5 MB</span><em>JPEG + RAW</em></div></button>
+            <button class="tile" data-name="DSC_1427.JPG" data-image="lake" data-time="11月10日 16:38" data-size="5.2 MB"><div class="thumb"><img src="assets/lake.jpg" alt="湖泊照片"><span class="select"></span></div><div class="fname">DSC_1427.JPG</div><div class="fmeta"><span>16:38 · 5.2 MB</span><em>JPEG</em></div></button>
+            <button class="tile" data-name="DSC_1426.JPG" data-image="mountain" data-time="11月10日 16:21" data-size="5.1 MB"><div class="thumb"><img src="assets/mountain.jpg" alt="山景照片"><span class="select"></span></div><div class="fname">DSC_1426.JPG</div><div class="fmeta"><span>16:21 · 5.1 MB</span><em>JPEG</em></div></button>
+            <button class="tile" data-name="C0004.MP4" data-image="road" data-time="11月10日 15:54" data-size="83.0 MB"><div class="thumb"><img src="assets/road.jpg" alt="视频缩略图"><span class="select"></span></div><div class="fname">C0004.MP4</div><div class="fmeta"><span>15:54 · 83.0 MB</span><em>MP4</em></div></button>
+            <button class="tile" data-name="DSC_1423.JPG" data-image="forest" data-time="11月09日 19:12" data-size="5.0 MB"><div class="thumb"><img src="assets/forest.jpg" alt="森林照片"><span class="select"></span></div><div class="fname">DSC_1423.JPG</div><div class="fmeta"><span>19:12 · 5.0 MB</span><em>JPEG</em></div></button>
+            <button class="tile" data-name="DSC_1422.ARW" data-image="dunes" data-time="11月09日 18:50" data-size="24.1 MB"><div class="thumb"><img src="assets/dunes.jpg" alt="沙丘照片"><span class="select"></span></div><div class="fname">DSC_1422.ARW</div><div class="fmeta"><span>18:50 · 24.1 MB</span><em>RAW</em></div></button>
+          </div>
+          <div class="selection"><div class="selection-label"><b>选择要导入的文件</b>原片保存在相机卡内</div><button class="import-btn" disabled>导入原片</button></div>
+          <div class="nav-safe"></div>
+          <div class="pop sort-pop hidden" id="sort-pop">
+            <button class="active" data-sort="desc">拍摄时间 · 最新优先 <svg class="sort-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></svg></button>
+            <button data-sort="asc">拍摄时间 · 最早优先 <svg class="sort-check hidden" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></svg></button>
+          </div>
+        </div>
+        <p class="screen-note">默认按拍摄时间从新到旧。扫描中标注结果未完整；排序不触发原片下载，日期按钮打开拍摄日期选择器。</p>
+      </article>
+
+      <article>
+        <div class="screen-title"><small>02</small><h2>选择拍摄日期</h2></div>
+        <div class="phone" id="calendar-phone">
+          <div class="statusbar"><span>9:41</span><span>●●●　◉　92%</span></div>
+          <header class="appbar"><strong>相机图库</strong><span class="spacer"></span><button class="iconbtn" aria-label="关闭日历"><svg viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg></button></header>
+          <div class="camera-line"><b>ZV-E10 <span style="font-weight:400;color:var(--muted)">· 卡 1</span></b><span class="connected"><i></i>已连接</span></div>
+          <div class="controls"><button class="ctrl"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18"/></svg>选择日期</button><button class="ctrl"><svg viewBox="0 0 24 24"><path d="M4 7h11M4 12h8M4 17h5M18 5v14"/></svg>最新优先</button></div>
+          <div class="sectionline"><h3>最近拍摄</h3><span>24 个文件</span></div>
+          <div class="grid" style="opacity:.45"><div class="thumb"><img src="assets/coast.jpg" alt=""></div><div class="thumb"><img src="assets/lake.jpg" alt=""></div><div class="thumb"><img src="assets/mountain.jpg" alt=""></div><div class="thumb"><img src="assets/road.jpg" alt=""></div></div>
+          <div class="scrim"></div>
+          <section class="sheet" aria-label="选择拍摄日期">
+            <div class="handle"></div>
+            <div class="sheet-head"><h3>选择拍摄日期</h3><button>清除</button></div>
+            <div class="month-row"><button aria-label="上个月">‹</button><span>2026年11月</span><button aria-label="下个月">›</button></div>
+            <div class="weekdays"><span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span><span>日</span></div>
+            <div class="days">
+              <button class="day muted">26</button><button class="day muted">27</button><button class="day muted">28</button><button class="day muted">29</button><button class="day muted">30</button><button class="day muted">31</button><button class="day">1</button>
+              <button class="day">2</button><button class="day">3</button><button class="day">4</button><button class="day">5</button><button class="day">6</button><button class="day">7</button><button class="day">8</button>
+              <button class="day">9<i></i></button><button class="day chosen">10<i></i></button><button class="day">11<i></i></button><button class="day">12<i></i></button><button class="day">13</button><button class="day">14</button><button class="day">15</button>
+              <button class="day">16</button><button class="day">17</button><button class="day">18</button><button class="day">19</button><button class="day">20</button><button class="day">21</button><button class="day">22</button>
+              <button class="day">23</button><button class="day">24</button><button class="day">25</button><button class="day">26</button><button class="day">27</button><button class="day">28</button><button class="day">29</button>
+              <button class="day">30</button><button class="day muted">1</button><button class="day muted">2</button><button class="day muted">3</button><button class="day muted">4</button><button class="day muted">5</button><button class="day muted">6</button>
+            </div>
+            <button class="all-dates">全部日期</button>
+            <button class="done">查看 11 月 10 日 · 已扫描 24 个文件</button>
+          </section>
+        </div>
+        <p class="screen-note">日历按相机记录的日期分组；扫描中只显示已扫描结果，不把它标成全库。无拍摄日期的文件归入“未知日期”。</p>
+      </article>
+
+      <article>
+        <div class="screen-title"><small>03</small><h2>查看并保存原图</h2></div>
+        <div class="phone" id="preview-phone">
+          <div class="statusbar" style="background:#15181b;color:#fff"><span>9:41</span><span>●●●　◉　92%</span></div>
+          <div class="viewer">
+            <header class="viewerbar"><button class="iconbtn" aria-label="返回图库"><svg viewBox="0 0 24 24"><path d="m15 18-6-6 6-6M10 12h11"/></svg></button><strong>DSC_1428</strong><span class="spacer"></span><button class="iconbtn" id="preview-more" aria-label="更多操作"><svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg></button></header>
+            <div class="canvas" id="photo-canvas"><img id="preview-image" src="assets/coast.jpg" alt="海岸照片"></div>
+            <button class="zoom-indicator" id="zoom-toggle" aria-label="放大查看"><svg viewBox="0 0 24 24"><circle cx="10.8" cy="10.8" r="6.8"/><path d="m16 16 5 5M10.8 7v7.6M7 10.8h7.6"/></svg></button>
+          </div>
+          <section class="preview-bottom">
+            <h3 class="preview-title">DSC_1428.JPG + ARW</h3>
+            <p class="preview-detail">2026年11月10日 16:42 · JPEG + RAW · 29.5 MB</p>
+            <div class="view-switch" role="tablist" aria-label="预览与原片"><button class="active" id="thumb-mode">缩略图</button><button id="original-mode">查看并保存原图</button></div>
+            <div class="original-state" id="original-state"><span>将保存 JPEG 与 RAW；JPEG 完成后即可查看</span></div>
+            <button class="import-btn" id="import-open">选择保存位置 · 2 个文件</button>
+          </section>
+          <div class="nav-safe"></div>
+          <div class="state-menu hidden" id="preview-menu"><button>照片信息</button><button>查看同名 JPG</button></div>
+        </div>
+        <p class="screen-note">合并卡片中点击“查看并保存原图”会导入 JPEG 与 RAW；JPEG 完成即可查看，RAW 继续传输。独立卡片只导入当前文件。只有 RAW 缩略图时标注画质限制，不自动下载 RAW。</p>
+      </article>
+
+      <article>
+        <div class="screen-title"><small>04</small><h2>导入前选择位置</h2></div>
+        <div class="phone" id="destination-phone">
+          <div class="statusbar"><span>9:41</span><span>●●●　◉　92%</span></div>
+          <header class="appbar"><strong>相机图库</strong><span class="spacer"></span></header>
+          <div class="camera-line"><b>ZV-E10 <span style="font-weight:400;color:var(--muted)">· 卡 1</span></b><span class="connected"><i></i>已连接</span></div>
+          <div class="sectionline"><h3>已选择 2 个文件</h3><span>29.5 MB</span></div>
+          <div class="grid" style="opacity:.35"><div class="thumb"><img src="assets/coast.jpg" alt=""></div><div class="thumb"><img src="assets/lake.jpg" alt=""></div></div>
+          <div class="scrim"></div>
+          <section class="destination-sheet" aria-label="选择保存位置">
+            <div class="handle"></div>
+            <h3>保存到哪里？</h3>
+            <p class="summary">2 个文件 · 29.5 MB</p>
+            <button class="dest-option active" data-destination="gallery">
+              <svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg>
+              <span><b>手机相册</b><small>Pictures/CamPort · RAW 保留原格式，可在文件管理器找到</small></span><i class="radio"></i>
+            </button>
+            <button class="dest-option" data-destination="downloads">
+              <svg viewBox="0 0 24 24"><path d="M4 4h6l2 2h8v14H4zM12 9v7m-3-3 3 3 3-3"/></svg>
+              <span><b>下载目录</b><small>Download/CamPort · 所有原始格式集中保存</small></span><i class="radio"></i>
+            </button>
+            <label class="remember"><i>✓</i>记住这个位置</label>
+            <button class="done" id="start-import">开始导入 · 手机相册</button>
+          </section>
+        </div>
+        <p class="screen-note">默认保存到 Pictures/CamPort，可改为 Downloads/CamPort。RAW 保留原格式，部分相册应用可能不显示预览；文件管理器仍可找到。</p>
+      </article>
+
+      <article>
+        <div class="screen-title"><small>05</small><h2>队列显示保存位置</h2></div>
+        <div class="phone" id="queue-phone">
+          <div class="statusbar"><span>9:41</span><span>●●●　◉　92%</span></div>
+          <header class="appbar"><button class="iconbtn" aria-label="返回"><svg viewBox="0 0 24 24"><path d="m15 18-6-6 6-6M10 12h11"/></svg></button><strong>导入队列</strong><span class="spacer"></span><span class="queue-status">进行中</span></header>
+          <section class="queue-head"><svg class="meta-icon" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M5 17v4h14v-4"/></svg><h3>正在导入 2 个文件</h3></section>
+          <section class="queue-job"><div class="queue-job-title"><b>DSC_1428.JPG</b><span>已完成 · 可查看</span></div><div class="queue-meta"><span>5.2 MB</span><span>JPEG</span></div></section>
+          <section class="queue-job"><div class="queue-job-title"><b>DSC_1428.ARW</b><span>68%</span></div><div class="queue-progress"><i></i></div><div class="queue-meta"><span>16.5 / 24.3 MB</span><span>RAW</span></div></section>
+          <section class="save-location"><div class="save-location-label">保存位置</div><div class="save-location-path"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg><span>手机相册 · Pictures/CamPort</span></div></section>
+          <div class="queue-action"><button>更改位置</button></div>
+          <div class="spacer"></div>
+          <div class="nav-safe"></div>
+        </div>
+        <p class="screen-note">任务卡与任务详情显示实际目标；用户可暂停后更改剩余任务的位置。</p>
+      </article>
+    </section>
+
+    <section class="spec" aria-label="交互说明">
+      <div><b>日期筛选</b>图库第一层入口；按相机记录的拍摄日期筛选。相机未提供日期的文件归入“未知日期”。</div>
+      <div><b>时间排序</b>最新优先 / 最早优先；扫描中显示已扫描结果及状态，扫描完成后才是全库结果，不提前读取原片。</div>
+      <div><b>原图查看</b>JPEG/PNG 的“查看并保存原图”会导入；合并卡片导入整组，独立卡片只导入所见文件。RAW 预览按相机能力降级。</div>
+      <div><b>保存位置</b>默认 Pictures/CamPort，可选 Downloads/CamPort；队列和完成状态始终展示目标位置。</div>
+    </section>
+  </main>
+  <script>
+    const sortButton=document.getElementById('sort-open');
+    const sortPop=document.getElementById('sort-pop');
+    sortButton.addEventListener('click',()=>sortPop.classList.toggle('hidden'));
+    document.querySelectorAll('[data-sort]').forEach(button=>button.addEventListener('click',()=>{
+      const ascending=button.dataset.sort==='asc';
+      document.getElementById('sort-label').textContent=ascending?'最早优先':'最新优先';
+      document.querySelectorAll('[data-sort]').forEach(item=>{
+        item.classList.toggle('active',item===button);
+        item.querySelector('.sort-check').classList.toggle('hidden',item!==button);
+      });
+      const grid=document.getElementById('photo-grid');
+      [...grid.children].reverse().forEach(tile=>grid.appendChild(tile));
+      sortPop.classList.add('hidden');
+    }));
+    document.getElementById('date-open').addEventListener('click',()=>document.getElementById('calendar-phone').scrollIntoView({behavior:'smooth',block:'center'}));
+    document.getElementById('import-open').addEventListener('click',()=>document.getElementById('destination-phone').scrollIntoView({behavior:'smooth',block:'center'}));
+    const destinations={gallery:{label:'手机相册',path:'手机相册 · Pictures/CamPort'},downloads:{label:'下载目录',path:'下载目录 · Downloads/CamPort'}};
+    document.querySelectorAll('[data-destination]').forEach(option=>option.addEventListener('click',()=>{
+      document.querySelectorAll('[data-destination]').forEach(item=>item.classList.toggle('active',item===option));
+      const value=destinations[option.dataset.destination];
+      document.getElementById('start-import').textContent='开始导入 · '+value.label;
+      document.querySelector('.save-location-path span').textContent=value.path;
+    }));
+    document.getElementById('start-import').addEventListener('click',()=>document.getElementById('queue-phone').scrollIntoView({behavior:'smooth',block:'center'}));
+    document.querySelectorAll('.days .day').forEach(day=>day.addEventListener('click',()=>{
+      document.querySelectorAll('.days .day').forEach(item=>item.classList.remove('chosen'));
+      day.classList.add('chosen');
+      if(!day.classList.contains('muted'))document.querySelector('.sheet-head h3').textContent='选择了 11 月 '+day.textContent.trim()+' 日';
+    }));
+    document.getElementById('zoom-toggle').addEventListener('click',()=>{
+      const canvas=document.getElementById('photo-canvas');
+      const zoomed=canvas.classList.toggle('zoom');
+      document.getElementById('zoom-toggle').setAttribute('aria-label',zoomed?'缩小查看':'放大查看');
+    });
+    document.getElementById('thumb-mode').addEventListener('click',()=>{
+      document.getElementById('thumb-mode').classList.add('active');
+      document.getElementById('original-mode').classList.remove('active');
+      document.getElementById('original-state').innerHTML='<span style="color:var(--muted)">缩略图预览</span>';
+    });
+    document.getElementById('original-mode').addEventListener('click',()=>{
+      document.getElementById('original-mode').classList.add('active');
+      document.getElementById('thumb-mode').classList.remove('active');
+      document.getElementById('original-state').innerHTML='<span>已开始保存到 Pictures/CamPort；完成后查看</span>';
+      document.getElementById('queue-phone').scrollIntoView({behavior:'smooth',block:'center'});
+    });
+    document.getElementById('preview-more').addEventListener('click',()=>document.getElementById('preview-menu').classList.toggle('hidden'));
+    document.querySelectorAll('.tile').forEach(tile=>tile.addEventListener('click',()=>{
+      const paired=tile.dataset.paired==='true';
+      const raw=tile.dataset.name.endsWith('.ARW');
+      document.querySelector('.preview-title').textContent=tile.dataset.name+(paired?' + ARW':'');
+      document.querySelector('.preview-detail').textContent='2026年'+tile.dataset.time+' · '+(paired?'JPEG + RAW':raw?'RAW':tile.dataset.name.split('.').pop())+' · '+tile.dataset.size;
+      document.getElementById('original-mode').textContent=raw?'导入 RAW 原片':'查看并保存原图';
+      document.getElementById('original-state').innerHTML='<span>'+(raw?'仅有缩略图时不自动下载 RAW；可手动导入':paired?'将保存 JPEG 与 RAW；JPEG 完成后即可查看':'将保存当前文件到 Pictures/CamPort')+'</span>';
+      document.getElementById('import-open').textContent=paired?'选择保存位置 · 2 个文件':'选择保存位置 · 1 个文件';
+      document.getElementById('preview-image').src='assets/'+tile.dataset.image+'.jpg';
+      document.getElementById('preview-image').alt=tile.dataset.name;
+    }));
+  </script>
+</body>
+</html>

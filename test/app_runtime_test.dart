@@ -5,10 +5,12 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:camport/app/app_runtime.dart';
+import 'package:camport/data/local/shared_storage.dart';
 import 'package:camport/domain/models/camera_file.dart';
 import 'package:camport/domain/models/transfer_job.dart';
 import 'package:camport/domain/models/transfer_progress.dart';
 import 'package:camport/domain/ports/camera_adapter.dart';
+import 'package:camport/domain/ports/import_destination.dart';
 import 'package:camport/platform/transfer_background.dart';
 
 class RuntimeBackground extends TransferBackground {
@@ -55,6 +57,113 @@ class RuntimeSource implements CameraAdapter {
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class InterruptedPublishDestination implements ImportDestination {
+  InterruptedPublishDestination(this.directory);
+
+  @override
+  final Directory directory;
+  bool throwAfterPublishing = true;
+  bool throwBeforePublishing = false;
+  bool publishByCopy = false;
+
+  @override
+  String get kind => 'simulatedTarget';
+  @override
+  String get identity => 'simulated-target-1';
+
+  @override
+  Future<Set<String>> existingNames() =>
+      PrivateImportDestination(directory).existingNames();
+
+  @override
+  Future<bool> publishReserved(File partial, TransferJob job) async {
+    if (throwBeforePublishing) {
+      throwBeforePublishing = false;
+      throw const FileSystemException(
+        'No space left on device',
+        '',
+        OSError('full', 28),
+      );
+    }
+    if (publishByCopy) {
+      await directory.create(recursive: true);
+      await partial.copy(job.destinationPath);
+      publishedId = job.id;
+      throw const FileSystemException('lost target acknowledgement');
+    }
+    final published = PrivateImportDestination(directory)
+        .publishReserved(partial, job);
+    if (published && throwAfterPublishing) {
+      throwAfterPublishing = false;
+      throw const FileSystemException('process stopped after publication');
+    }
+    return published;
+  }
+
+  String? publishedId;
+  @override
+  Future<bool> isPublished(TransferJob job) async {
+    if (publishByCopy && publishedId != job.id) return false;
+    return PrivateImportDestination(directory).isPublished(
+      publishByCopy ? job.copyWith(publishState: PublishState.published) : job,
+    );
+  }
+
+  @override
+  void releaseReservation(TransferJob job) =>
+      PrivateImportDestination(directory).releaseReservation(job);
+}
+
+class FakeSharedStorageBackend implements SharedStorageBackend {
+  FakeSharedStorageBackend(this.root) {
+    Directory(root).createSync(recursive: true);
+  }
+
+  final String root;
+
+  String _path(String displayName, String relativePath) =>
+      '$root/$relativePath/$displayName';
+
+  @override
+  Future<String> storageRoot() async => root;
+
+  @override
+  Future<bool> publish({
+    required String sourcePath,
+    required String displayName,
+    required String relativePath,
+    required String mimeType,
+    required bool isImage,
+  }) async {
+    final path = _path(displayName, relativePath);
+    if (File(path).existsSync()) return false;
+    File(path).parent.createSync(recursive: true);
+    File(sourcePath).copySync(path);
+    return true;
+  }
+
+  @override
+  Future<int?> findSize({
+    required String displayName,
+    required String relativePath,
+  }) async {
+    final path = _path(displayName, relativePath);
+    if (!File(path).existsSync()) return null;
+    return File(path).lengthSync();
+  }
+
+  @override
+  Future<Set<String>> listNames({required String relativePath}) async {
+    final directory = Directory('$root/$relativePath');
+    if (!directory.existsSync()) return const {};
+    return directory
+        .listSync()
+        .whereType<File>()
+        .map((f) => f.uri.pathSegments.last)
+        .toSet();
+  }
 }
 
 void main() {
@@ -115,6 +224,313 @@ void main() {
       expect(source.downloads, 1);
       expect(background.starts, 1);
       expect(background.protected, isFalse);
+    },
+  );
+
+  Future<void> reopen(ImportDestination? target, {bool offline = false}) async {
+    await runtime.close();
+    runtime = AppRuntime(
+      supportDirectory: Directory('${root.path}/state'),
+      cacheDirectory: Directory('${root.path}/cache'),
+      importDirectory: Directory('${root.path}/imports'),
+      background: RuntimeBackground(),
+      resolveAdapter: (_) async {
+        if (offline) throw const SocketException('camera offline');
+        return source;
+      },
+      resolveDestination: target == null ? null : (_) => target,
+    );
+    await runtime.ready;
+  }
+
+  test('runtime import publishes to its durable private target', () async {
+    await runtime.importFiles('camera-1', [file]);
+    await runtime.queue.start();
+    final job = runtime.queue.jobs.single;
+    expect(job.targetKind, 'appPrivate');
+    expect(job.targetId, runtime.importDirectory.absolute.path);
+    expect(job.state, TransferState.completed);
+    expect(job.publishState, PublishState.published);
+    expect(await File(job.destinationPath).readAsBytes(), source.bytes);
+    await reopen(null);
+    expect(runtime.queue.jobs.single.publishState, PublishState.published);
+    expect(source.downloads, 1);
+  });
+
+  test(
+    'importForPreview returns the completed viewable path and keeps RAW queued',
+    () async {
+      final raw = CameraFile(
+        id: '1:raw',
+        name: 'DSC_0001.ARW',
+        extension: 'ARW',
+        format: CameraFileFormat.raw,
+        byteLength: 4096,
+        thumbnailKey: 'raw-v1',
+      );
+      final jpeg = CameraFile(
+        id: '1:jpeg',
+        name: 'DSC_0001.JPG',
+        extension: 'JPG',
+        format: CameraFileFormat.jpeg,
+        byteLength: 4096,
+        thumbnailKey: 'jpeg-v1',
+      );
+      final path = await runtime.importForPreview('camera-1', [raw, jpeg]);
+      expect(path, isNotNull);
+      expect(path, endsWith('.JPG'));
+      expect(await File(path!).readAsBytes(), source.bytes);
+      for (
+        var i = 0;
+        i < 1000 &&
+            runtime.queue.jobs.any((j) => j.state != TransferState.completed);
+        i++
+      ) {
+        await Future<void>.delayed(const Duration(milliseconds: 2));
+      }
+      expect(runtime.queue.jobs, hasLength(2));
+      expect(
+        runtime.queue.jobs.every((j) => j.state == TransferState.completed),
+        isTrue,
+      );
+      expect(source.downloads, 2);
+    },
+  );
+
+  test(
+    'shared Pictures target keeps JPEG in Pictures and routes RAW to Downloads',
+    () async {
+      final jpeg = CameraFile(
+        id: '1:jpeg',
+        name: 'DSC_0001.JPG',
+        extension: 'JPG',
+        format: CameraFileFormat.jpeg,
+        byteLength: 4096,
+        thumbnailKey: 'jpeg-v1',
+      );
+      final storage = FakeSharedStorageBackend('${root.path}/shared');
+      final shared = AppRuntime(
+        supportDirectory: Directory('${root.path}/state-shared'),
+        cacheDirectory: Directory('${root.path}/cache-shared'),
+        importDirectory: Directory('${root.path}/imports-shared'),
+        sharedStorageRoot: storage.root,
+        sharedStorageBackend: storage,
+        background: RuntimeBackground(),
+        resolveAdapter: (_) async => source,
+      );
+      await shared.ready;
+      addTearDown(shared.close);
+      await shared.importFiles('camera-1', [file, jpeg]);
+      await shared.queue.start();
+      for (
+        var i = 0;
+        i < 1000 &&
+            shared.queue.jobs.any((j) => j.state != TransferState.completed);
+        i++
+      ) {
+        await Future<void>.delayed(const Duration(milliseconds: 2));
+      }
+      final jobs = shared.queue.jobs;
+      expect(jobs, hasLength(2));
+      final rawJob = jobs.firstWhere((j) => j.fileName.endsWith('.ARW'));
+      final jpegJob = jobs.firstWhere((j) => j.fileName.endsWith('.JPG'));
+      expect(rawJob.targetKind, SharedStorageImportDestination.downloads);
+      expect(rawJob.destinationPath, contains('/Download/CamPort/'));
+      expect(jpegJob.targetKind, SharedStorageImportDestination.pictures);
+      expect(jpegJob.destinationPath, contains('/Pictures/CamPort/'));
+      expect(await File(rawJob.destinationPath).readAsBytes(), source.bytes);
+      expect(await File(jpegJob.destinationPath).readAsBytes(), source.bytes);
+      expect(
+        await File('${storage.root}/Download/CamPort/DSC_0001.ARW').exists(),
+        isTrue,
+      );
+      expect(
+        await File('${storage.root}/Pictures/CamPort/DSC_0001.JPG').exists(),
+        isTrue,
+      );
+    },
+  );
+
+  test(
+    'importForPreview with shared Pictures target opens the saved JPEG',
+    () async {
+      final jpeg = CameraFile(
+        id: '1:jpeg2',
+        name: 'DSC_0002.JPG',
+        extension: 'JPG',
+        format: CameraFileFormat.jpeg,
+        byteLength: 4096,
+        thumbnailKey: 'jpeg-v2',
+      );
+      final storage = FakeSharedStorageBackend('${root.path}/shared-preview');
+      final shared = AppRuntime(
+        supportDirectory: Directory('${root.path}/state-preview'),
+        cacheDirectory: Directory('${root.path}/cache-preview'),
+        importDirectory: Directory('${root.path}/imports-preview'),
+        sharedStorageRoot: storage.root,
+        sharedStorageBackend: storage,
+        background: RuntimeBackground(),
+        resolveAdapter: (_) async => source,
+      );
+      await shared.ready;
+      addTearDown(shared.close);
+      final path = await shared.importForPreview('camera-1', [file, jpeg]);
+      expect(path, isNotNull);
+      expect(path, contains('/Pictures/CamPort/'));
+      expect(path, endsWith('.JPG'));
+      expect(await File(path!).readAsBytes(), source.bytes);
+      for (
+        var i = 0;
+        i < 1000 &&
+            shared.queue.jobs.any((j) => j.state != TransferState.completed);
+        i++
+      ) {
+        await Future<void>.delayed(const Duration(milliseconds: 2));
+      }
+      expect(
+        shared.queue.jobs.every((j) => j.state == TransferState.completed),
+        isTrue,
+      );
+      expect(
+        shared.queue.jobs
+            .firstWhere((j) => j.fileName.endsWith('.ARW'))
+            .destinationPath,
+        contains('/Download/CamPort/'),
+      );
+    },
+  );
+
+  test('published bytes remain completed when the target reports an error after publication', () async {
+    final target = InterruptedPublishDestination(
+      Directory('${root.path}/simulated'),
+    );
+    await reopen(target);
+    await runtime.importFiles('camera-1', [file], target: target);
+    await runtime.queue.start();
+    final job = runtime.queue.jobs.single;
+    expect(job.state, TransferState.completed);
+    expect(job.publishState, PublishState.published);
+    expect(await File(job.destinationPath).readAsBytes(), source.bytes);
+    await reopen(target);
+    await runtime.resumeTransfers();
+    await runtime.queue.start();
+    expect(runtime.queue.jobs.single.state, TransferState.completed);
+    expect(source.downloads, 1);
+  });
+
+  test('verified bytes await target publication across restart without redownloading', () async {
+    final target =
+        InterruptedPublishDestination(Directory('${root.path}/simulated'))
+          ..throwAfterPublishing = false
+          ..throwBeforePublishing = true;
+    await reopen(target);
+    await runtime.queue.add(
+      cameraId: 'camera-1',
+      files: [file],
+      target: target,
+    );
+    await runtime.queue.start();
+    final failed = runtime.queue.jobs.single;
+    expect(failed.state, TransferState.failed);
+    expect(failed.publishState, PublishState.verified);
+    expect(failed.lastError, contains('Insufficient storage'));
+    expect(await File(failed.destinationPath).exists(), isFalse);
+    expect(await File(failed.temporaryPath!).readAsBytes(), source.bytes);
+    expect(
+      File(failed.temporaryPath!).parent.path,
+      isNot(target.directory.path),
+    );
+    expect(
+      await target.directory.exists() && !await target.directory.list().isEmpty,
+      isFalse,
+    );
+    await reopen(target, offline: true);
+    expect(runtime.queue.jobs.single.state, TransferState.failed);
+    expect(
+      runtime.queue.jobs.single.lastError,
+      contains('Insufficient storage'),
+    );
+    expect(runtime.queue.jobs.single.publishState, PublishState.verified);
+    await runtime.queue.retry(failed.id);
+    await runtime.queue.start();
+    final completed = runtime.queue.jobs.single;
+    expect(completed.state, TransferState.completed);
+    expect(completed.publishState, PublishState.published);
+    expect(completed.targetId, 'simulated-target-1');
+    expect(await File(completed.destinationPath).readAsBytes(), source.bytes);
+    expect(source.downloads, 1);
+  });
+
+  test('missing verified staging requires a fresh import on retry', () async {
+    final target =
+        InterruptedPublishDestination(Directory('${root.path}/simulated'))
+          ..throwBeforePublishing = true
+          ..throwAfterPublishing = false;
+    await reopen(target);
+    await runtime.importFiles('camera-1', [file], target: target);
+    await runtime.queue.start();
+    final failed = runtime.queue.jobs.single;
+    await File(failed.temporaryPath!).delete();
+    await reopen(target);
+    expect(runtime.queue.jobs.single.state, TransferState.failed);
+    expect(runtime.queue.jobs.single.publishState, PublishState.pending);
+    await runtime.queue.retry(failed.id);
+    await runtime.queue.start();
+    final completed = runtime.queue.jobs.single;
+    expect(completed.state, TransferState.completed);
+    expect(await File(completed.destinationPath).readAsBytes(), source.bytes);
+    expect(source.downloads, 2);
+  });
+
+  test(
+    'a published copy survives lost acknowledgement with staging still present',
+    () async {
+      final target = InterruptedPublishDestination(
+        Directory('${root.path}/copies'),
+      )..publishByCopy = true;
+      await reopen(target);
+      await runtime.importFiles('camera-1', [file], target: target);
+      await runtime.queue.start();
+      await reopen(target);
+      await runtime.queue.start();
+      final job = runtime.queue.jobs.single;
+      expect(job.state, TransferState.completed);
+      expect(job.publishState, PublishState.published);
+      expect(await File(job.destinationPath).readAsBytes(), source.bytes);
+      expect(await File(job.temporaryPath!).exists(), isFalse);
+      expect(await target.directory.list().length, 1);
+      expect(source.downloads, 1);
+    },
+  );
+
+  test(
+    'an unavailable target does not block private jobs or redirect a retry',
+    () async {
+      final target = InterruptedPublishDestination(
+        Directory('${root.path}/simulated'),
+      );
+      await reopen(target);
+      await runtime.queue.add(
+        cameraId: 'camera-1',
+        files: [file],
+        target: target,
+      );
+      await runtime.importFiles('camera-1', [file]);
+      await runtime.queue.start();
+
+      await reopen(null);
+      final unavailable = runtime.queue.jobs.first;
+      expect(unavailable.state, TransferState.failed);
+      expect(unavailable.targetId, target.identity);
+      expect(unavailable.lastError, contains('simulatedTarget'));
+      expect(runtime.queue.jobs.last.state, TransferState.completed);
+
+      await reopen(target);
+      await runtime.queue.retry(unavailable.id);
+      await runtime.queue.start();
+      expect(runtime.queue.jobs.first.state, TransferState.completed);
+      expect(source.downloads, 2);
+      expect(await target.directory.list().length, 1);
     },
   );
 

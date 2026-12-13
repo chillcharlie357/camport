@@ -52,7 +52,7 @@ final class FixtureCameraAdapter implements CameraAdapter {
 
   @override
   Future<CameraProfile> connect(CameraProfile profile) =>
-      Future<CameraProfile>.error(UnsupportedError('示例图库不会连接相机。'));
+      Future<CameraProfile>.error(UnsupportedError('测试图库不会连接相机。'));
 
   @override
   Future<CameraCapabilities> discoverCapabilities() async =>
@@ -65,8 +65,10 @@ final class FixtureCameraAdapter implements CameraAdapter {
       );
 
   @override
-  Future<CameraPage<CameraFile>> listFiles({String? cursor}) async =>
-      CameraPage<CameraFile>(items: cursor == null ? files : const []);
+  Future<CameraPage<CameraFile>> listFiles({
+    String? cursor,
+    bool newestFirst = false,
+  }) async => CameraPage<CameraFile>(items: cursor == null ? files : const []);
 
   @override
   Future<Uint8List?> loadThumbnail(String fileId) async => null;
@@ -75,5 +77,5 @@ final class FixtureCameraAdapter implements CameraAdapter {
   Stream<TransferProgress> downloadOriginal(
     String fileId,
     String destinationPath,
-  ) => Stream<TransferProgress>.error(UnsupportedError('示例文件不会被传输。'));
+  ) => Stream<TransferProgress>.error(UnsupportedError('测试文件不会被传输。'));
 }

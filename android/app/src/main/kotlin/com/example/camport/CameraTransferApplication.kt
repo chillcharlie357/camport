@@ -6,6 +6,7 @@ import io.flutter.embedding.engine.FlutterEngineCache
 
 class CameraTransferApplication : Application() {
     val transfers by lazy { TransferBackgroundBridge(this) }
+    val sharedStorage by lazy { SharedStorageBridge(this) }
     private var engine: FlutterEngine? = null
 
     // Deliberately lazy: a stale service/notification intent must not run main()
@@ -16,6 +17,7 @@ class CameraTransferApplication : Application() {
             // FlutterEngine registers generated plugins once at construction.
             // Activity supplies the initial route/entrypoint and starts Dart.
             transfers.attachEngine(it)
+            sharedStorage.attach(it)
             it.addEngineLifecycleListener(object : FlutterEngine.EngineLifecycleListener {
                 override fun onPreEngineRestart() {
                     transfers.engineStopping()
@@ -33,6 +35,7 @@ class CameraTransferApplication : Application() {
     fun destroyClosedTaskEngine() {
         if (transfers.hasActivity) return
         transfers.detachEngine()
+        sharedStorage.detach()
         FlutterEngineCache.getInstance().remove(ENGINE_ID)
         engine?.destroy()
         engine = null

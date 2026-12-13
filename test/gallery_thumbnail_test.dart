@@ -1,16 +1,54 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:camport/domain/models/camera_file.dart';
 import 'package:camport/domain/models/transfer_progress.dart';
+import 'package:camport/domain/ports/raw_preview_source.dart';
+import 'package:image/image.dart' as img;
 
-import 'gallery_screen_test.dart' show openGallery;
+import 'gallery_screen_test.dart' show openFilters, openGallery;
 import 'gallery_test.dart' show ListingAdapter, file;
+
+class RawPreviewAdapter extends ListingAdapter implements RawPreviewSource {
+  RawPreviewAdapter({bool paired = false})
+    : super([file('raw', 'DSC_1.ARW'), if (paired) file('jpeg', 'DSC_1.JPG')]);
+  Completer<RawPreview?>? delayed;
+  Uint8List? previewBytes;
+  RawPreviewQuality quality = RawPreviewQuality.embeddedPreview;
+  bool hasThumbnail = true;
+  int originalRequests = 0;
+
+  @override
+  Future<Uint8List?> loadThumbnail(String fileId) async =>
+      hasThumbnail ? img.encodeJpg(img.Image(width: 320, height: 240)) : null;
+
+  @override
+  Future<RawPreview?> loadRawPreview(CameraFile file) async {
+    if (delayed != null) return delayed!.future;
+    return previewBytes == null
+        ? null
+        : RawPreview(bytes: previewBytes!, quality: quality);
+  }
+
+  @override
+  Stream<TransferProgress> downloadOriginal(String id, String destination) {
+    originalRequests++;
+    throw StateError('Preview must not download originals');
+  }
+}
 
 class ThumbnailListingAdapter extends ListingAdapter {
   ThumbnailListingAdapter()
-    : super(List.generate(100, (i) => file('$i', 'DSC_$i.JPG')));
+    : super(
+        List.generate(
+          100,
+          (i) => file('$i', i.isEven ? 'DSC_$i.JPG' : 'DSC_$i.ARW'),
+        ),
+      );
 
   final requests = <String>[];
   var originalRequests = 0;
@@ -59,6 +97,16 @@ void main() {
     for (final id in initial) {
       expect(adapter.requests.where((r) => r == id), hasLength(1));
     }
+    await openFilters(tester);
+    await tester.tap(find.widgetWithText(ListTile, 'RAW'));
+    await tester.tap(find.byTooltip('关闭筛选'));
+    await tester.pumpAndSettle();
+    expect(find.text('50 项 · 50 个文件'), findsOneWidget);
+    final before = adapter.requests.length;
+    await tester.tap(find.byKey(const ValueKey('preview-1')));
+    await tester.pumpAndSettle();
+    expect(find.text('缩略图预览 · 画质有限'), findsOneWidget);
+    expect(adapter.requests.length, before);
     expect(adapter.originalRequests, 0);
     expect(tester.takeException(), isNull);
   });
@@ -76,4 +124,147 @@ void main() {
     expect(adapter.originalRequests, 0);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('late RAW response cannot replace a paired JPEG', (tester) async {
+    final response = Completer<RawPreview?>();
+    final adapter = RawPreviewAdapter(paired: true)..delayed = response;
+    await openGallery(tester, adapter: adapter);
+    await tester.tap(find.byKey(const ValueKey('preview-raw')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(OutlinedButton, 'DSC_1.ARW'));
+    await tester.pumpAndSettle();
+    expect(find.text('正在获取相机预览'), findsOneWidget);
+    await tester.tap(find.widgetWithText(OutlinedButton, 'DSC_1.JPG'));
+    response.complete(
+      RawPreview(
+        bytes: img.encodeJpg(img.Image(width: 64, height: 48)),
+        quality: RawPreviewQuality.embeddedPreview,
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.bySemanticsLabel('DSC_1.JPG 缩略图'), findsOneWidget);
+    expect(find.byKey(const ValueKey('raw-preview-image')), findsNothing);
+    expect(adapter.originalRequests, 0);
+  });
+
+  testWidgets('RAW detail shows a camera preview with its quality', (
+    tester,
+  ) async {
+    final adapter = RawPreviewAdapter()
+      ..previewBytes = img.encodeJpg(img.Image(width: 1200, height: 800));
+    await openGallery(tester, adapter: adapter);
+    await tester.tap(find.byKey(const ValueKey('preview-raw')));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const ValueKey('raw-preview-image')), findsOneWidget);
+    expect(find.text('内嵌预览 · 非 RAW 原图'), findsOneWidget);
+    expect(adapter.originalRequests, 0);
+  });
+
+  testWidgets('unusable embedded preview falls back with the thumbnail label', (
+    tester,
+  ) async {
+    final adapter = RawPreviewAdapter()..previewBytes = Uint8List(0);
+    await openGallery(tester, adapter: adapter);
+    await tester.tap(find.byKey(const ValueKey('preview-raw')));
+    await tester.pumpAndSettle();
+
+    expect(find.text('缩略图预览 · 画质有限'), findsOneWidget);
+    expect(find.bySemanticsLabel('DSC_1.ARW 缩略图'), findsOneWidget);
+    expect(adapter.originalRequests, 0);
+  });
+
+  testWidgets(
+    'large RAW thumbnail retains its quality limit and manual import',
+    (tester) async {
+      final adapter = RawPreviewAdapter()
+        ..quality = RawPreviewQuality.thumbnail
+        ..previewBytes = img.encodeJpg(img.Image(width: 1200, height: 800));
+      await openGallery(
+        tester,
+        adapter: adapter,
+        cameraName: '相机',
+        onImportForView: (_) async => null,
+      );
+      await tester.tap(find.byKey(const ValueKey('preview-raw')));
+      await tester.pumpAndSettle();
+
+      expect(find.text('缩略图预览 · 画质有限'), findsOneWidget);
+      expect(find.bySemanticsLabel('DSC_1.ARW 缩略图'), findsOneWidget);
+      expect(find.text('导入此 RAW 文件'), findsOneWidget);
+      expect(adapter.originalRequests, 0);
+    },
+  );
+
+  testWidgets(
+    'RAW detail falls back to thumbnail quality when no preview exists',
+    (tester) async {
+      final adapter = RawPreviewAdapter();
+      await openGallery(tester, adapter: adapter);
+      await tester.tap(find.byKey(const ValueKey('preview-raw')));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const ValueKey('raw-preview-image')), findsNothing);
+      expect(find.text('缩略图预览 · 画质有限'), findsOneWidget);
+      expect(adapter.originalRequests, 0);
+    },
+  );
+
+  testWidgets(
+    'RAW without any camera image explains the placeholder and can be imported manually',
+    (tester) async {
+      final adapter = RawPreviewAdapter()..hasThumbnail = false;
+      final imports = <String>[];
+      await openGallery(
+        tester,
+        adapter: adapter,
+        cameraName: '相机',
+        onImportForView: (files) async {
+          imports.addAll(files.map((file) => file.id));
+          return null;
+        },
+      );
+      await tester.tap(find.byKey(const ValueKey('preview-raw')));
+      await tester.pumpAndSettle();
+
+      expect(find.text('暂无缩略图'), findsOneWidget);
+      expect(find.text('相机未提供可用预览 · 可手动导入 RAW 原片'), findsOneWidget);
+      expect(adapter.originalRequests, 0);
+
+      await tester.tap(find.text('导入此 RAW 文件'));
+      await tester.pumpAndSettle();
+      expect(imports, ['raw']);
+    },
+  );
+
+  testWidgets(
+    'merged card view-and-save imports the group and shows the saved JPEG',
+    (tester) async {
+      final adapter = RawPreviewAdapter(paired: true);
+      final imported = <String>[];
+      final saved = File(
+        '${Directory.systemTemp.path}/camport-view-${DateTime.now().microsecondsSinceEpoch}.jpg',
+      )..writeAsBytesSync(img.encodeJpg(img.Image(width: 4, height: 4)));
+      addTearDown(() => saved.deleteSync());
+      await openGallery(
+        tester,
+        adapter: adapter,
+        cameraName: '相机',
+        onImportForView: (files) async {
+          imported.addAll(files.map((file) => file.id));
+          return saved.path;
+        },
+      );
+      await tester.tap(find.byKey(const ValueKey('preview-raw')));
+      await tester.pumpAndSettle();
+      expect(find.text('查看并保存原图'), findsOneWidget);
+      await tester.tap(find.text('查看并保存原图'));
+      await tester.pumpAndSettle();
+      expect(imported, containsAll(['raw', 'jpeg']));
+      expect(
+        find.byKey(const ValueKey('saved-original-image')),
+        findsOneWidget,
+      );
+    },
+  );
 }

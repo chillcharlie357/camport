@@ -2,14 +2,18 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 
 import '../../app/app_theme.dart';
+import '../../data/local/shared_storage.dart';
 import '../../data/local/gallery_preferences.dart';
 import '../../data/local/thumbnail_disk_cache.dart';
 import '../../domain/models/camera_file.dart';
+import '../../domain/ports/import_destination.dart';
 import '../../domain/ports/camera_adapter.dart';
+import '../../domain/ports/raw_preview_source.dart';
 import '../../domain/models/gallery_entry.dart';
 import 'camera_file_tile.dart';
 import 'format_filter_row.dart';
 import 'gallery_controller.dart';
+import 'gallery_date_controls.dart';
 import 'photo_preview_screen.dart';
 import 'thumbnail_repository.dart';
 
@@ -27,6 +31,9 @@ class GalleryScreen extends StatefulWidget {
     this.isTransferring,
     this.isConnected,
     this.connectionEpoch,
+    this.resolveDestination,
+    this.hasSharedStorage = false,
+    this.onImportForView,
     super.key,
   });
 
@@ -36,7 +43,10 @@ class GalleryScreen extends StatefulWidget {
   final String? cameraId;
   final ThumbnailDiskCache? diskCache;
   final String? cacheNamespace;
-  final Future<void> Function(List<CameraFile>)? onImport;
+  final Future<void> Function(List<CameraFile>, ImportDestination)? onImport;
+  final ImportDestination Function(String kind)? resolveDestination;
+  final bool hasSharedStorage;
+  final Future<String?> Function(List<CameraFile>)? onImportForView;
   final VoidCallback? onOpenQueue;
   final Listenable? activity;
   final bool Function()? isTransferring;
@@ -48,7 +58,7 @@ class GalleryScreen extends StatefulWidget {
 }
 
 class _GalleryScreenState extends State<GalleryScreen> {
-  late final GalleryController _controller;
+  late GalleryController _controller;
   late ThumbnailRepository _thumbnails;
   final _scroll = ScrollController();
   final _gridKey = GlobalKey();
@@ -74,6 +84,35 @@ class _GalleryScreenState extends State<GalleryScreen> {
     widget.activity?.addListener(_activityChanged);
     _controller.addListener(_scheduleViewport);
     _scroll.addListener(_scheduleViewport);
+  }
+
+  @override
+  void didUpdateWidget(covariant GalleryScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.activity != widget.activity) {
+      oldWidget.activity?.removeListener(_activityChanged);
+      widget.activity?.addListener(_activityChanged);
+    }
+    if (oldWidget.adapter != widget.adapter ||
+        oldWidget.cameraId != widget.cameraId) {
+      _controller.removeListener(_scheduleViewport);
+      _controller.dispose();
+      _thumbnails.dispose();
+      _controller = GalleryController(
+        adapter: widget.adapter,
+        cameraId: widget.cameraId,
+        preferences: widget.preferences,
+      )..addListener(_scheduleViewport);
+      _thumbnails = _newThumbnails();
+      _renderedEntries = const [];
+      _epoch = widget.connectionEpoch?.call() ?? 0;
+      if (_scroll.hasClients) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && _scroll.hasClients) _scroll.jumpTo(0);
+        });
+      }
+    }
+    _connected = widget.isConnected?.call() ?? widget.cameraName != null;
   }
 
   @override
@@ -111,6 +150,9 @@ class _GalleryScreenState extends State<GalleryScreen> {
   }
 
   void _refreshSession() {
+    // A lost route also changes the epoch. Keep cached results until the
+    // runtime restores the session instead of reconnecting in the background.
+    if (widget.isConnected?.call() == false) return;
     _thumbnails.dispose();
     _thumbnails = _newThumbnails();
     _controller.loadFiles();
@@ -138,29 +180,20 @@ class _GalleryScreenState extends State<GalleryScreen> {
       counts.update(file.format, (value) => value + 1, ifAbsent: () => 1);
     }
     try {
-      final confirmed = await showDialog<bool>(
+      final choice = await showDialog<_ImportChoice>(
         context: context,
-        builder: (dialogContext) => AlertDialog(
-          title: Text('导入 ${files.length} 个原始文件？'),
-          content: Text(
-            counts.entries
-                .map((item) => '${cameraFormatLabel(item.key)} ${item.value} 个')
-                .join(' · '),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(dialogContext).pop(false),
-              child: const Text('取消'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.of(dialogContext).pop(true),
-              child: const Text('加入导入队列'),
-            ),
-          ],
+        builder: (dialogContext) => _ImportDialog(
+          files: files,
+          counts: counts,
+          hasSharedStorage: widget.hasSharedStorage,
         ),
       );
-      if (!mounted || confirmed != true) return;
-      await action(files);
+      if (!mounted || choice == null) return;
+      final target = widget.resolveDestination?.call(choice.kind);
+      if (target == null) {
+        throw StateError('缺少保存目标，无法导入');
+      }
+      await action(files, target);
       if (!mounted) return;
       if (files.length == _controller.selectedCount &&
           files.every(_controller.isSelected)) {
@@ -189,13 +222,16 @@ class _GalleryScreenState extends State<GalleryScreen> {
           !render.attached ||
           render.geometry?.visible != true) {
         _thumbnails.setViewport(visible: const []);
+        _continueScan();
         return;
       }
       final entries = _renderedEntries;
       final layout = render.gridDelegate.getLayout(render.constraints);
       // Use paint extent, not cache extent: Flutter builds offscreen tiles too.
       final start = layout
-          .getMinChildIndexForScrollOffset(render.constraints.scrollOffset)
+          .getMinChildIndexForScrollOffset(
+            render.constraints.scrollOffset + render.constraints.overlap,
+          )
           .clamp(0, entries.length);
       final end =
           (layout.getMaxChildIndexForScrollOffset(
@@ -204,10 +240,16 @@ class _GalleryScreenState extends State<GalleryScreen> {
                   ) +
                   1)
               .clamp(start, entries.length);
-      final columns =
-          (render.gridDelegate as SliverGridDelegateWithFixedCrossAxisCount)
-              .crossAxisCount;
-      final prefetchEnd = (end + columns).clamp(end, entries.length);
+      // A partially visible row at both edges can already fill the
+      // extra row budget. Always keep the visible items.
+      final delegate =
+          render.gridDelegate as SliverGridDelegateWithFixedCrossAxisCount;
+      final columns = delegate.crossAxisCount;
+      final stride = delegate.mainAxisExtent! + delegate.mainAxisSpacing;
+      final rows = (render.constraints.viewportMainAxisExtent / stride).ceil();
+      final prefetchEnd = (end - start > rows * columns)
+          ? end
+          : (end + columns).clamp(end, entries.length);
       _thumbnails.setViewport(
         visible: entries
             .sublist(start, end)
@@ -218,13 +260,18 @@ class _GalleryScreenState extends State<GalleryScreen> {
             .map((e) => e.representative)
             .toList(),
       );
-      if (_controller.hasMore &&
-          !_controller.isLoadingMore &&
-          _controller.loadMoreError == null &&
-          end >= entries.length - columns) {
-        _controller.loadMoreFiles();
-      }
+      _continueScan();
     });
+  }
+
+  // Start one metadata page per rendered result, after visible thumbnails
+  // have been scheduled. A failed page must wait for an explicit retry.
+  void _continueScan() {
+    if (_controller.hasMore &&
+        !_controller.isLoadingMore &&
+        _controller.loadMoreError == null) {
+      _controller.loadMoreFiles();
+    }
   }
 
   Future<void> _openPreview(GalleryEntry entry) async {
@@ -236,8 +283,11 @@ class _GalleryScreenState extends State<GalleryScreen> {
           entry: entry,
           controller: _controller,
           thumbnails: _thumbnails,
+          rawPreviews: widget.adapter is RawPreviewSource
+              ? widget.adapter as RawPreviewSource
+              : null,
           isDemo: widget.cameraName == null,
-          onImport: widget.onImport == null ? null : _importFiles,
+          onImport: widget.onImportForView,
         ),
       ),
     );
@@ -257,7 +307,7 @@ class _GalleryScreenState extends State<GalleryScreen> {
       ..hideCurrentSnackBar()
       ..showSnackBar(
         const SnackBar(
-          content: Text('相机集成完成后可导入；此示例图库不会传输文件。'),
+          content: Text('未连接相机，无法导入原片。'),
           duration: Duration(seconds: 3),
         ),
       );
@@ -274,7 +324,7 @@ class _GalleryScreenState extends State<GalleryScreen> {
         _scheduleViewport();
         return Scaffold(
           appBar: AppBar(
-            title: const Text('图库'),
+            title: const Text('相机图库'),
             actions: [
               if (widget.onOpenQueue != null)
                 IconButton(
@@ -304,8 +354,11 @@ class _GalleryScreenState extends State<GalleryScreen> {
                       ),
                     ),
                     SliverToBoxAdapter(
+                      child: GalleryDateControls(controller: _controller),
+                    ),
+                    SliverToBoxAdapter(
                       child: Padding(
-                        padding: const EdgeInsets.fromLTRB(20, 20, 20, 12),
+                        padding: const EdgeInsets.fromLTRB(20, 4, 20, 4),
                         child: Wrap(
                           spacing: 16,
                           runSpacing: 8,
@@ -327,6 +380,35 @@ class _GalleryScreenState extends State<GalleryScreen> {
                         ),
                       ),
                     ),
+                    if (_controller.loadError == null)
+                      PinnedHeaderSliver(
+                        child: Material(
+                          color: AppTheme.canvas,
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 20,
+                              vertical: 4,
+                            ),
+                            child: Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    _controller.scanStatus,
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .bodySmall,
+                                  ),
+                                ),
+                                if (_controller.loadMoreError != null)
+                                  TextButton(
+                                    onPressed: _controller.loadMoreFiles,
+                                    child: const Text('重试'),
+                                  ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
                     if (_controller.persistenceError != null)
                       SliverToBoxAdapter(
                         child: Padding(
@@ -351,7 +433,7 @@ class _GalleryScreenState extends State<GalleryScreen> {
                         child: _GalleryMessage(
                           icon: Icons.error_outline,
                           title: widget.cameraName == null
-                              ? '示例文件载入失败'
+                              ? '相机文件载入失败'
                               : '相机文件载入失败',
                           detail: widget.cameraName == null
                               ? '请重新载入图库。'
@@ -359,38 +441,24 @@ class _GalleryScreenState extends State<GalleryScreen> {
                         ),
                       )
                     else if (_controller.visibleFiles.isEmpty)
-                      const SliverFillRemaining(
+                      SliverFillRemaining(
                         hasScrollBody: false,
                         child: _GalleryMessage(
                           icon: Icons.photo_library_outlined,
-                          title: '没有此格式的文件',
-                          detail: '选择其他格式以查看文件。',
+                          title: _controller.selectedDate == null
+                              ? '没有此格式的文件'
+                              : _controller.hasMore
+                              ? '已扫描结果中暂无此日期的文件'
+                              : '没有此日期的文件',
+                          detail: _controller.loadMoreError != null
+                              ? '扫描暂停，点击重试继续。'
+                              : _controller.hasMore
+                              ? '正在继续扫描相机文件信息。'
+                              : '选择其他日期或格式以查看文件。',
                         ),
                       )
                     else
                       _buildFileGrid(constraints.maxWidth),
-                    if (_controller.hasMore)
-                      SliverToBoxAdapter(
-                        child: Padding(
-                          padding: const EdgeInsets.all(20),
-                          child: Column(
-                            children: [
-                              if (_controller.loadMoreError != null)
-                                Text('后续文件载入失败：${_controller.loadMoreError}'),
-                              OutlinedButton(
-                                onPressed: _controller.isLoadingMore
-                                    ? null
-                                    : _controller.loadMoreFiles,
-                                child: Text(
-                                  _controller.isLoadingMore
-                                      ? '正在载入文件信息…'
-                                      : '载入更多文件',
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
                     const SliverToBoxAdapter(child: SizedBox(height: 20)),
                   ],
                 );
@@ -444,6 +512,86 @@ class _GalleryScreenState extends State<GalleryScreen> {
   }
 }
 
+class _ImportChoice {
+  const _ImportChoice(this.kind);
+  final String kind;
+}
+
+class _ImportDialog extends StatefulWidget {
+  const _ImportDialog({
+    required this.files,
+    required this.counts,
+    required this.hasSharedStorage,
+  });
+
+  final List<CameraFile> files;
+  final Map<CameraFileFormat, int> counts;
+  final bool hasSharedStorage;
+
+  @override
+  State<_ImportDialog> createState() => _ImportDialogState();
+}
+
+class _ImportDialogState extends State<_ImportDialog> {
+  String _kind = SharedStorageImportDestination.pictures;
+
+  @override
+  Widget build(BuildContext context) {
+    final summary = widget.counts.entries
+        .map((item) => '${cameraFormatLabel(item.key)} ${item.value} 个')
+        .join(' · ');
+    return AlertDialog(
+      title: Text('导入 ${widget.files.length} 个原始文件？'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(summary),
+          if (widget.hasSharedStorage) ...[
+            const SizedBox(height: 16),
+            Text('保存位置', style: Theme.of(context).textTheme.labelLarge),
+            const SizedBox(height: 8),
+            SegmentedButton<String>(
+              segments: const [
+                ButtonSegment(
+                  value: SharedStorageImportDestination.pictures,
+                  label: Text('Pictures'),
+                  icon: Icon(Icons.photo_library_outlined, size: 18),
+                ),
+                ButtonSegment(
+                  value: SharedStorageImportDestination.downloads,
+                  label: Text('Downloads'),
+                  icon: Icon(Icons.download_outlined, size: 18),
+                ),
+              ],
+              selected: {_kind},
+              onSelectionChanged: (selection) =>
+                  setState(() => _kind = selection.first),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              _kind == SharedStorageImportDestination.pictures
+                  ? 'Pictures/CamPort · 相册显示 JPEG/PNG，RAW 等存入 Downloads/CamPort'
+                  : 'Downloads/CamPort · 文件管理器可找到，RAW 可能不在相册预览',
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+          ],
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.of(context).pop(_ImportChoice(_kind)),
+          child: const Text('加入导入队列'),
+        ),
+      ],
+    );
+  }
+}
+
 class _PreviewNotice extends StatelessWidget {
   const _PreviewNotice({this.cameraName, this.connected = false});
   final String? cameraName;
@@ -457,7 +605,7 @@ class _PreviewNotice extends StatelessWidget {
         builder: (context, constraints) {
           final largeText = MediaQuery.textScalerOf(context).scale(16) >= 20;
           final title = Text(
-            cameraName ?? '示例图库',
+            cameraName ?? '相机图库',
             style: Theme.of(context).textTheme.titleMedium,
           );
           final state = Text(
@@ -547,7 +695,7 @@ class _SelectionBar extends StatelessWidget {
       message: selectedCount == 0
           ? '先选择文件'
           : isDemo
-          ? '示例文件仅供预览；不会传输'
+          ? '未连接相机，无法导入'
           : '将所选原始文件加入导入队列',
       child: FilledButton.icon(
         onPressed: selectedCount == 0 ? null : onImport,

@@ -60,7 +60,7 @@ class GalleryOverflowMenu extends StatelessWidget {
             value: 'reload',
             height: 48,
             enabled: !controller.isLoading,
-            child: Text(isDemo ? '重新载入示例文件' : '重新载入相机文件'),
+            child: const Text('重新载入相机文件'),
           ),
         if (onClearCache != null)
           const PopupMenuItem(
@@ -109,6 +109,8 @@ class GalleryDisplaySheet extends StatelessWidget {
                 ],
               ),
               const SizedBox(height: 8),
+              if (controller.hasMore || controller.isLoading)
+                Text(controller.scanStatus),
               const Text('文件格式'),
               const SizedBox(height: 8),
               for (final filter in controller.filters)

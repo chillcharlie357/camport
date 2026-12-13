@@ -1,5 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
+
+import 'package:flutter/foundation.dart';
+
 import 'dart:io';
 
 import 'package:xml/xml.dart';
@@ -91,7 +94,7 @@ final class SonyCameraEndpoint {
 
   CameraProfile toProfile() => CameraProfile(
     id: id,
-    displayName: name ?? model ?? 'Sony 相机',
+    displayName: name ?? model ?? '相机',
     model: model,
     connectionKind: ConnectionKind.cameraAccessPoint,
     connectionConfiguration: {
@@ -234,9 +237,13 @@ class SonyCameraDiscovery {
       // The OS route can still be used when interface enumeration is restricted.
     }
     if (addresses.isEmpty) addresses.add(InternetAddress.anyIPv4);
+    debugPrint(
+      'CamPort SSDP: ${addresses.length} IPv4 bind address(es): ${addresses.map((a) => a.address).join(', ')}',
+    );
     final sockets = <RawDatagramSocket>[];
     final subscriptions = <StreamSubscription<RawSocketEvent>>[];
     final locations = <Uri>{};
+    var responseCount = 0;
     try {
       for (final address in addresses.take(8)) {
         try {
@@ -248,6 +255,7 @@ class SonyCameraDiscovery {
               Datagram? datagram;
               while ((datagram = socket.receive()) != null) {
                 final packet = datagram!;
+                responseCount++;
                 if (packet.data.length > 16384 || locations.length >= 16) {
                   continue;
                 }
@@ -283,7 +291,10 @@ class SonyCameraDiscovery {
               1900,
             );
           }
-        } on SocketException {
+        } on SocketException catch (error) {
+          debugPrint(
+            'CamPort SSDP: bind/send failed on ${address.address}: $error',
+          );
           // Another interface or manual camera address may still work.
         }
       }
@@ -291,6 +302,9 @@ class SonyCameraDiscovery {
         throw const SocketException('无法使用本地网络；请检查相机 Wi-Fi 和网络权限');
       }
       await Future<void>.delayed(timeout);
+      debugPrint(
+        'CamPort SSDP: $responseCount response(s), ${locations.length} valid description URL(s)',
+      );
     } finally {
       for (final subscription in subscriptions) {
         await subscription.cancel();
@@ -306,11 +320,17 @@ class SonyCameraDiscovery {
       try {
         final endpoint = await readDescription(location);
         endpoints[endpoint.id] = endpoint;
-      } on IOException {
+        debugPrint(
+          'CamPort SSDP: camera description accepted (${endpoint.model ?? endpoint.id})',
+        );
+      } on IOException catch (error) {
+        debugPrint('CamPort SSDP: description read failed: $error');
         continue;
-      } on FormatException {
+      } on FormatException catch (error) {
+        debugPrint('CamPort SSDP: description rejected: $error');
         continue;
-      } on TimeoutException {
+      } on TimeoutException catch (error) {
+        debugPrint('CamPort SSDP: description timed out: $error');
         continue;
       }
     }

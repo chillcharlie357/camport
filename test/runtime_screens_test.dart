@@ -186,6 +186,8 @@ void main() {
       await tester.pumpWidget(
         MaterialApp(home: ConnectScreen(runtime: runtime)),
       );
+      await tester.tap(find.text('其他连接方式'));
+      await tester.pumpAndSettle();
       final submit = find.byKey(const Key('manual-connect'));
       await tester.ensureVisible(submit);
       await tester.enterText(find.byKey(const Key('camera-host')), '8.8.8.8');
@@ -216,6 +218,9 @@ void main() {
       await tester.pumpWidget(
         MaterialApp(home: ConnectScreen(runtime: runtime)),
       );
+      await tester.tap(find.text('其他连接方式'));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('打开 Wi-Fi 设置'));
       await tester.tap(find.text('打开 Wi-Fi 设置'));
       await tester.pumpAndSettle();
       expect(background.settingsOpened, 1);
@@ -227,6 +232,8 @@ void main() {
       await tester.ensureVisible(submit);
       await tester.tap(submit);
       await tester.pump();
+      await tester.ensureVisible(submit);
+      expect(tester.widget<FilledButton>(submit).onPressed, isNull);
       await tester.tap(submit);
       await tester.pump();
       expect(background.preparations, 1);
@@ -294,6 +301,14 @@ void main() {
             !runtime.queue.isRunning,
       );
       expect(find.textContaining('测试来源暂不可用'), findsOneWidget);
+      await tester.tap(find.text('DSC_0001.ARW'));
+      await tester.pumpAndSettle();
+      expect(find.text('应用私有目录'), findsOneWidget);
+      expect(find.text('未发布'), findsOneWidget);
+      expect(find.text('最近错误'), findsOneWidget);
+      expect(find.textContaining('测试来源暂不可用'), findsOneWidget);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
       source.mode = SourceMode.complete;
       await tester.runAsync(
         () => runtime.queue.retry(runtime.queue.jobs.first.id),
@@ -312,6 +327,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('本机 SHA-256'), findsOneWidget);
       expect(find.text(job.checksum!), findsOneWidget);
+      expect(find.text('已发布'), findsOneWidget);
       expect(find.text(job.destinationPath), findsOneWidget);
       expect(
         await tester.runAsync(() => File(job.destinationPath).readAsBytes()),
@@ -320,21 +336,46 @@ void main() {
     },
   );
 
-  testWidgets('sample gallery stays separate and never creates import jobs', (
+  testWidgets('disconnected home has no samples, brand, or default model', (
     tester,
   ) async {
+    addTearDown(() => tester.binding.setSurfaceSize(null));
     await tester.pumpWidget(
       CameraTransferApp(runtimeFactory: () async => runtime),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.text('查看示例图库（不会导入）'));
-    await tester.pumpAndSettle();
-    expect(find.textContaining('示例'), findsWidgets);
+    for (final width in [390.0, 800.0, 1200.0]) {
+      await tester.binding.setSurfaceSize(Size(width, 1000));
+      await tester.pumpAndSettle();
+      expect(find.text('未连接相机'), findsOneWidget);
+      expect(find.text('未连接'), findsOneWidget);
+      expect(
+        find.textContaining(RegExp(r'示例|Sony|ZV-E10|一代', caseSensitive: false)),
+        findsNothing,
+      );
+      expect(
+        find.ancestor(
+          of: find.text('扫码连接'),
+          matching: find.byWidgetPredicate((widget) => widget is FilledButton),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.ancestor(
+          of: find.text('连接相机'),
+          matching: find.byWidgetPredicate(
+            (widget) => widget is OutlinedButton,
+          ),
+        ),
+        findsOneWidget,
+      );
+      expect(tester.takeException(), isNull);
+    }
+    expect(runtime.connected, isFalse);
+    expect(runtime.profile, isNull);
     expect(runtime.queue.jobs, isEmpty);
     expect(source.downloads, 0);
     expect(background.preparations, 0);
-    await tester.pageBack();
-    await tester.pumpAndSettle();
     expect(background.disposed.isCompleted, isFalse);
     await tester.tap(find.text('导入队列'));
     await tester.pumpAndSettle();

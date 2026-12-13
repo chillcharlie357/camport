@@ -19,7 +19,10 @@ abstract interface class CameraAdapter {
 
   Future<CameraCapabilities> discoverCapabilities();
 
-  Future<CameraPage<CameraFile>> listFiles({String? cursor});
+  Future<CameraPage<CameraFile>> listFiles({
+    String? cursor,
+    bool newestFirst = false,
+  });
 
   /// Returns encoded preview bytes with a longest source-image edge no greater
   /// than [maxThumbnailEdge] pixels. Original media must never be returned.

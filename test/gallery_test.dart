@@ -41,8 +41,10 @@ class ListingAdapter implements CameraAdapter {
   ListingAdapter(this.files);
   final List<CameraFile> files;
   @override
-  Future<CameraPage<CameraFile>> listFiles({String? cursor}) async =>
-      CameraPage(items: files);
+  Future<CameraPage<CameraFile>> listFiles({
+    String? cursor,
+    bool newestFirst = false,
+  }) async => CameraPage(items: files);
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
@@ -210,6 +212,27 @@ void main() {
       expect(next.visibleEntries, isNotEmpty);
     },
   );
+
+  test('date and time order persist across gallery reopening, including edits during read', () async {
+    final store = MemoryStore()..readGate = Completer<String?>();
+    final prefs = GalleryPreferences(store: store);
+    addTearDown(prefs.dispose);
+    prefs.setSelectedDate('unknown');
+    prefs.setTimeOrder(GalleryTimeOrder.oldestFirst);
+    store.readGate!.complete(
+      '{"version":1,"selectedDate":"2026-11-12","timeOrder":"newestFirst"}',
+    );
+    await prefs.ready;
+    await prefs.flush();
+    expect(prefs.selectedDate, 'unknown');
+    expect(prefs.timeOrder, GalleryTimeOrder.oldestFirst);
+    store.readGate = null;
+    final restored = GalleryPreferences(store: store);
+    addTearDown(restored.dispose);
+    await restored.ready;
+    expect(restored.selectedDate, 'unknown');
+    expect(restored.timeOrder, GalleryTimeOrder.oldestFirst);
+  });
 
   test('in-flight load preserves user edits and retains untouched stored ratings', () async {
     final store = MemoryStore()..readGate = Completer<String?>();

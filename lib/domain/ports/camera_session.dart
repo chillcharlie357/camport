@@ -2,6 +2,28 @@ import '../models/camera_file.dart';
 import '../models/camera_profile.dart';
 import 'camera_adapter.dart';
 
+/// The PTP session is reachable, but the camera has not exposed any storage.
+/// Callers may retry once after the camera finishes entering transfer mode.
+final class CameraStorageUnavailableException implements Exception {
+  const CameraStorageUnavailableException(this.message);
+
+  final String message;
+
+  @override
+  String toString() => message;
+}
+
+/// The expected camera Wi-Fi route is unavailable or the phone selected a
+/// different network. The UI should ask for a fresh QR join before retrying.
+final class CameraWifiUnavailableException implements Exception {
+  const CameraWifiUnavailableException(this.message);
+
+  final String message;
+
+  @override
+  String toString() => message;
+}
+
 /// A connected camera has its own protocol, source identity, and lifecycle.
 /// The gallery and transfer queue operate through this boundary regardless of
 /// camera brand. An implementation must reject downloads if the source changed.

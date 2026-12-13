@@ -96,6 +96,39 @@ class TransferBackground {
 
   Future<void> openWifiSettings() => _invoke<void>('openWifiSettings');
 
+  /// Joins a camera Wi-Fi network from QR credentials, on platforms that
+  /// support app-driven connection (Android). Other platforms report a clear
+  /// message pointing the user to manual Wi-Fi setup.
+  ///
+  /// [security] is `WPA`, `WEP`, or `nopass`. The password is passed to the
+  /// platform once and never stored or logged by the Dart layer.
+  Future<Map<String, Object?>> joinCameraWifi({
+    required String ssid,
+    required String password,
+    required String security,
+    bool hidden = false,
+  }) async {
+    if (ssid.trim().isEmpty) {
+      throw ArgumentError.value(ssid, 'ssid', 'Must not be empty');
+    }
+    if (security != 'nopass' && password.isEmpty) {
+      throw ArgumentError.value(password, 'password', 'Must not be empty');
+    }
+    final result = await _invoke<Object?>('joinCameraWifi', {
+      'ssid': ssid,
+      'password': password,
+      'security': security,
+      'hidden': hidden,
+    });
+    if (result is! Map ||
+        result['connected'] is! bool ||
+        result['message'] is! String ||
+        (result['host'] != null && result['host'] is! String)) {
+      throw const FormatException('Invalid joinCameraWifi response');
+    }
+    return Map<String, Object?>.from(result);
+  }
+
   Future<T?> _invoke<T>(
     String method, [
     Map<String, Object?>? arguments,

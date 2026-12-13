@@ -5,6 +5,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../domain/models/camera_file.dart';
 
+enum GalleryTimeOrder { newestFirst, oldestFirst }
+
 abstract interface class GalleryPreferenceStore {
   Future<String?> read();
   Future<void> write(String value);
@@ -89,11 +91,18 @@ final class GalleryPreferences extends ChangeNotifier {
   final Set<String> _editedIntents = {};
   bool _merge = false;
   bool _mergeEdited = false;
+  ({String? cameraId, String key})? _date;
+  bool _dateEdited = false;
+  GalleryTimeOrder _timeOrder = GalleryTimeOrder.newestFirst;
+  bool _timeOrderEdited = false;
   bool _loaded = false;
   bool _disposed = false;
   Object? _error;
 
   bool get mergeRawJpeg => _merge;
+  String? get selectedDate => _date?.key;
+  String? get dateCameraId => _date?.cameraId;
+  GalleryTimeOrder get timeOrder => _timeOrder;
   Object? get error => _error;
   bool get hasPendingSave => !_loaded || _revision != _persistedRevision;
   int rating(String identity) => _ratings[identity] ?? 0;
@@ -119,10 +128,12 @@ final class GalleryPreferences extends ChangeNotifier {
       final raw = await _store.read();
       final data = _decode(raw);
       if (!_mergeEdited) _merge = data.$1;
-      for (final item in data.$2.entries) {
+      if (!_dateEdited) _date = data.$2;
+      if (!_timeOrderEdited) _timeOrder = data.$3;
+      for (final item in data.$4.entries) {
         if (!_editedRatings.contains(item.key)) _ratings[item.key] = item.value;
       }
-      for (final item in data.$3.entries) {
+      for (final item in data.$5.entries) {
         if (!_editedIntents.contains(item.key)) {
           _writeIntents[item.key] = item.value;
         }
@@ -135,16 +146,37 @@ final class GalleryPreferences extends ChangeNotifier {
     _notify();
   }
 
-  static (bool, Map<String, int>, Map<String, RatingWriteIntent>) _decode(
-    String? raw,
-  ) {
+  static (
+    bool,
+    ({String? cameraId, String key})?,
+    GalleryTimeOrder,
+    Map<String, int>,
+    Map<String, RatingWriteIntent>,
+  )
+  _decode(String? raw) {
     try {
       final data = jsonDecode(raw ?? 'null');
-      if (data is! Map || data['version'] != 1) return (false, {}, {});
+      if (data is! Map || data['version'] != 1) {
+        return (false, null, GalleryTimeOrder.newestFirst, {}, {});
+      }
       final merge = data['mergeRawJpeg'];
+      final date = data['selectedDate'];
+      final cameraId = data['dateCameraId'];
+      final order = data['timeOrder'];
       final ratings = data['ratings'];
       return (
         merge is bool ? merge : false,
+        date == 'unknown' ||
+                (date is String &&
+                    RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(date))
+            ? (
+                cameraId: cameraId is String ? cameraId : null,
+                key: date as String,
+              )
+            : null,
+        order == GalleryTimeOrder.oldestFirst.name
+            ? GalleryTimeOrder.oldestFirst
+            : GalleryTimeOrder.newestFirst,
         <String, int>{
           if (ratings is Map)
             for (final item in ratings.entries)
@@ -165,8 +197,22 @@ final class GalleryPreferences extends ChangeNotifier {
         },
       );
     } on FormatException {
-      return (false, {}, {});
+      return (false, null, GalleryTimeOrder.newestFirst, {}, {});
     }
+  }
+
+  void setSelectedDate(String? value, {String? cameraId}) {
+    _dateEdited = true;
+    _date = value == null ? null : (cameraId: cameraId, key: value);
+    _notify();
+    _save();
+  }
+
+  void setTimeOrder(GalleryTimeOrder value) {
+    _timeOrderEdited = true;
+    _timeOrder = value;
+    _notify();
+    _save();
   }
 
   void setMergeRawJpeg(bool value) {
@@ -236,6 +282,9 @@ final class GalleryPreferences extends ChangeNotifier {
         final snapshot = jsonEncode({
           'version': 1,
           'mergeRawJpeg': _merge,
+          'selectedDate': selectedDate,
+          'dateCameraId': dateCameraId,
+          'timeOrder': _timeOrder.name,
           'ratings': _ratings,
           'writeIntents': _writeIntents.map(
             (key, value) => MapEntry(key, value.toJson()),
