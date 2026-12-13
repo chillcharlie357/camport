@@ -13,7 +13,9 @@ import '../../domain/models/camera_file.dart';
 import '../../domain/models/camera_page.dart';
 import '../../domain/models/camera_profile.dart';
 import '../../domain/models/transfer_progress.dart';
+import '../../domain/ports/camera_adapter.dart';
 import '../../domain/ports/camera_session.dart';
+import '../../domain/ports/raw_preview_source.dart';
 import '../protocol/ptp_codec.dart';
 import '../protocol/ptp_ip_transport.dart';
 
@@ -33,7 +35,7 @@ const _noStorage = '相机已连接，但没有开放存储卡内容。请确认
 /// Read-only Sony contents/PTP adapter. No capture, delete, device-log or
 /// short-video/transcoding operations are sent. Original destinations must be
 /// caller-owned .part files; final rename/hash verification belongs to the queue.
-class SonyPtpCameraAdapter implements CameraSession {
+class SonyPtpCameraAdapter implements CameraSession, RawPreviewSource {
   SonyPtpCameraAdapter({
     required Uint8List guid,
     PtpIpTransport? transport,
@@ -61,6 +63,9 @@ class SonyPtpCameraAdapter implements CameraSession {
   final Set<int> _operations = {};
   final Map<int, _Storage> _storages = {};
   final Map<String, CameraFile> _metadata = {};
+  // Keep up to eight large GetThumb responses (2 MiB each) for detail views.
+  // The gallery only retains a downscaled copy. Never request the image twice.
+  final _largeThumbnails = <(String, String?), Uint8List>{};
   final Map<String, _Expected> _expected = {};
   List<_ObjectRef>? _handles;
   _Download? _active;
@@ -93,6 +98,7 @@ class SonyPtpCameraAdapter implements CameraSession {
     _cacheNamespace = null;
     _storages.clear();
     _metadata.clear();
+    _largeThumbnails.clear();
     _operations.clear();
     _handles = null;
     _epoch = _nonce();
@@ -486,6 +492,9 @@ class SonyPtpCameraAdapter implements CameraSession {
     final generation = _generation;
     final ref = _ref(fileId);
     if (!_operations.contains(0x100a)) return null;
+    final file = _metadata[fileId];
+    final key = (fileId, file?.thumbnailKey);
+    _largeThumbnails.remove(key);
     try {
       final response = await _call(
         0x100a,
@@ -497,14 +506,42 @@ class SonyPtpCameraAdapter implements CameraSession {
       final bytes = response.data;
       final dimensions = _previewHeader(bytes);
       if (dimensions == null) return null;
-      final result = await Isolate.run(() => _resizePreview(bytes, dimensions));
+      const edge = CameraAdapter.maxThumbnailEdge;
+      final result = await Isolate.run(
+        () => _resizePreview(bytes, dimensions, edge),
+      );
       _check(generation);
+      if (result != null &&
+          file?.format == CameraFileFormat.raw &&
+          math.max(dimensions[0], dimensions[1]) > edge) {
+        _largeThumbnails[key] = bytes;
+        if (_largeThumbnails.length > 8) {
+          _largeThumbnails.remove(_largeThumbnails.keys.first);
+        }
+      }
       return result;
     } on SonyPtpResponseException {
       return null;
     } on FormatException {
       return null;
     }
+  }
+
+  @override
+  Future<RawPreview?> loadRawPreview(CameraFile file) async {
+    _requireConnected();
+    final generation = _generation;
+    final bytes = _largeThumbnails[(file.id, file.thumbnailKey)];
+    if (bytes == null || file.format != CameraFileFormat.raw) return null;
+    final dimensions = _previewHeader(bytes);
+    if (dimensions == null) return null;
+    final image = await Isolate.run(
+      () => _resizePreview(bytes, dimensions, 2048),
+    );
+    _check(generation);
+    if (image == null) return null;
+    // GetThumb alone cannot establish embedded-preview provenance.
+    return RawPreview(bytes: image, quality: RawPreviewQuality.thumbnail);
   }
 
   @override
@@ -791,6 +828,7 @@ class SonyPtpCameraAdapter implements CameraSession {
   Future<void> close() async {
     ++_generation;
     _ready = false;
+    _largeThumbnails.clear();
     _handles = null;
     _active?.cancelled = true;
     await _transport.close();
@@ -1037,14 +1075,14 @@ List<int>? _previewHeader(Uint8List bytes) {
   return [width, height];
 }
 
-Uint8List? _resizePreview(Uint8List bytes, List<int> dimensions) {
+Uint8List? _resizePreview(Uint8List bytes, List<int> dimensions, int maxEdge) {
   try {
     const maxPixels = 8 * 1024 * 1024;
     img.Image? decoded;
     if (bytes[0] == 0xff) {
       final edge = math.max(dimensions[0], dimensions[1]);
       var scale = 1;
-      while (scale < 8 && edge ~/ (scale * 2) >= 512) {
+      while (scale < 8 && edge ~/ (scale * 2) >= maxEdge) {
         scale *= 2;
       }
       decoded = img.JpegDecoder(
@@ -1059,11 +1097,11 @@ Uint8List? _resizePreview(Uint8List bytes, List<int> dimensions) {
       decoded = decoder.decodeFrame(0);
     }
     if (decoded == null) return null;
-    if (decoded.width > 512 || decoded.height > 512) {
+    if (decoded.width > maxEdge || decoded.height > maxEdge) {
       decoded = img.copyResize(
         decoded,
-        width: decoded.width >= decoded.height ? 512 : null,
-        height: decoded.height > decoded.width ? 512 : null,
+        width: decoded.width >= decoded.height ? maxEdge : null,
+        height: decoded.height > decoded.width ? maxEdge : null,
       );
     }
     return img.encodeJpg(decoded, quality: 85);

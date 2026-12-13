@@ -6,6 +6,7 @@ import '../../data/local/gallery_preferences.dart';
 import '../../data/local/thumbnail_disk_cache.dart';
 import '../../domain/models/camera_file.dart';
 import '../../domain/ports/camera_adapter.dart';
+import '../../domain/ports/raw_preview_source.dart';
 import '../../domain/models/gallery_entry.dart';
 import 'camera_file_tile.dart';
 import 'format_filter_row.dart';
@@ -283,6 +284,9 @@ class _GalleryScreenState extends State<GalleryScreen> {
           entry: entry,
           controller: _controller,
           thumbnails: _thumbnails,
+          rawPreviews: widget.adapter is RawPreviewSource
+              ? widget.adapter as RawPreviewSource
+              : null,
           isDemo: widget.cameraName == null,
           onImport: widget.onImport == null ? null : _importFiles,
         ),

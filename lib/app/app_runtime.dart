@@ -19,6 +19,7 @@ import '../domain/models/transfer_progress.dart';
 import '../domain/ports/camera_adapter.dart';
 import '../domain/ports/camera_session.dart';
 import '../domain/ports/import_destination.dart';
+import '../domain/ports/raw_preview_source.dart';
 import '../domain/ports/versioned_thumbnail_source.dart';
 import '../features/import_queue/transfer_queue.dart';
 import '../platform/transfer_background.dart';
@@ -957,13 +958,23 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
   }
 }
 
-class _SessionAdapter implements CameraAdapter, VersionedThumbnailSource {
+class _SessionAdapter
+    implements CameraAdapter, VersionedThumbnailSource, RawPreviewSource {
   _SessionAdapter(this.runtime, this.cameraId);
   final AppRuntime runtime;
   final String cameraId;
   int _listedEpoch = -1;
   int _listingGeneration = 0;
-  final _versions = <String, String?>{};
+  final _versions = <String, (String?, int, DateTime?, String, String?)>{};
+
+  static (String?, int, DateTime?, String, String?) _version(CameraFile file) =>
+      (
+        file.thumbnailKey,
+        file.byteLength,
+        file.capturedAt,
+        file.name,
+        file.directory,
+      );
 
   @override
   Future<CameraProfile> connect(CameraProfile profile) =>
@@ -986,7 +997,7 @@ class _SessionAdapter implements CameraAdapter, VersionedThumbnailSource {
     if (generation != _listingGeneration) return page;
     if (cursor == null) _versions.clear();
     for (final file in page.items) {
-      _versions[file.id] = file.thumbnailKey;
+      _versions[file.id] = _version(file);
     }
     _listedEpoch = epoch;
     return page;
@@ -995,15 +1006,34 @@ class _SessionAdapter implements CameraAdapter, VersionedThumbnailSource {
   @override
   Future<Uint8List?> loadThumbnail(String fileId) async =>
       (await runtime._ensureCamera(cameraId)).loadThumbnail(fileId);
+
+  void _checkVersion(CameraFile file, int epoch) {
+    if (_listedEpoch != epoch ||
+        epoch != runtime.connectionEpoch ||
+        _versions[file.id] != _version(file)) {
+      throw StateError('文件版本已变化，请重新载入图库');
+    }
+  }
+
   @override
   Future<Uint8List?> loadVersionedThumbnail(CameraFile file) async {
     final adapter = await runtime._ensureCamera(cameraId);
-    if (_listedEpoch != runtime.connectionEpoch ||
-        !_versions.containsKey(file.id) ||
-        _versions[file.id] != file.thumbnailKey) {
-      throw StateError('文件版本已变化，请重新载入图库');
-    }
-    return adapter.loadThumbnail(file.id);
+    final epoch = runtime.connectionEpoch;
+    _checkVersion(file, epoch);
+    final bytes = await adapter.loadThumbnail(file.id);
+    _checkVersion(file, epoch);
+    return bytes;
+  }
+
+  @override
+  Future<RawPreview?> loadRawPreview(CameraFile file) async {
+    final adapter = await runtime._ensureCamera(cameraId);
+    final epoch = runtime.connectionEpoch;
+    _checkVersion(file, epoch);
+    if (adapter is! RawPreviewSource) return null;
+    final preview = await (adapter as RawPreviewSource).loadRawPreview(file);
+    _checkVersion(file, epoch);
+    return preview;
   }
 
   @override
