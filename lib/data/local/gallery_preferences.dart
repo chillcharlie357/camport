@@ -77,9 +77,17 @@ final class GalleryPreferences extends ChangeNotifier {
     ready = _load();
   }
 
-  static final shared = GalleryPreferences(
+  static GalleryPreferences shared = GalleryPreferences(
     store: SharedGalleryPreferenceStore(),
   );
+
+  /// Replaces the process-lifetime singleton so widget tests each get a fresh
+  /// store instead of awaiting a future created in an earlier fake-async zone.
+  @visibleForTesting
+  static void resetShared() {
+    shared.dispose();
+    shared = GalleryPreferences(store: SharedGalleryPreferenceStore());
+  }
   final GalleryPreferenceStore _store;
   late final Future<void> ready;
   Future<void> _writes = Future.value();

@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:camport/app/app_runtime.dart';
 import 'package:camport/data/adapters/camera_session_factory.dart';
+import 'package:camport/data/local/gallery_preferences.dart';
 import 'package:camport/data/sony/sony_qr.dart';
 import 'package:camport/domain/models/camera_profile.dart';
 import 'package:camport/domain/models/camera_capabilities.dart';
@@ -316,6 +317,14 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('忘记相机'));
     await tester.pumpAndSettle();
+    await tester.runAsync(() async {
+      for (var i = 0;
+          i < 100 && find.textContaining('未能清除').evaluate().isEmpty;
+          i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+    });
+    await tester.pumpAndSettle();
     expect(find.textContaining('未能清除'), findsOneWidget);
     expect(find.text('Sony ZV-E10'), findsOneWidget);
   });
@@ -323,6 +332,7 @@ void main() {
   testWidgets('save failure warns in the gallery without exposing QR data', (
     tester,
   ) async {
+    GalleryPreferences.resetShared();
     const raw = r'W1:S:7H;P:secret\:one\;two;C:ZV-E10;';
     final scanned = CameraQrDecoder.decode(raw)!;
     credentials.saveFailure = StateError('$raw ${scanned.password}');
@@ -348,6 +358,8 @@ void main() {
       expect(runtime.error, isNull);
       expect(output.join(), isNot(contains(scanned.password)));
       expect(output.join(), isNot(contains(raw)));
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
     } finally {
       debugPrint = previousPrint;
     }
@@ -443,6 +455,7 @@ void main() {
   testWidgets(
     'scanning opens the usable gallery with camera-reported identity',
     (tester) async {
+      GalleryPreferences.resetShared();
       await tester.pumpWidget(
         MaterialApp(
           home: ConnectScreen(
