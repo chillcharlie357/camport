@@ -793,6 +793,7 @@ class _SessionAdapter implements CameraAdapter, VersionedThumbnailSource {
   final AppRuntime runtime;
   final String cameraId;
   int _listedEpoch = -1;
+  int _listingGeneration = 0;
   final _versions = <String, String?>{};
 
   @override
@@ -803,6 +804,9 @@ class _SessionAdapter implements CameraAdapter, VersionedThumbnailSource {
       (await runtime._ensureCamera(cameraId)).discoverCapabilities();
   @override
   Future<CameraPage<CameraFile>> listFiles({String? cursor}) async {
+    final generation = cursor == null
+        ? ++_listingGeneration
+        : _listingGeneration;
     final adapter = await runtime._ensureCamera(cameraId);
     if (cursor != null && _listedEpoch != runtime.connectionEpoch) {
       throw StateError('相机会话已变化，请重新载入图库');
@@ -810,6 +814,7 @@ class _SessionAdapter implements CameraAdapter, VersionedThumbnailSource {
     final epoch = runtime.connectionEpoch;
     final page = await adapter.listFiles(cursor: cursor);
     if (epoch != runtime.connectionEpoch) throw StateError('相机会话已变化，请重试');
+    if (generation != _listingGeneration) return page;
     if (cursor == null) _versions.clear();
     for (final file in page.items) {
       _versions[file.id] = file.thumbnailKey;
