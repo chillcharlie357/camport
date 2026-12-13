@@ -91,6 +91,7 @@ jobs:
             suffix=android-validation.apk
           fi
           flutter build apk --release --build-name "$BUILD_NAME" --build-number "$BUILD_NUMBER"
+          python3 tool/check_release_apk.py build/app/outputs/flutter-apk/app-release.apk
           signers=("$ANDROID_HOME"/build-tools/*/apksigner)
           "${signers[-1]}" verify --verbose --print-certs build/app/outputs/flutter-apk/app-release.apk
           mkdir -p dist

@@ -3,3 +3,4 @@
 - [路线图](Roadmap)
 - [相机连接与协议](Camera-Connection-and-Protocol)
 - [兼容与验证状态](Compatibility-and-Validation)
+- [诊断与可观测性](Diagnostics-and-Observability)

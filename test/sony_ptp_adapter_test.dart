@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
+import 'package:camport/data/dev_log.dart';
 import 'package:camport/data/local/thumbnail_disk_cache.dart';
 import 'package:camport/data/protocol/ptp_codec.dart';
 import 'package:camport/data/protocol/ptp_ip_transport.dart';
@@ -150,6 +151,7 @@ class CameraTransport extends PtpIpTransport {
     required int port,
     required Uint8List guid,
     String friendlyName = 'CamPort',
+    DiagnosticContext diagnostic = const DiagnosticContext(),
   }) async {
     expect(host, '192.168.122.1');
     expect(port, 15740);
@@ -1125,10 +1127,12 @@ class LocalTestTransport extends PtpIpTransport {
     required int port,
     required Uint8List guid,
     String friendlyName = 'CamPort',
+    DiagnosticContext diagnostic = const DiagnosticContext(),
   }) => super.connect(
     host: '127.0.0.1',
     port: this.port,
     guid: guid,
     friendlyName: friendlyName,
+    diagnostic: diagnostic,
   );
 }

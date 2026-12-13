@@ -7,6 +7,7 @@ import '../../app/app_theme.dart';
 import '../../domain/models/camera_file.dart';
 import '../../domain/models/gallery_entry.dart';
 import '../../domain/ports/raw_preview_source.dart';
+import '../../data/dev_log.dart';
 import '../saved_photo.dart';
 import 'camera_thumbnail.dart';
 import 'format_filter_row.dart';
@@ -122,6 +123,22 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
 
   Future<void> _loadPreview(CameraFile file) async {
     _zoom.value = Matrix4.identity();
+    final diagnostic = DiagnosticContext(
+      operationId: DiagnosticIds.create('preview'),
+    );
+    assert(
+      devLog(
+        () => DiagnosticEvent(
+          event: DiagnosticEvents.previewRequested,
+          context: diagnostic,
+          fields: {
+            'file_id': file.id,
+            'file_format': file.format.name,
+            'quality': 'thumbnail',
+          },
+        ),
+      ),
+    );
     final thumbnail = widget.thumbnails.loadForPreview(file);
     final generation = ++_previewGeneration;
     setState(() {
@@ -130,13 +147,42 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
       _rawPreviewLoading =
           file.format == CameraFileFormat.raw && widget.rawPreviews != null;
     });
-    if (!_rawPreviewLoading) return;
-    await thumbnail;
+    final thumbnailBytes = await thumbnail;
     if (!mounted || generation != _previewGeneration) return;
+    if (!_rawPreviewLoading) {
+      assert(
+        devLog(
+          () => DiagnosticEvent(
+            event: thumbnailBytes == null
+                ? DiagnosticEvents.previewFailed
+                : DiagnosticEvents.previewLoaded,
+            status: thumbnailBytes == null
+                ? DiagnosticStatus.error
+                : DiagnosticStatus.ok,
+            level: thumbnailBytes == null
+                ? DiagnosticLogLevel.warning
+                : DiagnosticLogLevel.info,
+            context: diagnostic,
+            fields: {
+              'file_id': file.id,
+              'file_format': file.format.name,
+              'quality': 'thumbnail',
+              if (thumbnailBytes != null) 'bytes': thumbnailBytes.lengthInBytes,
+            },
+          ),
+          verboseOnly: true,
+        ),
+      );
+      return;
+    }
     RawPreview? preview;
+    Object? previewError;
+    StackTrace? previewStack;
     try {
       preview = await widget.rawPreviews!.loadRawPreview(file);
-    } catch (_) {
+    } catch (error, stack) {
+      previewError = error;
+      previewStack = stack;
       // A failed optional preview must not block the cached thumbnail or import.
     }
     if (!mounted || generation != _previewGeneration) return;
@@ -144,6 +190,33 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
       _rawPreview = preview?.bytes.isNotEmpty == true ? preview : null;
       _rawPreviewLoading = false;
     });
+    final loaded = preview?.bytes.isNotEmpty == true;
+    assert(
+      devLog(
+        () => DiagnosticEvent(
+          event: loaded
+              ? DiagnosticEvents.previewLoaded
+              : DiagnosticEvents.previewFailed,
+          status: loaded ? DiagnosticStatus.ok : DiagnosticStatus.error,
+          level: loaded ? DiagnosticLogLevel.info : DiagnosticLogLevel.warning,
+          context: diagnostic,
+          fields: {
+            'file_id': file.id,
+            'file_format': file.format.name,
+            'quality': preview?.quality.name ?? 'thumbnail',
+            if (preview != null) 'bytes': preview.bytes.lengthInBytes,
+          },
+          error: previewError == null
+              ? null
+              : DiagnosticError.from(
+                  previewError,
+                  previewStack,
+                  stage: 'raw_preview',
+                ),
+        ),
+        verboseOnly: true,
+      ),
+    );
   }
 
   void _onPageChanged(int index) {

@@ -76,9 +76,20 @@ class _ConnectScreenState extends State<ConnectScreen> {
     ++_operation;
     if (!runtime.connected) {
       unawaited(
-        runtime.cancelConnection().catchError((Object error) {
+        runtime.cancelConnection().catchError((Object error, StackTrace stack) {
           assert(
-            devLog(() => 'CamPort flow: camera route cleanup failed: $error'),
+            devLog(
+              () => DiagnosticEvent(
+                event: DiagnosticEvents.networkReleaseFailed,
+                status: DiagnosticStatus.error,
+                level: DiagnosticLogLevel.warning,
+                error: DiagnosticError.from(
+                  error,
+                  stack,
+                  stage: 'leave_connection_screen',
+                ),
+              ),
+            ),
           );
         }),
       );
@@ -130,12 +141,10 @@ class _ConnectScreenState extends State<ConnectScreen> {
       _savedRetry = false;
       _sessionError = null;
     });
-    assert(devLog(() => 'CamPort flow: discovery started source=wifi-search'));
     try {
       await runtime.search();
       if (!_current(operation)) return;
       if (runtime.error != null || runtime.endpoints.isEmpty) {
-        assert(devLog(() => 'CamPort flow: discovery ended without a camera'));
         setState(() {
           _stage = null;
           _failureKind = runtime.error is CameraWifiUnavailableException
@@ -145,24 +154,11 @@ class _ConnectScreenState extends State<ConnectScreen> {
         });
       } else if (runtime.endpoints.length == 1) {
         final endpoint = runtime.endpoints.single;
-        assert(
-          devLog(
-            () =>
-                'CamPort flow: one camera found; auto-connect host=${endpoint.connectionConfiguration['host'] ?? 'unknown'}',
-          ),
-        );
         await _connectProfile(endpoint, alreadyBusy: true, discovered: true);
       } else {
-        assert(
-          devLog(
-            () =>
-                'CamPort flow: ${runtime.endpoints.length} cameras found; awaiting selection',
-          ),
-        );
         setState(() => _stage = null);
       }
     } catch (error) {
-      assert(devLog(() => 'CamPort flow: discovery failed: $error'));
       if (_current(operation)) {
         setState(() {
           _stage = null;
@@ -268,25 +264,10 @@ class _ConnectScreenState extends State<ConnectScreen> {
       _savedRetry = false;
       _sessionError = null;
     });
-    assert(
-      devLog(
-        () =>
-            'CamPort flow: PTP connect started host=${profile.connectionConfiguration['host'] ?? 'unknown'} port=${profile.connectionConfiguration['port'] ?? '15740'} model=${profile.model ?? 'unknown'}',
-      ),
-    );
     try {
       await runtime.connectProfile(profile);
-      assert(
-        devLog(
-          () =>
-              'CamPort flow: PTP connect succeeded model=${runtime.profile?.model ?? runtime.profile?.displayName ?? 'unknown'}',
-        ),
-      );
       if (_current(operation)) _openGallery();
-    } catch (error, stackTrace) {
-      assert(
-        devLog(() => 'CamPort flow: PTP connect failed: $error\n$stackTrace'),
-      );
+    } catch (error) {
       if (_current(operation)) {
         setState(() {
           _stage = null;
@@ -326,18 +307,10 @@ class _ConnectScreenState extends State<ConnectScreen> {
       _savedRetry = true;
       _sessionError = null;
     });
-    assert(
-      devLog(
-        () => 'CamPort flow: saved-camera reconnect started id=${saved.id}',
-      ),
-    );
     try {
       await runtime.connectSaved(saved);
       if (_current(operation)) _openGallery();
     } catch (error) {
-      assert(
-        devLog(() => 'CamPort flow: saved-camera reconnect failed: $error'),
-      );
       if (_current(operation)) {
         setState(() {
           _stage = null;
@@ -448,12 +421,6 @@ class _ConnectScreenState extends State<ConnectScreen> {
   void _openGallery() {
     final profile = runtime.profile;
     if (profile == null) return;
-    assert(
-      devLog(
-        () =>
-            'CamPort flow: opening gallery camera=${profile.displayName} id=${profile.id}',
-      ),
-    );
     unawaited(
       Navigator.of(context).push<void>(
         MaterialPageRoute<void>(

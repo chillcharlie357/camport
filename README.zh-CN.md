@@ -129,6 +129,7 @@ tool/flutterw --no-version-check build apk --debug
 - [需求与验收标准](docs/requirements/sony-camera-requirements-and-acceptance.md)
 - [重连、图库与导入规格](docs/requirements/android-reconnect-gallery-import-spec.md)
 - [架构决策记录](docs/adr/)
+- [结构化诊断与日志 schema](docs/observability/README.md)
 - [Sony PTP/IP 协议核对](docs/research/sony-ptpip-protocol.md)
 - [Wiki](docs/wiki/Home.md)：功能、路线图、连接与兼容状态。
 
@@ -151,7 +152,8 @@ scripts/    共享开发环境
 - Issue 统一记录在 GitHub Issues；见 `docs/agents/issue-tracker.md`。
 - 使用 `docs/agents/triage-labels.md` 中的标准标签。
 - 提交 PR 前运行 `analyze` 与完整测试。
-- 诊断日志统一写成 `assert(devLog(...))`，确保 release 包不包含这些日志。
+- 诊断日志统一写成 `assert(devLog(...))`；CI 会检查源码约定与 release APK
+  的 AOT snapshot。
 
 ## 安全与隐私
 
@@ -159,7 +161,24 @@ scripts/    共享开发环境
 - Wi-Fi 密码只向平台传递一次，不落盘、不写日志。
 - 应用只读：不删除文件、不触发拍摄、不修改相机设置。
 - 只有 `GetThumb` 数据进入图像解码器；缩略图生成不解析 RAW。
-- 诊断日志不会进入 release 包。
+- 诊断日志不会进入 release 包，并由 CI 校验。
+
+## 诊断与可观测性
+
+Debug/Profile 构建输出带稳定 `CAMPORT_EVENT ` 前缀的结构化 JSON Lines 事件。
+事件带操作、会话、图库扫描和导入任务关联 ID，因此连接、PTP、元信息、图库、
+缩略图、预览与队列阶段不依赖自由文本匹配。
+
+```sh
+scripts/capture-logs.sh --serial <adb-serial>
+python3 tool/summarize_logs.py output/logs/camport-<timestamp>.log
+python3 tool/summarize_logs.py --json output/logs/*.log
+```
+
+异常 message 与 stack 需要 `--dart-define=CAMPORT_VERBOSE_LOG=true`，输出前会先
+脱敏。仓库中的 [schema 与字段目录](docs/observability/log-schema.json) 由自动
+测试和 Dart 源码保持一致。release 构建会移除所有 `assert(devLog(...))`，CI
+还会拒绝包含诊断前缀的 APK。
 
 ## 许可
 

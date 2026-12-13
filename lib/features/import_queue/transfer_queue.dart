@@ -12,6 +12,7 @@ import '../../domain/models/transfer_job.dart';
 import '../../domain/models/transfer_progress.dart';
 import '../../domain/ports/camera_adapter.dart';
 import '../../domain/ports/import_destination.dart';
+import '../../data/dev_log.dart';
 
 /// A single-owner durable queue. Use one instance per dedicated state directory.
 ///
@@ -194,6 +195,17 @@ final class TransferQueue extends ChangeNotifier {
       // Publish the new jobs only after durable save succeeds.
       await _save([..._jobs, ...additions]);
       _jobs.addAll(additions);
+      assert(
+        devLog(
+          () => DiagnosticEvent(
+            event: DiagnosticEvents.importBatchAdded,
+            fields: {
+              'batch_size': additions.length,
+              'queued': _jobs.where(_eligible).length,
+            },
+          ),
+        ),
+      );
       _notify();
       return List.unmodifiable(additions);
     });
@@ -263,6 +275,14 @@ final class TransferQueue extends ChangeNotifier {
       final next = job.copyWith(state: TransferState.queued, clearError: true);
       await _save(_with(next));
       _replace(next);
+      assert(
+        devLog(
+          () => DiagnosticEvent(
+            event: DiagnosticEvents.importJobRetryRequested,
+            context: DiagnosticContext(jobId: next.id),
+          ),
+        ),
+      );
       _notify();
     });
   }
@@ -288,6 +308,17 @@ final class TransferQueue extends ChangeNotifier {
       );
       await _save(_with(next));
       _replace(next);
+      assert(
+        devLog(
+          () => DiagnosticEvent(
+            event: DiagnosticEvents.importJobCancelled,
+            status: DiagnosticStatus.cancelled,
+            level: DiagnosticLogLevel.warning,
+            context: DiagnosticContext(jobId: next.id),
+            fields: {'bytes_transferred': next.bytesTransferred},
+          ),
+        ),
+      );
       _notify();
     });
   }
@@ -339,14 +370,24 @@ final class TransferQueue extends ChangeNotifier {
   Future<void> _run() async {
     var hooksStarted = false;
     final tried = <String>{};
+    var pending = 0;
+    final stopwatch = Stopwatch()..start();
     try {
       await ready;
       if (!_wanted) return;
-      final pending = _jobs.where(_eligible).length;
+      pending = _jobs.where(_eligible).length;
       if (pending == 0) return;
       _running = true;
       _notify();
       hooksStarted = true;
+      assert(
+        devLog(
+          () => DiagnosticEvent(
+            event: DiagnosticEvents.importRunStarted,
+            fields: {'queued': pending},
+          ),
+        ),
+      );
       await onStart?.call(pending);
       while (_wanted) {
         final candidates = _jobs.where(
@@ -386,6 +427,22 @@ final class TransferQueue extends ChangeNotifier {
         _running = false;
         _wanted = false;
         _runner = null;
+        if (pending > 0) {
+          assert(
+            devLog(
+              () => DiagnosticEvent(
+                event: DiagnosticEvents.importRunFinished,
+                duration: stopwatch.elapsed,
+                fields: {
+                  'queued': pending,
+                  'failed_count': _jobs
+                      .where((job) => job.state == TransferState.failed)
+                      .length,
+                },
+              ),
+            ),
+          );
+        }
         _notify();
       }
     }
@@ -425,6 +482,22 @@ final class TransferQueue extends ChangeNotifier {
           job.state == TransferState.failed) {
         return false;
       }
+      final diagnostic = DiagnosticContext(jobId: id);
+      final stopwatch = Stopwatch()..start();
+      assert(
+        devLog(
+          () => DiagnosticEvent(
+            event: DiagnosticEvents.importJobStarted,
+            context: diagnostic,
+            fields: {
+              'attempt_count': job.attemptCount,
+              'total_bytes': job.totalBytes,
+              'state': job.state.name,
+              'target_kind': job.targetKind,
+            },
+          ),
+        ),
+      );
       active.check();
       final partial = File(job.temporaryPath!);
       // A verified original needs only its saved digest and the target.
@@ -514,8 +587,24 @@ final class TransferQueue extends ChangeNotifier {
         }
       });
       await onProgress?.call(_job(id));
+      final completed = _job(id);
+      assert(
+        devLog(
+          () => DiagnosticEvent(
+            event: DiagnosticEvents.importJobCompleted,
+            context: diagnostic,
+            duration: stopwatch.elapsed,
+            fields: {
+              'bytes_transferred': completed.bytesTransferred,
+              'total_bytes': completed.totalBytes,
+              'attempt_count': completed.attemptCount,
+              'publish_state': completed.publishState.name,
+            },
+          ),
+        ),
+      );
       return false;
-    } catch (error) {
+    } catch (error, stack) {
       await active.cancelSubscription();
       final cleanupError = active.cleanupError;
       if (cleanupError != null) _wanted = false;
@@ -559,6 +648,37 @@ final class TransferQueue extends ChangeNotifier {
         );
         await _save(_with(next));
         _replace(next);
+        final event = active.cancelled
+            ? DiagnosticEvents.importJobCancelled
+            : next.state == TransferState.interrupted
+            ? DiagnosticEvents.importJobInterrupted
+            : DiagnosticEvents.importJobFailed;
+        assert(
+          devLog(
+            () => DiagnosticEvent(
+              event: event,
+              status: next.state == TransferState.cancelled
+                  ? DiagnosticStatus.cancelled
+                  : DiagnosticStatus.error,
+              level: next.state == TransferState.interrupted
+                  ? DiagnosticLogLevel.warning
+                  : DiagnosticLogLevel.error,
+              context: DiagnosticContext(jobId: next.id),
+              fields: {
+                'bytes_transferred': count,
+                'total_bytes': next.totalBytes,
+                'attempt_count': next.attemptCount,
+                'retryable': transient || aborted,
+              },
+              error: DiagnosticError.from(
+                error,
+                stack,
+                stage: 'transfer_job',
+                retryable: transient || aborted,
+              ),
+            ),
+          ),
+        );
         _notify();
       });
       return transient;
@@ -825,6 +945,16 @@ final class TransferQueue extends ChangeNotifier {
       }
     }
     if (loaded == null && hadState) {
+      assert(
+        devLog(
+          () => DiagnosticEvent(
+            event: DiagnosticEvents.importQueueRecoveryFailed,
+            status: DiagnosticStatus.error,
+            level: DiagnosticLogLevel.error,
+            fields: {'reason': 'corrupt_state'},
+          ),
+        ),
+      );
       throw const FormatException(
         'Queue state and backup are corrupt; files preserved',
       );
@@ -845,6 +975,22 @@ final class TransferQueue extends ChangeNotifier {
     }
     await _save(recovered);
     _jobs.addAll(recovered);
+    assert(
+      devLog(
+        () => DiagnosticEvent(
+          event: DiagnosticEvents.importQueueRecovered,
+          context: _recoveryWarning == null
+              ? const DiagnosticContext()
+              : DiagnosticContext(
+                  operationId: DiagnosticIds.create('queue_recovery'),
+                ),
+          fields: {
+            'count': recovered.length,
+            'source': _recoveryWarning == null ? 'primary' : 'backup',
+          },
+        ),
+      ),
+    );
     _notify();
   }
 

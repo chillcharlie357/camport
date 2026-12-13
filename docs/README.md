@@ -11,6 +11,7 @@
 - [路线图](wiki/Roadmap.md)：已完成、进行中与后续版本。
 - [相机连接与协议](wiki/Camera-Connection-and-Protocol.md)：SSDP、PTP/IP、缩略图、拍摄方向与原片下载。
 - [兼容与验证状态](wiki/Compatibility-and-Validation.md)：平台与机型矩阵、验证边界、真机已验证的协议事实。
+- [诊断与可观测性](wiki/Diagnostics-and-Observability.md)：结构化事件、关联 ID、日志采集和发布守卫。
 
 ## 需求与验收
 
@@ -30,6 +31,8 @@
 
 ## 实现与协议研究
 
+- [结构化诊断日志](observability/README.md)：事件包络、关联 ID、隐私边界、采集与摘要命令。
+- [ADR 0003：结构化诊断事件](adr/0003-structured-diagnostic-events.md)：选择 JSON Lines、开发构建输出和 release 编译剔除的原因。
 - [实施计划与进度](superpowers/plans/2026-11-10-sony-camera-transfer.md)。
 - [Sony PTP/IP 协议核对](research/sony-ptpip-protocol.md)：连接流程、分块下载、真机缩略图/方向元信息证据。
 - [Android 参考应用静态协议线索](research/android-protocol-evidence.md)：包哈希、IEM 媒体访问分支和评分写回的证据边界。
