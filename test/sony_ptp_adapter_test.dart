@@ -8,6 +8,7 @@ import 'package:camport/data/protocol/ptp_codec.dart';
 import 'package:camport/data/protocol/ptp_ip_transport.dart';
 import 'package:camport/data/sony/sony_ptp_adapter.dart';
 import 'package:camport/domain/models/camera_profile.dart';
+import 'package:camport/domain/ports/raw_preview_source.dart';
 
 import 'ptp_ip_transport_test.dart' as tcp show Camera, packet, start, data;
 
@@ -71,6 +72,7 @@ Uint8List object(
   int store = 0x10001,
   int parent = 42,
   bool directory = false,
+  String extension = 'JPG',
   String modified = '20261111T120000',
 }) => Uint8List.fromList([
   ...ptpPackUint32(store),
@@ -88,7 +90,7 @@ Uint8List object(
   ...ptpPackUint16(directory ? 1 : 0),
   ...ptpPackUint32(0),
   ...ptpPackUint32(0),
-  ...str('DSC_${handle.toString().padLeft(4, '0')}.JPG'),
+  ...str('DSC_${handle.toString().padLeft(4, '0')}.$extension'),
   ...str('20261110T100000'),
   ...str(modified),
   ...str(''),
@@ -118,6 +120,7 @@ class CameraTransport extends PtpIpTransport {
   List<int> handles = [1, 2, 3, 4, 5];
   final directories = <int>{};
   final errors = <int, int>{};
+  String extension = 'JPG';
   Uint8List? thumbnail;
   int? failOffset;
   bool shortSuccess = false;
@@ -203,6 +206,7 @@ class CameraTransport extends PtpIpTransport {
             size,
             store: parameters.first == 90 ? 0x20001 : 0x10001,
             directory: directories.contains(parameters.first),
+            extension: extension,
             modified: modified,
           ),
         );
@@ -576,6 +580,54 @@ void main() {
       expect(await adapter.loadThumbnail('00010001:00000001'), isNull);
     },
   );
+  test(
+    'large GetThumb stays a thumbnail without requesting the original',
+    () async {
+      await adapter.connect(candidate());
+      wire.extension = 'ARW';
+      final raw = await adapter.describeFile('00010001:00000001');
+      wire.thumbnail = img.encodeJpg(img.Image(width: 1200, height: 800));
+      await adapter.loadThumbnail(raw.id);
+      wire.thumbnail = null; // The gallery already received the camera image.
+
+      final preview = await adapter.loadRawPreview(raw);
+
+      expect(preview?.quality, RawPreviewQuality.thumbnail);
+      expect(img.decodeJpg(preview!.bytes)?.width, 1200);
+      expect(wire.calls.last.op, 0x100a);
+      expect(
+        wire.calls.where(
+          (c) =>
+              c.op == 0x1009 ||
+              c.op == 0x101b ||
+              c.op == 0x9211 ||
+              c.op == 0x9219,
+        ),
+        isEmpty,
+      );
+    },
+  );
+  test('small or missing camera image has no enhanced RAW preview', () async {
+    await adapter.connect(candidate());
+    wire.extension = 'ARW';
+    final raw = await adapter.describeFile('00010001:00000001');
+    wire.thumbnail = img.encodeJpg(img.Image(width: 320, height: 240));
+    await adapter.loadThumbnail(raw.id);
+    expect(await adapter.loadRawPreview(raw), isNull);
+    wire.thumbnail = null;
+    await adapter.loadThumbnail(raw.id);
+    expect(await adapter.loadRawPreview(raw), isNull);
+    expect(
+      wire.calls.where(
+        (c) =>
+            c.op == 0x1009 ||
+            c.op == 0x101b ||
+            c.op == 0x9211 ||
+            c.op == 0x9219,
+      ),
+      isEmpty,
+    );
+  });
   test('resume uses actual part length and known source bytes with 1MiB large chunks', () async {
     await adapter.connect(candidate());
     final meta = await adapter.describeFile('00010001:00000001');

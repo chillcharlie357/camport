@@ -5,6 +5,7 @@ import 'package:camport/data/adapters/fixture_camera_adapter.dart';
 import 'package:camport/data/local/gallery_preferences.dart';
 import 'package:camport/features/gallery/gallery_screen.dart';
 import 'package:camport/domain/ports/camera_adapter.dart';
+import 'package:camport/domain/models/camera_file.dart';
 
 import 'gallery_test.dart' show MemoryStore, ListingAdapter;
 
@@ -13,6 +14,8 @@ Future<GalleryPreferences> openGallery(
   Size size = const Size(390, 844),
   double textScale = 1,
   CameraAdapter? adapter,
+  String? cameraName,
+  Future<void> Function(List<CameraFile>)? onImport,
 }) async {
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1;
@@ -33,6 +36,8 @@ Future<GalleryPreferences> openGallery(
       home: GalleryScreen(
         adapter: adapter ?? FixtureCameraAdapter(),
         preferences: prefs,
+        cameraName: cameraName,
+        onImport: onImport,
       ),
     ),
   );
