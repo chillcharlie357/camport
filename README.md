@@ -170,7 +170,8 @@ scripts/    Shared development environment
 - Issues are tracked in GitHub Issues; see `docs/agents/issue-tracker.md`.
 - Use the canonical triage labels from `docs/agents/triage-labels.md`.
 - Run `analyze` and the full test suite before opening a pull request.
-- Keep diagnostics behind `assert(devLog(...))` so release builds exclude them.
+- Keep diagnostics behind `assert(devLog(...))`; CI checks both the source
+  convention and the release APK's AOT snapshot.
 
 ## Security and privacy
 
@@ -181,7 +182,7 @@ scripts/    Shared development environment
   settings.
 - Only `GetThumb` bytes reach image decoders; RAW data is never decoded for
   thumbnails.
-- Diagnostic logging is compiled out of release builds.
+- Diagnostic logging is compiled out of release builds and checked in CI.
 
 ## License
 

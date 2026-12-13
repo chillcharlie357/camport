@@ -9,7 +9,8 @@
 - 持久化导入队列与平台后台通道。
 - 同名 RAW/JPG/PNG 合并与格式筛选。
 - 竖拍方向：分页扫描时批量读取原片 8 KiB 头部解析 EXIF orientation，缩略图与预览只归正一次（已在真实 ZV-E10 核对）。
-- 开发诊断日志：详细日志保留在调试/Profile 构建，release 通过 `assert` 编译剔除。
+- 开发诊断日志：详细日志保留在调试/Profile 构建，release 通过 `assert`
+  编译剔除；CI 同时检查源码约定与 release APK。
 - CI/CD：PR 检查 + main 合并后自动版本号并发布 Android APK、macOS 压缩包、Windows 压缩包；iOS 仅编译检查。
 
 ## 进行中

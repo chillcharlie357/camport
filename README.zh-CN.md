@@ -151,7 +151,8 @@ scripts/    共享开发环境
 - Issue 统一记录在 GitHub Issues；见 `docs/agents/issue-tracker.md`。
 - 使用 `docs/agents/triage-labels.md` 中的标准标签。
 - 提交 PR 前运行 `analyze` 与完整测试。
-- 诊断日志统一写成 `assert(devLog(...))`，确保 release 包不包含这些日志。
+- 诊断日志统一写成 `assert(devLog(...))`；CI 会检查源码约定与 release APK
+  的 AOT snapshot。
 
 ## 安全与隐私
 
@@ -159,7 +160,7 @@ scripts/    共享开发环境
 - Wi-Fi 密码只向平台传递一次，不落盘、不写日志。
 - 应用只读：不删除文件、不触发拍摄、不修改相机设置。
 - 只有 `GetThumb` 数据进入图像解码器；缩略图生成不解析 RAW。
-- 诊断日志不会进入 release 包。
+- 诊断日志不会进入 release 包，并由 CI 校验。
 
 ## 许可
 
