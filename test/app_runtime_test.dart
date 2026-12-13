@@ -206,6 +206,43 @@ void main() {
     expect(source.downloads, 1);
   });
 
+  test('importForPreview returns the completed viewable path and keeps RAW queued', () async {
+    final raw = CameraFile(
+      id: '1:raw',
+      name: 'DSC_0001.ARW',
+      extension: 'ARW',
+      format: CameraFileFormat.raw,
+      byteLength: 4096,
+      thumbnailKey: 'raw-v1',
+    );
+    final jpeg = CameraFile(
+      id: '1:jpeg',
+      name: 'DSC_0001.JPG',
+      extension: 'JPG',
+      format: CameraFileFormat.jpeg,
+      byteLength: 4096,
+      thumbnailKey: 'jpeg-v1',
+    );
+    final path = await runtime.importForPreview('camera-1', [raw, jpeg]);
+    expect(path, isNotNull);
+    expect(path, endsWith('.JPG'));
+    expect(await File(path!).readAsBytes(), source.bytes);
+    for (
+      var i = 0;
+      i < 1000 &&
+          runtime.queue.jobs.any((j) => j.state != TransferState.completed);
+      i++
+    ) {
+      await Future<void>.delayed(const Duration(milliseconds: 2));
+    }
+    expect(runtime.queue.jobs, hasLength(2));
+    expect(
+      runtime.queue.jobs.every((j) => j.state == TransferState.completed),
+      isTrue,
+    );
+    expect(source.downloads, 2);
+  });
+
   test('published bytes remain completed when the target reports an error after publication', () async {
     final target = InterruptedPublishDestination(
       Directory('${root.path}/simulated'),

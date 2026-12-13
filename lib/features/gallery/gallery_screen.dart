@@ -33,6 +33,7 @@ class GalleryScreen extends StatefulWidget {
     this.connectionEpoch,
     this.resolveDestination,
     this.hasSharedStorage = false,
+    this.onImportForView,
     super.key,
   });
 
@@ -45,6 +46,7 @@ class GalleryScreen extends StatefulWidget {
   final Future<void> Function(List<CameraFile>, ImportDestination)? onImport;
   final ImportDestination Function(String kind)? resolveDestination;
   final bool hasSharedStorage;
+  final Future<String?> Function(List<CameraFile>)? onImportForView;
   final VoidCallback? onOpenQueue;
   final Listenable? activity;
   final bool Function()? isTransferring;
@@ -285,7 +287,7 @@ class _GalleryScreenState extends State<GalleryScreen> {
               ? widget.adapter as RawPreviewSource
               : null,
           isDemo: widget.cameraName == null,
-          onImport: widget.onImport == null ? null : _importFiles,
+          onImport: widget.onImportForView,
         ),
       ),
     );

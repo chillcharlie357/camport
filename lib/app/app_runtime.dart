@@ -759,6 +759,39 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
 
   bool get hasSharedStorage => sharedStorageRoot != null;
 
+  static bool _isViewable(String name) {
+    final lower = name.toLowerCase();
+    return lower.endsWith('.jpg') ||
+        lower.endsWith('.jpeg') ||
+        lower.endsWith('.png');
+  }
+
+  static bool _isTerminal(TransferState state) =>
+      state == TransferState.completed ||
+      state == TransferState.failed ||
+      state == TransferState.cancelled;
+
+  TransferJob? _jobById(String id) {
+    for (final job in queue.jobs) {
+      if (job.id == id) return job;
+    }
+    return null;
+  }
+
+  Future<TransferJob> _awaitJob(String id) {
+    final completer = Completer<TransferJob>();
+    void listener() {
+      final job = _jobById(id);
+      if (job != null && _isTerminal(job.state) && !completer.isCompleted) {
+        completer.complete(job);
+      }
+    }
+
+    queue.addListener(listener);
+    listener();
+    return completer.future.whenComplete(() => queue.removeListener(listener));
+  }
+
   Future<void> importFiles(
     String cameraId,
     List<CameraFile> files, {
@@ -778,6 +811,52 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
       error = failure;
       _notify();
     }
+  }
+
+  /// Imports the given files (viewable JPEG/PNG first) and returns the local
+  /// path of the first viewable original once it completes. The remaining
+  /// members stay in the queue. Returns null when nothing completed.
+  Future<String?> importForPreview(
+    String cameraId,
+    List<CameraFile> files, {
+    ImportDestination? target,
+  }) async {
+    if (files.isEmpty) return null;
+    final ordered = <CameraFile>[
+      for (final file in files)
+        if (_isViewable(file.name)) file,
+      for (final file in files)
+        if (!_isViewable(file.name)) file,
+    ];
+    final added = await queue.add(
+      cameraId: cameraId,
+      files: ordered,
+      target: target ?? _defaultImportDestination(),
+    );
+    if (added.isEmpty) return null;
+    try {
+      await resumeTransfers();
+    } catch (failure) {
+      error = failure;
+      _notify();
+    }
+    TransferJob viewable;
+    for (final job in added) {
+      if (_isViewable(job.fileName)) {
+        viewable = job;
+        final done = await _awaitJob(viewable.id);
+        if (done.state == TransferState.completed) {
+          return done.destinationPath;
+        }
+        return null;
+      }
+    }
+    // No viewable member; return the first completed job's path if any.
+    for (final job in added) {
+      final done = await _awaitJob(job.id);
+      if (done.state == TransferState.completed) return done.destinationPath;
+    }
+    return null;
   }
 
   Future<void> resumeTransfers() async {

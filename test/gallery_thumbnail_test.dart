@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -183,7 +184,7 @@ void main() {
         tester,
         adapter: adapter,
         cameraName: '相机',
-        onImport: (_, _) async {},
+        onImportForView: (_) async => null,
       );
       await tester.tap(find.byKey(const ValueKey('preview-raw')));
       await tester.pumpAndSettle();
@@ -218,8 +219,10 @@ void main() {
         tester,
         adapter: adapter,
         cameraName: '相机',
-        onImport: (files, _) async =>
-            imports.addAll(files.map((file) => file.id)),
+        onImportForView: (files) async {
+          imports.addAll(files.map((file) => file.id));
+          return null;
+        },
       );
       await tester.tap(find.byKey(const ValueKey('preview-raw')));
       await tester.pumpAndSettle();
@@ -230,10 +233,35 @@ void main() {
 
       await tester.tap(find.text('导入此 RAW 文件'));
       await tester.pumpAndSettle();
-      expect(find.text('导入 1 个原始文件？'), findsOneWidget);
-      await tester.tap(find.text('加入导入队列'));
-      await tester.pumpAndSettle();
       expect(imports, ['raw']);
+    },
+  );
+
+  testWidgets(
+    'merged card view-and-save imports the group and shows the saved JPEG',
+    (tester) async {
+      final adapter = RawPreviewAdapter(paired: true);
+      final imported = <String>[];
+      final saved = File(
+        '${Directory.systemTemp.path}/camport-view-${DateTime.now().microsecondsSinceEpoch}.jpg',
+      )..writeAsBytesSync(img.encodeJpg(img.Image(width: 4, height: 4)));
+      addTearDown(() => saved.deleteSync());
+      await openGallery(
+        tester,
+        adapter: adapter,
+        cameraName: '相机',
+        onImportForView: (files) async {
+          imported.addAll(files.map((file) => file.id));
+          return saved.path;
+        },
+      );
+      await tester.tap(find.byKey(const ValueKey('preview-raw')));
+      await tester.pumpAndSettle();
+      expect(find.text('查看并保存原图'), findsOneWidget);
+      await tester.tap(find.text('查看并保存原图'));
+      await tester.pumpAndSettle();
+      expect(imported, containsAll(['raw', 'jpeg']));
+      expect(find.byKey(const ValueKey('saved-original-image')), findsOneWidget);
     },
   );
 }

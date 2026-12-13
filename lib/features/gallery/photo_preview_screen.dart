@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 
 import '../../app/app_theme.dart';
@@ -24,7 +26,7 @@ class PhotoPreviewScreen extends StatefulWidget {
   final ThumbnailRepository thumbnails;
   final RawPreviewSource? rawPreviews;
   final bool isDemo;
-  final Future<void> Function(List<CameraFile>)? onImport;
+  final Future<String?> Function(List<CameraFile>)? onImport;
 
   @override
   State<PhotoPreviewScreen> createState() => _PhotoPreviewScreenState();
@@ -35,6 +37,9 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
   RawPreview? _rawPreview;
   bool _rawPreviewLoading = false;
   int _previewGeneration = 0;
+  String? _savedPath;
+  String? _saveError;
+  bool _saving = false;
 
   @override
   void initState() {
@@ -71,6 +76,19 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
   }
 
   Widget _image(CameraFile file) {
+    final saved = _savedPath;
+    if (saved != null) {
+      return Image.file(
+        File(saved),
+        key: const ValueKey('saved-original-image'),
+        fit: BoxFit.contain,
+        errorBuilder: (_, _, _) => _fallbackImage(file),
+      );
+    }
+    return _fallbackImage(file);
+  }
+
+  Widget _fallbackImage(CameraFile file) {
     final thumbnail = CameraThumbnail(
       file: file,
       repository: widget.thumbnails,
@@ -93,6 +111,35 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
         return thumbnail;
       },
     );
+  }
+
+  bool _hasViewableMember(List<CameraFile> members) => members.any(
+    (file) =>
+        file.format == CameraFileFormat.jpeg ||
+        file.format == CameraFileFormat.png,
+  );
+
+  Future<void> _saveOriginal(List<CameraFile> members) async {
+    if (_saving) return;
+    setState(() {
+      _saving = true;
+      _saveError = null;
+    });
+    try {
+      final path = await widget.onImport!(members);
+      if (!mounted) return;
+      setState(() {
+        _saving = false;
+        // Only viewable formats render as a full-resolution image.
+        if (_hasViewableMember(members) && path != null) _savedPath = path;
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _saving = false;
+        _saveError = '$error';
+      });
+    }
   }
 
   String _qualityLabel(CameraFile file) {
@@ -203,12 +250,43 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
                       if (widget.onImport != null) ...[
                         const SizedBox(height: 24),
                         FilledButton.icon(
-                          onPressed: () => widget.onImport!([file]),
-                          icon: const Icon(Icons.file_download_outlined),
+                          onPressed: _saving
+                              ? null
+                              : () => _saveOriginal(members),
+                          icon: _saving
+                              ? const SizedBox(
+                                  width: 18,
+                                  height: 18,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                  ),
+                                )
+                              : const Icon(Icons.file_download_outlined),
                           label: Text(
-                            '导入此 ${cameraFormatLabel(file.format)} 文件',
+                            _saving
+                                ? '正在传输原片…'
+                                : _hasViewableMember(members)
+                                ? '查看并保存原图'
+                                : '导入此 ${cameraFormatLabel(file.format)} 文件',
                           ),
                         ),
+                        if (members.length > 1)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 8),
+                            child: Text(
+                              '将保存 ${members.length} 个文件，先完成可查看的 JPEG/PNG，RAW 继续在队列传输。',
+                              style: Theme.of(context).textTheme.bodySmall,
+                            ),
+                          ),
+                        if (_saveError != null)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 8),
+                            child: Text(
+                              '保存失败：$_saveError',
+                              style: Theme.of(context).textTheme.bodySmall
+                                  ?.copyWith(color: Theme.of(context).colorScheme.error),
+                            ),
+                          ),
                       ],
                       const SizedBox(height: 24),
                       Text(widget.isDemo ? '未连接相机，无法导入原片。' : '只有选择导入时才传输原片。'),

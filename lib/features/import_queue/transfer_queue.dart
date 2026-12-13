@@ -101,7 +101,7 @@ final class TransferQueue extends ChangeNotifier {
       ? File(destinationPath).parent.path
       : '${directory.absolute.path}/staging';
 
-  Future<void> add({
+  Future<List<TransferJob>> add({
     required String cameraId,
     required List<CameraFile> files,
     Directory? destination,
@@ -109,7 +109,7 @@ final class TransferQueue extends ChangeNotifier {
   }) async {
     _checkOpen();
     await ready;
-    await _exclusive(() async {
+    return _exclusive(() async {
       _checkOpen();
       if (cameraId.isEmpty) throw ArgumentError('cameraId is empty');
       if ((destination == null) == (target == null)) {
@@ -190,11 +190,12 @@ final class TransferQueue extends ChangeNotifier {
         _validateStoredPaths(saved);
         _target(saved);
       }
-      if (additions.isEmpty) return;
+      if (additions.isEmpty) return const [];
       // Publish the new jobs only after durable save succeeds.
       await _save([..._jobs, ...additions]);
       _jobs.addAll(additions);
       _notify();
+      return List.unmodifiable(additions);
     });
   }
 

@@ -23,6 +23,7 @@ Future<GalleryPreferences> openGallery(
   CameraAdapter? adapter,
   String? cameraName,
   Future<void> Function(List<CameraFile>, ImportDestination)? onImport,
+  Future<String?> Function(List<CameraFile>)? onImportForView,
   ImportDestination Function(String kind)? resolveDestination,
   bool hasSharedStorage = false,
 }) async {
@@ -47,6 +48,7 @@ Future<GalleryPreferences> openGallery(
         preferences: prefs,
         cameraName: cameraName,
         onImport: onImport,
+        onImportForView: onImportForView,
         resolveDestination:
             resolveDestination ?? (_) => PrivateImportDestination(Directory.systemTemp),
         hasSharedStorage: hasSharedStorage,
@@ -348,9 +350,9 @@ void main() {
         imported.addAll(files.map((file) => file.id));
       },
     );
-    await tester.tap(find.byKey(const ValueKey('preview-photo')));
+    await tester.tap(find.byKey(const ValueKey('select-photo')));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('导入此 JPEG 文件'));
+    await tester.tap(find.text('导入'));
     await tester.pumpAndSettle();
     expect(find.text('保存位置'), findsOneWidget);
     await tester.tap(find.text('Downloads'));
