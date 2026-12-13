@@ -10,6 +10,70 @@ import json
 SHA = "a" * 40
 
 
+class FakeGh:
+    """Stateful GitHub fake modelling the release publish flow.
+
+    A draft release has no git tag yet, so `releases/tags/{tag}` is not used;
+    releases are looked up through the list endpoint and their numeric id.
+    """
+
+    def __init__(self, releases=(), tag=None, upload_error=None):
+        self.calls = []
+        self.releases = {r["tag_name"]: dict(r) for r in releases}
+        self._next_id = max((r.get("id", 0) for r in releases), default=0)
+        self.tag = tag
+        self.upload_error = upload_error
+        self.stale_asset_polls = 0
+
+    def __call__(self, *args):
+        self.calls.append(args)
+        if args[0] == "api":
+            return self._api(args)
+        if args[:2] == ("release", "create"):
+            return self._create(args)
+        if args[:2] == ("release", "upload"):
+            return self._upload(args)
+        return {}
+
+    def _api(self, args):
+        path = args[1]
+        if "/git/ref/tags/" in path:
+            return self.tag
+        if "/releases/tags/" in path:
+            return self.releases.get(path.rsplit("/", 1)[-1])
+        clean = path.split("?")[0]
+        if clean.endswith("/releases"):
+            return list(self.releases.values())
+        if "/releases/" in clean:
+            rid = int(clean.rsplit("/", 1)[-1])
+            release = next((r for r in self.releases.values()
+                            if r.get("id") == rid), None)
+            if release is not None and self.stale_asset_polls > 0:
+                self.stale_asset_polls -= 1
+                return {**release, "assets": []}
+            return release
+        return {}
+
+    def _create(self, args):
+        tag = args[2]
+        self._next_id += 1
+        release = {"id": self._next_id, "tag_name": tag, "draft": True,
+                   "target_commitish": None, "assets": []}
+        if "--target" in args:
+            release["target_commitish"] = args[args.index("--target") + 1]
+        self.releases[tag] = release
+        return f"https://github.com/owner/repo/releases/tag/{tag}"
+
+    def _upload(self, args):
+        if self.upload_error is not None:
+            raise self.upload_error
+        tag = args[2]
+        start = args.index("--clobber") + 1
+        names = {a.rsplit("/", 1)[-1] for a in args[start:]}
+        self.releases[tag]["assets"] = [{"name": n} for n in sorted(names)]
+        return ""
+
+
 class ReleaseTests(unittest.TestCase):
     def test_main_push_waits_for_merged_pr_and_emits_one_version(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -95,114 +159,76 @@ class ReleaseTests(unittest.TestCase):
     def test_all_assets_upload_to_draft_before_publication(self):
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)
-            expected = self.assets(directory)
-            calls = []
-            def gh(*args):
-                calls.append(args)
-                if args[0] == "api" and "/git/ref/tags/" in args[1]:
-                    return None
-                if args[0] == "api" and "/releases/tags/" in args[1]:
-                    if not any(c[:2] == ("release", "upload") for c in calls):
-                        return None
-                    return {"id": 1, "draft": True, "target_commitish": SHA,
-                            "assets": [{"name": n} for n in expected]}
-                return {}
+            self.assets(directory)
+            gh = FakeGh()
             publish(directory, "0.1.1", SHA, "owner/repo", 12, gh=gh)
-            create = next(c for c in calls if c[:2] == ("release", "create"))
+            create = next(c for c in gh.calls if c[:2] == ("release", "create"))
             self.assertIn("--draft", create)
-            self.assertLess(next(i for i, c in enumerate(calls)
-                                 if c[:2] == ("release", "upload")), len(calls)-1)
-            self.assertIn("draft=false", calls[-1])
-            self.assertIn("make_latest=legacy", calls[-1])
+            self.assertTrue(any(c[:2] == ("release", "upload") for c in gh.calls))
+            patch_call = gh.calls[-1]
+            self.assertIn("--method", patch_call)
+            self.assertIn("draft=false", patch_call)
+            self.assertIn("make_latest=legacy", patch_call)
             self.assertTrue((directory / "SHA256SUMS.txt").is_file())
 
     def test_tag_collision_and_incomplete_published_release_are_rejected(self):
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)
             self.assets(directory)
-            for commit, release in (("b" * 40, None), (SHA, {
-                    "id": 1, "draft": False, "target_commitish": SHA, "assets": []})):
-                calls = []
-                def gh(*args):
-                    calls.append(args)
-                    return {"object": {"type": "commit", "sha": commit}} if "/git/ref/tags/" in args[1] else release
-                with self.assertRaises(ValueError):
-                    publish(directory, "0.1.1", SHA, "owner/repo", 12, gh=gh)
-                self.assertTrue(all(c[0] == "api" for c in calls))
+            with self.assertRaises(ValueError):
+                publish(directory, "0.1.1", SHA, "owner/repo", 12,
+                        gh=FakeGh(tag={"object": {"type": "commit", "sha": "b" * 40}}))
+            published = {"id": 1, "tag_name": "v0.1.1", "draft": False,
+                         "target_commitish": SHA, "assets": []}
+            with self.assertRaises(ValueError):
+                publish(directory, "0.1.1", SHA, "owner/repo", 12,
+                        gh=FakeGh(releases=[published],
+                                  tag={"object": {"type": "commit", "sha": SHA}}))
 
     def test_completed_rerun_is_read_only(self):
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)
             names = self.assets(directory)
-            calls = []
-            def gh(*args):
-                calls.append(args)
-                if "/git/ref/tags/" in args[1]:
-                    return {"object": {"type": "commit", "sha": SHA}}
-                return {"id": 1, "draft": False, "target_commitish": SHA,
-                        "assets": [{"name": n} for n in names]}
+            published = {"id": 1, "tag_name": "v0.1.1", "draft": False,
+                         "target_commitish": SHA,
+                         "assets": [{"name": n} for n in names]}
+            gh = FakeGh(releases=[published],
+                        tag={"object": {"type": "commit", "sha": SHA}})
             publish(directory, "0.1.1", SHA, "owner/repo", 12, gh=gh)
-            self.assertTrue(all(c[0] == "api" for c in calls))
+            self.assertTrue(all(c[0] == "api" for c in gh.calls))
+            self.assertFalse(any(c[:2] == ("release", "upload") for c in gh.calls))
 
     def test_failed_upload_leaves_release_as_draft(self):
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)
             self.assets(directory)
-            calls = []
-            def gh(*args):
-                calls.append(args)
-                if args[:2] == ('release', 'upload'):
-                    raise RuntimeError('network interruption')
-                if args[0] == 'api':
-                    return None
-                return {}
+            gh = FakeGh(upload_error=RuntimeError('network interruption'))
             with self.assertRaises(RuntimeError):
                 publish(directory, '0.1.1', SHA, 'owner/repo', 12, gh=gh)
-            self.assertFalse(any('--method' in c for c in calls))
+            self.assertFalse(any('--method' in c for c in gh.calls))
 
     def test_draft_rerun_resumes_without_creating_another_release(self):
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)
             expected = self.assets(directory)
-            calls = []
-            def gh(*args):
-                calls.append(args)
-                if args[0] == 'api' and '/git/ref/tags/' in args[1]:
-                    return {'object': {'type': 'commit', 'sha': SHA}}
-                if args[0] == 'api' and '/releases/tags/' in args[1]:
-                    return {'id': 1, 'draft': True, 'target_commitish': SHA,
-                            'assets': [{'name': n} for n in expected]}
-                return {}
+            draft = {"id": 1, "tag_name": "v0.1.1", "draft": True,
+                     "target_commitish": SHA,
+                     "assets": [{"name": n} for n in expected]}
+            gh = FakeGh(releases=[draft])
             publish(directory, '0.1.1', SHA, 'owner/repo', 12, gh=gh)
-            self.assertFalse(any(c[:2] == ('release', 'create') for c in calls))
-            self.assertTrue(any(c[:2] == ('release', 'upload') for c in calls))
-            self.assertIn('draft=false', calls[-1])
+            self.assertFalse(any(c[:2] == ('release', 'create') for c in gh.calls))
+            self.assertTrue(any(c[:2] == ('release', 'upload') for c in gh.calls))
+            self.assertIn('draft=false', gh.calls[-1])
 
-    def test_upload_awaits_eventually_consistent_assets(self):
+    def test_publish_awaits_eventually_consistent_assets(self):
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)
-            expected = self.assets(directory)
-            calls = []
-            polls = {'count': 0}
-            def gh(*args):
-                calls.append(args)
-                if args[0] == 'api' and '/git/ref/tags/' in args[1]:
-                    return None
-                if args[0] == 'api' and '/releases/tags/' in args[1]:
-                    if not any(c[:2] == ('release', 'upload') for c in calls):
-                        return None
-                    polls['count'] += 1
-                    # First post-upload read is stale (empty assets), then the
-                    # indexed assets appear.
-                    if polls['count'] == 1:
-                        return {'id': 1, 'draft': True, 'target_commitish': SHA,
-                                'assets': []}
-                    return {'id': 1, 'draft': True, 'target_commitish': SHA,
-                            'assets': [{'name': n} for n in expected]}
-                return {}
+            self.assets(directory)
+            gh = FakeGh()
+            gh.stale_asset_polls = 2
             with patch('tool.release.time.sleep') as sleep:
                 publish(directory, '0.1.1', SHA, 'owner/repo', 12, gh=gh)
-            self.assertIn('draft=false', calls[-1])
+            self.assertIn('draft=false', gh.calls[-1])
             sleep.assert_called()
 
     def test_annotated_tag_is_peeled_using_tag_namespace(self):

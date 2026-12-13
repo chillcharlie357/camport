@@ -68,20 +68,33 @@ def tag_commit(repo, tag, gh):
     raise ValueError("Too many nested annotated tags")
 
 
-def await_assets(repo, tag, expected, gh=gh_command, attempts=12, delay=5):
+def find_release(repo, tag, gh=gh_command):
+    """Return the release JSON for `tag`, including unpublished drafts.
+
+    `GET /releases/tags/{tag}` only resolves once the tag is published; a
+    draft release has no git tag yet, so that endpoint returns 404. Scan the
+    release list instead, which includes drafts keyed by their tag_name.
+    """
+    for candidate in gh("api", f"repos/{repo}/releases?per_page=100") or []:
+        if candidate.get("tag_name") == tag:
+            return candidate
+    return None
+
+
+def await_assets(repo, release_id, expected, gh=gh_command, attempts=12, delay=5):
     """Wait until the just-uploaded release assets are visible.
 
-    GitHub indexes uploaded release assets asynchronously, so an immediate
-    re-read can briefly return a stale, empty asset list and wrongly reject an
-    otherwise complete draft. Poll the release until the expected asset set
+    Release assets are indexed asynchronously, so an immediate re-read can
+    briefly return a stale, empty asset list. Poll the release by id (which
+    resolves for drafts, unlike the tag-based endpoint) until the expected set
     appears, then give up with a descriptive error.
     """
     for _ in range(attempts):
-        release = gh("api", f"repos/{repo}/releases/tags/{tag}")
+        release = gh("api", f"repos/{repo}/releases/{release_id}")
         if release and {a["name"] for a in release.get("assets", [])} == expected:
             return release
         time.sleep(delay)
-    release = gh("api", f"repos/{repo}/releases/tags/{tag}")
+    release = gh("api", f"repos/{repo}/releases/{release_id}")
     present = {a["name"] for a in (release or {}).get("assets", [])}
     raise ValueError(
         f"Draft assets are incomplete: missing {sorted(expected - present)}")
@@ -103,7 +116,7 @@ def publish(directory, version, sha, repo, pr_number, gh=gh_command):
     commit = tag_commit(repo, tag, gh)
     if commit and commit != sha:
         raise ValueError("Existing tag points to a different commit")
-    release = gh("api", f"repos/{repo}/releases/tags/{tag}")
+    release = find_release(repo, tag, gh)
     expected = package_names | generated
     if release:
         if release["target_commitish"] != sha:
@@ -128,9 +141,12 @@ def publish(directory, version, sha, repo, pr_number, gh=gh_command):
            "Android 为固定签名 APK；macOS 为 ad-hoc 签名压缩包（未公证）；"
            "Windows 为未签名 x64 完整运行包。iOS 仅编译检查，无可安装 IPA。\n\n"
            "当前功能与已验证范围请参阅此提交的 README；自动构建不代表相机兼容性验收。")
+        release = find_release(repo, tag, gh)
+        if release is None:
+            raise RuntimeError("Created draft release could not be located")
     gh("release", "upload", tag, "--repo", repo, "--clobber",
        *[str(directory / name) for name in sorted(expected)])
-    release = await_assets(repo, tag, expected, gh=gh)
+    release = await_assets(repo, release["id"], expected, gh=gh)
     gh("api", "--method", "PATCH", f"repos/{repo}/releases/{release['id']}",
        "-F", "draft=false", "-f", "make_latest=legacy")
 
