@@ -7,6 +7,7 @@ import '../../domain/models/camera_file.dart';
 import '../../domain/ports/camera_adapter.dart';
 import '../../domain/ports/versioned_thumbnail_source.dart';
 import '../../data/local/thumbnail_disk_cache.dart';
+import '../../data/dev_log.dart';
 
 enum ThumbnailStatus { idle, queued, loading, ready, unavailable, error }
 
@@ -58,6 +59,7 @@ class ThumbnailRepository extends ChangeNotifier {
     this.maxConcurrent = 2,
     this.maxMemoryBytes = 32 * 1024 * 1024,
     this.diskCache,
+    this.diagnostic = const DiagnosticContext(),
   }) {
     if (maxConcurrent != 1 && maxConcurrent != 2) {
       throw ArgumentError.value(
@@ -88,6 +90,7 @@ class ThumbnailRepository extends ChangeNotifier {
   final int maxConcurrent;
   final int maxMemoryBytes;
   final ThumbnailDiskCache? diskCache;
+  final DiagnosticContext diagnostic;
   final _bypassDisk = <_ThumbnailKey>{};
 
   final _cache = <_ThumbnailKey, Uint8List>{};
@@ -284,6 +287,22 @@ class ThumbnailRepository extends ChangeNotifier {
           cached.lengthInBytes <= maxMemoryBytes) {
         bytes = cached.asUnmodifiableView();
         _store(request.key, bytes);
+        assert(
+          devLog(
+            () => DiagnosticEvent(
+              event: DiagnosticEvents.thumbnailLoaded,
+              context: diagnostic,
+              fields: {
+                'file_id': request.file.id,
+                'thumbnail_bytes': bytes!.lengthInBytes,
+                'cached': true,
+                'disk_cache': true,
+                'source': 'disk',
+              },
+            ),
+            verboseOnly: true,
+          ),
+        );
         return;
       }
       final source = adapter;
@@ -295,6 +314,20 @@ class ThumbnailRepository extends ChangeNotifier {
       if (_disposed) return;
       if (response == null || response.isEmpty) {
         _terminal[request.key] = _unavailable;
+        assert(
+          devLog(
+            () => DiagnosticEvent(
+              event: DiagnosticEvents.thumbnailUnavailable,
+              level: DiagnosticLogLevel.warning,
+              context: diagnostic,
+              fields: {
+                'file_id': request.file.id,
+                'reason': response == null ? 'not_provided' : 'empty',
+              },
+            ),
+            verboseOnly: true,
+          ),
+        );
       } else if (response.lengthInBytes > maxEntryBytes ||
           response.lengthInBytes > maxMemoryBytes) {
         _terminal[request.key] = ThumbnailState(
@@ -303,18 +336,66 @@ class ThumbnailRepository extends ChangeNotifier {
             'Encoded thumbnail exceeds the memory admission limit',
           ),
         );
+        assert(
+          devLog(
+            () => DiagnosticEvent(
+              event: DiagnosticEvents.thumbnailUnavailable,
+              level: DiagnosticLogLevel.warning,
+              context: diagnostic,
+              fields: {
+                'file_id': request.file.id,
+                'reason': 'too_large',
+                'thumbnail_bytes': response.lengthInBytes,
+              },
+            ),
+            verboseOnly: true,
+          ),
+        );
       } else {
         // A small view can otherwise retain a huge adapter buffer. The owned,
         // immutable copy also prevents callers from corrupting cached bytes.
         bytes = Uint8List.fromList(response).asUnmodifiableView();
         _store(request.key, bytes);
         if (diskCache != null) unawaited(_writeDisk(request.key, bytes));
+        assert(
+          devLog(
+            () => DiagnosticEvent(
+              event: DiagnosticEvents.thumbnailLoaded,
+              context: diagnostic,
+              fields: {
+                'file_id': request.file.id,
+                'thumbnail_bytes': bytes!.lengthInBytes,
+                'cached': false,
+                'disk_cache': diskCache != null,
+                'source': 'camera',
+              },
+            ),
+            verboseOnly: true,
+          ),
+        );
       }
-    } catch (error) {
+    } catch (error, stack) {
       if (!_disposed) {
         _terminal[request.key] = ThumbnailState(
           status: ThumbnailStatus.error,
           error: error,
+        );
+        assert(
+          devLog(
+            () => DiagnosticEvent(
+              event: DiagnosticEvents.thumbnailFailed,
+              status: DiagnosticStatus.error,
+              level: DiagnosticLogLevel.warning,
+              context: diagnostic,
+              fields: {'file_id': request.file.id},
+              error: DiagnosticError.from(
+                error,
+                stack,
+                stage: 'thumbnail_load',
+              ),
+            ),
+            verboseOnly: true,
+          ),
         );
       }
     } finally {

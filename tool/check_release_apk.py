@@ -7,6 +7,7 @@ from pathlib import Path
 
 
 FORBIDDEN_PREFIXES = (
+    b"CAMPORT_EVENT ",
     b"CamPort PTP/IP:",
     b"CamPort PTP:",
     b"CamPort discovery:",

@@ -33,6 +33,18 @@ class ReleaseApkTests(unittest.TestCase):
             [("lib/arm64-v8a/libapp.so", "CamPort PTP:")],
         )
 
+    def test_structured_diagnostic_prefix_is_rejected(self):
+        self.assertEqual(
+            self.scan(
+                {
+                    "lib/arm64-v8a/libapp.so": (
+                        b'\x00CAMPORT_EVENT {"event":"app.started"}'
+                    )
+                }
+            ),
+            [("lib/arm64-v8a/libapp.so", "CAMPORT_EVENT ")],
+        )
+
     def test_missing_aot_snapshot_is_rejected(self):
         with self.assertRaisesRegex(ValueError, "libapp.so"):
             self.scan({"classes.dex": b"dex"})

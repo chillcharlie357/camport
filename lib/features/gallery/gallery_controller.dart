@@ -170,13 +170,29 @@ final class GalleryController extends ChangeNotifier {
   final _scanClock = Stopwatch();
   bool _hasDate = false;
   bool _hasImage = false;
+  int _pageIndex = 0;
+  DiagnosticContext _diagnostic = const DiagnosticContext();
 
   void _recordTime(String event) {
+    final diagnosticEvent = switch (event) {
+      'firstImage' => DiagnosticEvents.galleryScanFirstImage,
+      'firstDate' => DiagnosticEvents.galleryScanFirstDate,
+      'complete' => DiagnosticEvents.galleryScanCompleted,
+      _ => DiagnosticEvents.galleryScanInterrupted,
+    };
     assert(
       devLog(
-        () =>
-            'CamPort scan: $event files=$scannedCount '
-            'elapsed=${_scanClock.elapsedMilliseconds}ms scan=$_requestGeneration',
+        () => DiagnosticEvent(
+          event: diagnosticEvent,
+          context: _diagnostic,
+          duration: _scanClock.elapsed,
+          fields: {
+            'scanned': scannedCount,
+            'items': scannedCount,
+            'page': _pageIndex,
+            'has_more': hasMore,
+          },
+        ),
       ),
     );
   }
@@ -279,6 +295,18 @@ final class GalleryController extends ChangeNotifier {
     _isLoadingMore = false;
     _nextCursor = null;
     _loadMoreError = StateError('相机连接中断');
+    assert(
+      devLog(
+        () => DiagnosticEvent(
+          event: DiagnosticEvents.galleryScanInterrupted,
+          status: DiagnosticStatus.cancelled,
+          level: DiagnosticLogLevel.warning,
+          context: _diagnostic,
+          duration: _scanClock.elapsed,
+          fields: {'scanned': scannedCount, 'page': _pageIndex},
+        ),
+      ),
+    );
     notifyListeners();
   }
 
@@ -290,7 +318,23 @@ final class GalleryController extends ChangeNotifier {
       ..start();
     _hasDate = false;
     _hasImage = false;
-    assert(devLog(() => 'CamPort gallery: first page load started'));
+    _pageIndex = 0;
+    _diagnostic = DiagnosticContext(
+      operationId: DiagnosticIds.create('gallery'),
+      scanId: DiagnosticIds.create('scan'),
+    );
+    assert(
+      devLog(
+        () => DiagnosticEvent(
+          event: DiagnosticEvents.galleryScanStarted,
+          context: _diagnostic,
+          fields: {
+            'page_size': pageSize,
+            'newest_first': timeOrder == GalleryTimeOrder.newestFirst,
+          },
+        ),
+      ),
+    );
     final requestGeneration = ++_requestGeneration;
     _isLoading = true;
     _loadError = null;
@@ -309,19 +353,44 @@ final class GalleryController extends ChangeNotifier {
       );
       if (!_isCurrentRequest(requestGeneration)) return;
       _acceptPage(page.items, page.nextCursor);
+      _pageIndex++;
       assert(
         devLog(
-          () =>
-              'CamPort gallery: first page loaded files=${page.items.length} hasMore=${page.nextCursor != null} elapsed=${_scanClock.elapsedMilliseconds}ms',
+          () => DiagnosticEvent(
+            event: DiagnosticEvents.galleryPageLoaded,
+            context: _diagnostic,
+            duration: _scanClock.elapsed,
+            fields: {
+              'page': _pageIndex,
+              'items': page.items.length,
+              'scanned': scannedCount,
+              'has_more': page.nextCursor != null,
+              'page_size': pageSize,
+              'newest_first': timeOrder == GalleryTimeOrder.newestFirst,
+            },
+          ),
         ),
       );
-    } catch (error) {
+    } catch (error, stack) {
       if (!_isCurrentRequest(requestGeneration)) return;
       _loadError = error;
       assert(
         devLog(
-          () =>
-              'CamPort gallery: first page failed after ${_scanClock.elapsedMilliseconds}ms: $error',
+          () => DiagnosticEvent(
+            event: DiagnosticEvents.galleryPageFailed,
+            status: error is TimeoutException
+                ? DiagnosticStatus.timeout
+                : DiagnosticStatus.error,
+            level: DiagnosticLogLevel.error,
+            context: _diagnostic,
+            duration: _scanClock.elapsed,
+            fields: {'page': _pageIndex + 1, 'scanned': scannedCount},
+            error: DiagnosticError.from(
+              error,
+              stack,
+              stage: 'gallery_first_page',
+            ),
+          ),
         ),
       );
     } finally {
@@ -378,10 +447,50 @@ final class GalleryController extends ChangeNotifier {
         if (!_isCurrentRequest(generation)) return;
         if (page.nextCursor == cursor) throw StateError('相机分页没有前进，请重新载入图库');
         _acceptPage(page.items, page.nextCursor);
+        _pageIndex++;
+        assert(
+          devLog(
+            () => DiagnosticEvent(
+              event: DiagnosticEvents.galleryPageLoaded,
+              context: _diagnostic,
+              duration: _scanClock.elapsed,
+              fields: {
+                'page': _pageIndex,
+                'items': page.items.length,
+                'scanned': scannedCount,
+                'has_more': page.nextCursor != null,
+                'page_size': pageSize,
+                'newest_first': timeOrder == GalleryTimeOrder.newestFirst,
+                'cursor': cursor ?? 'start',
+              },
+            ),
+          ),
+        );
         if (hasMore) notifyListeners();
       }
-    } catch (error) {
-      if (_isCurrentRequest(generation)) _loadMoreError = error;
+    } catch (error, stack) {
+      if (_isCurrentRequest(generation)) {
+        _loadMoreError = error;
+        assert(
+          devLog(
+            () => DiagnosticEvent(
+              event: DiagnosticEvents.galleryPageFailed,
+              status: error is TimeoutException
+                  ? DiagnosticStatus.timeout
+                  : DiagnosticStatus.error,
+              level: DiagnosticLogLevel.error,
+              context: _diagnostic,
+              duration: _scanClock.elapsed,
+              fields: {'page': _pageIndex + 1, 'scanned': scannedCount},
+              error: DiagnosticError.from(
+                error,
+                stack,
+                stage: 'gallery_next_page',
+              ),
+            ),
+          ),
+        );
+      }
     } finally {
       if (_isCurrentRequest(generation)) {
         _isLoadingMore = false;

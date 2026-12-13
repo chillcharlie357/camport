@@ -148,6 +148,7 @@ them with `PUB_CACHE` and `GRADLE_USER_HOME`. Android SDK resolution follows
 - [Requirements and acceptance criteria](docs/requirements/sony-camera-requirements-and-acceptance.md)
 - [Reconnect, gallery, and import specification](docs/requirements/android-reconnect-gallery-import-spec.md)
 - [Architecture decision records](docs/adr/)
+- [Structured diagnostics and log schema](docs/observability/README.md)
 - [Sony PTP/IP protocol notes](docs/research/sony-ptpip-protocol.md)
 - [Wiki](docs/wiki/Home.md): features, roadmap, connection, and compatibility.
 
@@ -183,6 +184,27 @@ scripts/    Shared development environment
 - Only `GetThumb` bytes reach image decoders; RAW data is never decoded for
   thumbnails.
 - Diagnostic logging is compiled out of release builds and checked in CI.
+
+## Diagnostics and observability
+
+Debug and Profile builds emit structured JSON Lines events with a stable
+`CAMPORT_EVENT ` prefix. Events carry operation, session, gallery-scan and
+import-job correlation IDs; connection, PTP, metadata, gallery, thumbnail,
+preview and queue stages can therefore be analyzed without matching free-form
+text.
+
+```sh
+scripts/capture-logs.sh --serial <adb-serial>
+python3 tool/summarize_logs.py output/logs/camport-<timestamp>.log
+python3 tool/summarize_logs.py --json output/logs/*.log
+```
+
+Exception messages and stacks require
+`--dart-define=CAMPORT_VERBOSE_LOG=true` and are redacted before output. The
+checked-in [schema and field catalog](docs/observability/log-schema.json) are
+validated against the Dart source by automated tests. Release builds remove all
+`assert(devLog(...))` calls, and CI rejects APKs that still contain diagnostic
+prefixes.
 
 ## License
 

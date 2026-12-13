@@ -55,6 +55,7 @@ class PtpIpTransport {
     required int port,
     required Uint8List guid,
     String friendlyName = 'CamPort',
+    DiagnosticContext diagnostic = const DiagnosticContext(),
   }) async {
     if (guid.length != 16) {
       throw ArgumentError('GUID must have 16 wire-order bytes');
@@ -71,12 +72,24 @@ class PtpIpTransport {
     _link = c;
     try {
       assert(
-        devLog(() => 'CamPort PTP/IP: opening command socket $host:$port'),
+        devLog(
+          () => DiagnosticEvent(
+            event: DiagnosticEvents.sessionTransportStarted,
+            context: diagnostic,
+            fields: {'host': DiagnosticRedactor.host(host), 'port': port},
+          ),
+          verboseOnly: true,
+        ),
       );
       c.command = await _open(c, host, port);
       assert(
         devLog(
-          () => 'CamPort PTP/IP: command socket connected; sending InitCommandReq',
+          () => DiagnosticEvent(
+            event: DiagnosticEvents.sessionTransportConnected,
+            context: diagnostic,
+            fields: {'host': DiagnosticRedactor.host(host), 'port': port},
+          ),
+          verboseOnly: true,
         ),
       );
       await c.command!.write(
@@ -97,8 +110,12 @@ class PtpIpTransport {
       final connectionId = reader.uint32();
       assert(
         devLog(
-          () =>
-              'CamPort PTP/IP: InitCommandAck accepted connectionId=$connectionId',
+          () => DiagnosticEvent(
+            event: DiagnosticEvents.sessionTransportConnected,
+            context: diagnostic,
+            fields: {'connection_id': connectionId},
+          ),
+          verboseOnly: true,
         ),
       );
       // 16-byte responder GUID is opaque. Friendly name is NUL-terminated,
@@ -117,7 +134,20 @@ class PtpIpTransport {
       if (view.getUint32(bytes.length - 4, Endian.little) != 0x10000) {
         throw const FormatException('Unsupported PTP/IP version');
       }
-      assert(devLog(() => 'CamPort PTP/IP: opening event socket $host:$port'));
+      assert(
+        devLog(
+          () => DiagnosticEvent(
+            event: DiagnosticEvents.sessionTransportStarted,
+            context: diagnostic,
+            fields: {
+              'host': DiagnosticRedactor.host(host),
+              'port': port,
+              'source': 'event_channel',
+            },
+          ),
+          verboseOnly: true,
+        ),
+      );
       c.event = await _open(c, host, port);
       await c.event!.write(_packet(3, ptpPackUint32(connectionId)));
       final eventAck = await _header(c.event!);
@@ -130,7 +160,14 @@ class PtpIpTransport {
       }
       c.initialized = true;
       assert(
-        devLog(() => 'CamPort PTP/IP: InitEventAck accepted; transport ready'),
+        devLog(
+          () => DiagnosticEvent(
+            event: DiagnosticEvents.sessionTransportReady,
+            context: diagnostic,
+            fields: {'host': DiagnosticRedactor.host(host), 'port': port},
+          ),
+          verboseOnly: true,
+        ),
       );
       unawaited(_events(c));
       final interval = keepAliveInterval;
@@ -139,7 +176,21 @@ class PtpIpTransport {
       }
     } catch (error, stack) {
       assert(
-        devLog(() => 'CamPort PTP/IP: initialization failed: $error\n$stack'),
+        devLog(
+          () => DiagnosticEvent(
+            event: DiagnosticEvents.sessionTransportFailed,
+            status: error is TimeoutException
+                ? DiagnosticStatus.timeout
+                : DiagnosticStatus.error,
+            level: DiagnosticLogLevel.error,
+            context: diagnostic,
+            error: DiagnosticError.from(
+              error,
+              stack,
+              stage: 'ptp_transport_connect',
+            ),
+          ),
+        ),
       );
       c.fail(error, stack);
       rethrow;

@@ -164,8 +164,10 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<Map<String, Object?>> _prepareCameraNetwork({
     String? expectedGateway,
+    DiagnosticContext diagnostic = const DiagnosticContext(),
   }) async {
     final generation = _generation;
+    final stopwatch = Stopwatch()..start();
     late final Map<String, Object?> network;
     try {
       network = await background.prepareNetwork().timeout(
@@ -178,9 +180,33 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
         await background.releaseNetwork();
       } catch (cleanupError) {
         assert(
-          devLog(() => 'CamPort runtime: route cleanup failed: $cleanupError'),
+          devLog(
+            () => DiagnosticEvent(
+              event: DiagnosticEvents.networkReleaseFailed,
+              level: DiagnosticLogLevel.warning,
+              status: DiagnosticStatus.error,
+              context: diagnostic,
+              error: DiagnosticError.from(
+                cleanupError,
+                StackTrace.current,
+                stage: 'prepare_network_cleanup',
+              ),
+            ),
+          ),
         );
       }
+      assert(
+        devLog(
+          () => DiagnosticEvent(
+            event: DiagnosticEvents.networkPrepareFailed,
+            status: DiagnosticStatus.timeout,
+            level: DiagnosticLogLevel.warning,
+            context: diagnostic,
+            duration: stopwatch.elapsed,
+            fields: {'reason': 'timeout'},
+          ),
+        ),
+      );
       throw const CameraWifiUnavailableException('连接相机 Wi-Fi 超时，请重新扫描相机二维码。');
     }
     if (_closed || generation != _generation) throw StateError('连接已取消');
@@ -194,17 +220,51 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
         await background.releaseNetwork();
       } catch (cleanupError) {
         assert(
-          devLog(() => 'CamPort runtime: route cleanup failed: $cleanupError'),
+          devLog(
+            () => DiagnosticEvent(
+              event: DiagnosticEvents.networkReleaseFailed,
+              level: DiagnosticLogLevel.warning,
+              status: DiagnosticStatus.error,
+              context: diagnostic,
+              error: DiagnosticError.from(
+                cleanupError,
+                StackTrace.current,
+                stage: 'prepare_network_cleanup',
+              ),
+            ),
+          ),
         );
       }
+      assert(
+        devLog(
+          () => DiagnosticEvent(
+            event: DiagnosticEvents.networkPrepareFailed,
+            status: DiagnosticStatus.error,
+            level: DiagnosticLogLevel.warning,
+            context: diagnostic,
+            duration: stopwatch.elapsed,
+            fields: {'reason': 'disconnected'},
+          ),
+        ),
+      );
       throw failure;
     }
     final actualGateway = network['host'];
     if (expectedGateway != null && actualGateway != expectedGateway) {
       assert(
         devLog(
-          () =>
-              'CamPort runtime: camera route mismatch expected=$expectedGateway actual=${actualGateway ?? 'unknown'}',
+          () => DiagnosticEvent(
+            event: DiagnosticEvents.networkRouteMismatch,
+            status: DiagnosticStatus.error,
+            level: DiagnosticLogLevel.warning,
+            context: diagnostic,
+            fields: {
+              'expected_host': DiagnosticRedactor.host(expectedGateway),
+              'actual_host': actualGateway is String
+                  ? DiagnosticRedactor.host(actualGateway)
+                  : 'unknown',
+            },
+          ),
         ),
       );
       _cameraWifiGateway = null;
@@ -212,20 +272,74 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
         await background.releaseNetwork();
       } catch (cleanupError) {
         assert(
-          devLog(() => 'CamPort runtime: route cleanup failed: $cleanupError'),
+          devLog(
+            () => DiagnosticEvent(
+              event: DiagnosticEvents.networkReleaseFailed,
+              level: DiagnosticLogLevel.warning,
+              status: DiagnosticStatus.error,
+              context: diagnostic,
+              error: DiagnosticError.from(
+                cleanupError,
+                StackTrace.current,
+                stage: 'route_mismatch_cleanup',
+              ),
+            ),
+          ),
         );
       }
       throw const CameraWifiUnavailableException(
         '手机当前连接的不是相机 Wi-Fi，请重新扫描相机二维码。',
       );
     }
+    assert(
+      devLog(
+        () => DiagnosticEvent(
+          event: DiagnosticEvents.networkPrepared,
+          context: diagnostic,
+          duration: stopwatch.elapsed,
+          fields: {
+            'connected': network['connected'] == true,
+            if (actualGateway is String)
+              'host': DiagnosticRedactor.host(actualGateway),
+          },
+        ),
+      ),
+    );
     return network;
   }
 
   /// Releases the process Wi-Fi binding and forgets the transient QR route.
   Future<void> releaseCameraNetwork() async {
     _cameraWifiGateway = null;
-    await background.releaseNetwork();
+    final stopwatch = Stopwatch()..start();
+    try {
+      await background.releaseNetwork();
+      assert(
+        devLog(
+          () => DiagnosticEvent(
+            event: DiagnosticEvents.networkReleased,
+            duration: stopwatch.elapsed,
+          ),
+        ),
+      );
+    } catch (error, stack) {
+      assert(
+        devLog(
+          () => DiagnosticEvent(
+            event: DiagnosticEvents.networkReleaseFailed,
+            status: DiagnosticStatus.error,
+            level: DiagnosticLogLevel.warning,
+            duration: stopwatch.elapsed,
+            error: DiagnosticError.from(
+              error,
+              stack,
+              stage: 'release_camera_network',
+            ),
+          ),
+        ),
+      );
+      rethrow;
+    }
   }
 
   Future<void> _initialize() async {
@@ -375,38 +489,51 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
     _reconnectOnResume = false;
     final generation = ++_discoveryGeneration;
     final stopwatch = Stopwatch()..start();
+    final diagnostic = DiagnosticContext(
+      operationId: DiagnosticIds.create('discovery'),
+    );
     discovering = true;
     error = null;
     endpoints = const [];
     _notify();
     try {
-      assert(devLog(() => 'CamPort discovery: prepare network'));
+      assert(
+        devLog(
+          () => DiagnosticEvent(
+            event: DiagnosticEvents.discoveryStarted,
+            context: diagnostic,
+          ),
+        ),
+      );
       final network = await _prepareCameraNetwork(
         expectedGateway: _cameraWifiGateway,
+        diagnostic: diagnostic,
       );
       if (generation != _discoveryGeneration) return;
       networkMessage = network['message'] as String?;
-      assert(
-        devLog(
-          () =>
-              'CamPort discovery: network connected=${network['connected']} host=${network['host'] ?? 'none'}',
-        ),
-      );
       if (network['connected'] != true) {
         throw StateError(networkMessage ?? '请先连接相机 Wi-Fi');
       }
       final found = await sessionRegistry.discover();
       if (generation != _discoveryGeneration) return;
       endpoints = found;
-      assert(
-        devLog(() => 'CamPort discovery: found ${endpoints.length} camera(s)'),
-      );
       if (endpoints.isEmpty) {
         error = StateError('没有发现相机；请确认智能手机连接模式，或手动输入相机 IP');
       }
-    } catch (e) {
+    } catch (e, stack) {
       if (generation != _discoveryGeneration) return;
-      assert(devLog(() => 'CamPort discovery failed: $e'));
+      assert(
+        devLog(
+          () => DiagnosticEvent(
+            event: DiagnosticEvents.discoveryFailed,
+            status: DiagnosticStatus.error,
+            level: DiagnosticLogLevel.error,
+            context: diagnostic,
+            duration: stopwatch.elapsed,
+            error: DiagnosticError.from(e, stack, stage: 'discovery'),
+          ),
+        ),
+      );
       error = e;
     } finally {
       if (generation == _discoveryGeneration) {
@@ -419,24 +546,59 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
           try {
             assert(
               devLog(
-                () => 'CamPort discovery: releasing network; no camera found',
+                () => DiagnosticEvent(
+                  event: DiagnosticEvents.discoveryNetworkReleased,
+                  context: diagnostic,
+                ),
               ),
             );
             await background.releaseNetwork();
           } catch (failure) {
+            assert(
+              devLog(
+                () => DiagnosticEvent(
+                  event: DiagnosticEvents.networkReleaseFailed,
+                  status: DiagnosticStatus.error,
+                  level: DiagnosticLogLevel.warning,
+                  context: diagnostic,
+                  error: DiagnosticError.from(
+                    failure,
+                    StackTrace.current,
+                    stage: 'discovery_cleanup',
+                  ),
+                ),
+              ),
+            );
             if (generation == _discoveryGeneration) error ??= failure;
           }
         } else if (!connected && endpoints.isNotEmpty) {
           assert(
             devLog(
-              () => 'CamPort discovery: retaining camera Wi-Fi route for connection',
+              () => DiagnosticEvent(
+                event: DiagnosticEvents.discoveryNetworkRetained,
+                context: diagnostic,
+              ),
             ),
           );
         }
         assert(
           devLog(
-            () =>
-                'CamPort discovery: finished endpoints=${endpoints.length} elapsed=${stopwatch.elapsedMilliseconds}ms error=${error ?? 'none'}',
+            () => DiagnosticEvent(
+              event: DiagnosticEvents.discoveryCompleted,
+              status: error == null
+                  ? DiagnosticStatus.ok
+                  : DiagnosticStatus.error,
+              level: error == null
+                  ? DiagnosticLogLevel.info
+                  : DiagnosticLogLevel.warning,
+              context: diagnostic,
+              duration: stopwatch.elapsed,
+              fields: {
+                'camera_count': endpoints.length,
+                'count': endpoints.length,
+                if (error != null) 'reason': 'incomplete',
+              },
+            ),
           ),
         );
         _notify();
@@ -454,6 +616,10 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
       throw StateError('正在连接或导入，请先完成当前操作再扫码');
     }
     final generation = ++_generation;
+    final diagnostic = DiagnosticContext(
+      operationId: DiagnosticIds.create('network'),
+    );
+    final stopwatch = Stopwatch()..start();
     _reconnectOnResume = false;
     _joiningWifi = true;
     // A new QR attempt supersedes any route identity from a previous scan.
@@ -476,14 +642,40 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
                   message.contains(credential.password))) {
         throw failure;
       }
-    } catch (_) {
+    } catch (error, stack) {
       if (generation == _generation) {
         try {
           await background.releaseNetwork();
-        } catch (_) {
-          assert(devLog(() => 'CamPort runtime: QR route cleanup failed'));
+        } catch (cleanupError, cleanupStack) {
+          assert(
+            devLog(
+              () => DiagnosticEvent(
+                event: DiagnosticEvents.networkReleaseFailed,
+                status: DiagnosticStatus.error,
+                level: DiagnosticLogLevel.warning,
+                context: diagnostic,
+                error: DiagnosticError.from(
+                  cleanupError,
+                  cleanupStack,
+                  stage: 'qr_join_cleanup',
+                ),
+              ),
+            ),
+          );
         }
       }
+      assert(
+        devLog(
+          () => DiagnosticEvent(
+            event: DiagnosticEvents.networkJoinFailed,
+            status: DiagnosticStatus.error,
+            level: DiagnosticLogLevel.warning,
+            context: diagnostic,
+            duration: stopwatch.elapsed,
+            error: DiagnosticError.from(error, stack, stage: 'join_wifi'),
+          ),
+        ),
+      );
       if (_closed || generation != _generation) throw StateError('连接已取消');
       throw failure;
     } finally {
@@ -498,6 +690,20 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
         ? gateway
         : null;
     networkMessage = result['message'] as String?;
+    assert(
+      devLog(
+        () => DiagnosticEvent(
+          event: DiagnosticEvents.networkJoined,
+          context: diagnostic,
+          duration: stopwatch.elapsed,
+          fields: {
+            'connected': result['connected'] == true,
+            if (_cameraWifiGateway case final String host)
+              'host': DiagnosticRedactor.host(host),
+          },
+        ),
+      ),
+    );
     _notify();
     return result;
   }
@@ -679,9 +885,24 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
           await credentialStore.saveSecret(camera.id, previous);
         }
       }
-    } catch (_) {
+    } catch (error, stack) {
       if (current()) {
         credentialWarning = '未能保存相机 Wi-Fi 凭据，下次可能需要重新扫码。';
+        assert(
+          devLog(
+            () => DiagnosticEvent(
+              event: DiagnosticEvents.credentialSaveFailed,
+              status: DiagnosticStatus.error,
+              level: DiagnosticLogLevel.warning,
+              fields: {'profile_id': camera.id},
+              error: DiagnosticError.from(
+                error,
+                stack,
+                stage: 'credential_save',
+              ),
+            ),
+          ),
+        );
       }
     }
   }
@@ -693,6 +914,10 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
     String? expectedIdentity,
   }) async {
     final flow = ++_connectionFlowGeneration;
+    final diagnostic = DiagnosticContext(
+      operationId: DiagnosticIds.create('connection'),
+    );
+    final stopwatch = Stopwatch()..start();
     _reconnectOnResume = false;
     failedConnectionStage = null;
     try {
@@ -705,6 +930,9 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
           result = await connectProfile(
             target,
             expectedIdentity: expectedIdentity,
+            diagnostic: diagnostic,
+            attempt: attempt,
+            source: credential != null ? 'qr_scan' : 'saved_camera',
           );
         } on CameraWifiUnavailableException {
           rethrow;
@@ -729,13 +957,48 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
           await _credentialWrites;
           _checkFlow(flow);
         }
+        assert(
+          devLog(
+            () => DiagnosticEvent(
+              event: DiagnosticEvents.connectionReady,
+              context: diagnostic,
+              duration: stopwatch.elapsed,
+              fields: {
+                'attempt': attempt,
+                'model': result.model ?? result.displayName,
+                'source': credential != null ? 'qr_scan' : 'saved_camera',
+              },
+            ),
+          ),
+        );
         return result;
       }
-    } catch (failure) {
+    } catch (failure, stack) {
       if (flow == _connectionFlowGeneration) {
         failedConnectionStage = connectionStage;
         error = failure;
       }
+      assert(
+        devLog(
+          () => DiagnosticEvent(
+            event: DiagnosticEvents.connectionFailed,
+            status: failure is TimeoutException
+                ? DiagnosticStatus.timeout
+                : failure is StateError && failure.toString().contains('取消')
+                ? DiagnosticStatus.cancelled
+                : DiagnosticStatus.error,
+            level: DiagnosticLogLevel.error,
+            context: diagnostic,
+            duration: stopwatch.elapsed,
+            fields: {'source': credential != null ? 'qr_scan' : 'saved_camera'},
+            error: DiagnosticError.from(
+              failure,
+              stack,
+              stage: 'connection_flow',
+            ),
+          ),
+        ),
+      );
       rethrow;
     } finally {
       if (flow == _connectionFlowGeneration) {
@@ -748,16 +1011,25 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
   Future<CameraProfile> connectProfile(
     CameraProfile target, {
     String? expectedIdentity,
+    DiagnosticContext? diagnostic,
+    int attempt = 1,
+    String source = 'direct',
   }) => _connectProfile(
     target,
     forTransfer: false,
     expectedIdentity: expectedIdentity,
+    diagnostic: diagnostic,
+    attempt: attempt,
+    source: source,
   );
 
   Future<CameraProfile> _connectProfile(
     CameraProfile target, {
     required bool forTransfer,
     String? expectedIdentity,
+    DiagnosticContext? diagnostic,
+    int attempt = 1,
+    String source = 'direct',
   }) {
     if (_closed) return Future.error(StateError('应用会话已关闭'));
     if (_forgetting) return Future.error(StateError('正在清除相机记录，请稍后重试'));
@@ -773,12 +1045,39 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
           target,
           forTransfer: forTransfer,
           expectedIdentity: expectedIdentity,
+          diagnostic: diagnostic,
+          attempt: attempt,
+          source: source,
         ),
       );
     }
     if (connected && profile?.id == target.id) return Future.value(profile!);
+    final context =
+        diagnostic ??
+        DiagnosticContext(operationId: DiagnosticIds.create('connection'));
     _reconnectOnResume = false;
     failedConnectionStage = null;
+    final host = target.connectionConfiguration['host'] ?? '';
+    final port = int.tryParse(
+      target.connectionConfiguration['port'] ?? '15740',
+    );
+    assert(
+      devLog(
+        () => DiagnosticEvent(
+          event: DiagnosticEvents.connectionStarted,
+          context: context,
+          fields: {
+            'attempt': attempt,
+            'source': source,
+            'reconnect':
+                target.connectionConfiguration['identityVerified'] == 'true',
+            if (host.isNotEmpty) 'host': DiagnosticRedactor.host(host),
+            'port': ?port,
+            'model': target.model ?? target.displayName,
+          },
+        ),
+      ),
+    );
     var connectTarget = target;
     final cameraGateway = _cameraWifiGateway;
     if (cameraGateway != null &&
@@ -802,11 +1101,27 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
           generation,
           forTransfer: forTransfer,
           expectedIdentity: expectedIdentity,
+          diagnostic: context,
         ).catchError((Object failure, StackTrace stack) async {
           assert(
             devLog(
-              () =>
-                  'CamPort runtime: connection failed camera=${connectTarget.model ?? connectTarget.displayName}: $failure',
+              () => DiagnosticEvent(
+                event: DiagnosticEvents.connectionAttemptFailed,
+                status: failure is TimeoutException
+                    ? DiagnosticStatus.timeout
+                    : DiagnosticStatus.error,
+                level: DiagnosticLogLevel.error,
+                context: context,
+                fields: {
+                  'attempt': attempt,
+                  'model': connectTarget.model ?? connectTarget.displayName,
+                },
+                error: DiagnosticError.from(
+                  failure,
+                  stack,
+                  stage: 'connect_profile',
+                ),
+              ),
             ),
           );
           // Keep the explicitly joined camera route while the connection UI
@@ -829,6 +1144,7 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
     int generation, {
     required bool forTransfer,
     String? expectedIdentity,
+    required DiagnosticContext diagnostic,
   }) async {
     try {
       return await _connect(
@@ -836,12 +1152,24 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
         generation,
         forTransfer: forTransfer,
         expectedIdentity: expectedIdentity,
+        diagnostic: diagnostic,
       );
-    } on CameraStorageUnavailableException catch (error) {
+    } on CameraStorageUnavailableException catch (error, stack) {
       assert(
         devLog(
-          () =>
-              'CamPort runtime: camera session is ready but storage is empty; retrying once after 2s: $error',
+          () => DiagnosticEvent(
+            event: DiagnosticEvents.connectionStorageRetry,
+            status: DiagnosticStatus.error,
+            level: DiagnosticLogLevel.warning,
+            context: diagnostic,
+            fields: {'attempt': 2, 'retryable': true},
+            error: DiagnosticError.from(
+              error,
+              stack,
+              stage: 'storage_initialization',
+              retryable: true,
+            ),
+          ),
         ),
       );
       await Future<void>.delayed(const Duration(seconds: 2));
@@ -851,6 +1179,7 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
         generation,
         forTransfer: forTransfer,
         expectedIdentity: expectedIdentity,
+        diagnostic: diagnostic,
       );
     }
   }
@@ -860,16 +1189,12 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
     int generation, {
     required bool forTransfer,
     String? expectedIdentity,
+    required DiagnosticContext diagnostic,
   }) async {
     error = null;
     final host = target.connectionConfiguration['host'] ?? 'unknown';
     final port = target.connectionConfiguration['port'] ?? '15740';
-    assert(
-      devLog(
-        () =>
-            'CamPort runtime: preparing network for ${target.model ?? target.displayName} at $host:$port',
-      ),
-    );
+    final stopwatch = Stopwatch()..start();
     final configuredGateway =
         target.connectionConfiguration['cameraWifiGateway'];
     final expectedGateway =
@@ -880,15 +1205,10 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
             : null);
     final network = await _prepareCameraNetwork(
       expectedGateway: expectedGateway,
+      diagnostic: diagnostic,
     );
     if (_closed || generation != _generation) throw StateError('连接已取消');
     networkMessage = network['message'] as String?;
-    assert(
-      devLog(
-        () =>
-            'CamPort runtime: network ready=${network['connected']} host=${network['host'] ?? 'unknown'}',
-      ),
-    );
     if (network['connected'] != true) {
       throw StateError(networkMessage ?? '请先连接相机 Wi-Fi');
     }
@@ -902,8 +1222,16 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
     final adapter = sessionRegistry.create(target, _guid);
     assert(
       devLog(
-        () =>
-            'CamPort runtime: adapter=${sessionRegistry.adapterId(target)} created',
+        () => DiagnosticEvent(
+          event: DiagnosticEvents.sessionTransportStarted,
+          context: diagnostic,
+          fields: {
+            'adapter': sessionRegistry.adapterId(target),
+            'host': DiagnosticRedactor.host(host),
+            'port': int.tryParse(port) ?? 0,
+          },
+        ),
+        verboseOnly: true,
       ),
     );
     _opening = adapter;
@@ -911,12 +1239,6 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
     final previousLastId = _lastProfileId;
     try {
       final result = await adapter.connect(target);
-      assert(
-        devLog(
-          () =>
-              'CamPort runtime: adapter connected model=${result.model ?? result.displayName}',
-        ),
-      );
       if (sessionRegistry.adapterId(result) !=
           sessionRegistry.adapterId(target)) {
         throw StateError('相机适配器标识发生变化，请重新连接');
@@ -944,11 +1266,38 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
       _reconnectOnResume = true;
       _opening = null;
       connectionEpoch++;
-      assert(devLog(() => 'CamPort runtime: profile persisted; session ready'));
+      assert(
+        devLog(
+          () => DiagnosticEvent(
+            event: DiagnosticEvents.connectionProfilePersisted,
+            context: diagnostic,
+            duration: stopwatch.elapsed,
+            fields: {
+              'profile_id': result.id,
+              'model': result.model ?? result.displayName,
+            },
+          ),
+        ),
+      );
       _notify();
       return result;
-    } catch (e) {
-      assert(devLog(() => 'CamPort runtime: adapter connection failed: $e'));
+    } catch (e, stack) {
+      assert(
+        devLog(
+          () => DiagnosticEvent(
+            event: DiagnosticEvents.connectionFailed,
+            status: e is TimeoutException
+                ? DiagnosticStatus.timeout
+                : e is StateError && e.toString().contains('取消')
+                ? DiagnosticStatus.cancelled
+                : DiagnosticStatus.error,
+            level: DiagnosticLogLevel.error,
+            context: diagnostic,
+            duration: stopwatch.elapsed,
+            error: DiagnosticError.from(e, stack, stage: 'adapter_connect'),
+          ),
+        ),
+      );
       await adapter.close();
       if (identical(_adapter, adapter)) _adapter = null;
       if (identical(_opening, adapter)) _opening = null;
@@ -1316,21 +1665,38 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
     _notify();
     try {
       await opening?.close();
-    } catch (failure) {
+    } catch (failure, stack) {
       assert(
         devLog(
-          () => 'CamPort runtime: closing interrupted session failed: $failure',
+          () => DiagnosticEvent(
+            event: DiagnosticEvents.sessionCloseFailed,
+            status: DiagnosticStatus.error,
+            level: DiagnosticLogLevel.warning,
+            error: DiagnosticError.from(
+              failure,
+              stack,
+              stage: 'close_interrupted_opening',
+            ),
+          ),
         ),
       );
     }
     if (!identical(active, opening)) {
       try {
         await active?.close();
-      } catch (failure) {
+      } catch (failure, stack) {
         assert(
           devLog(
-            () =>
-                'CamPort runtime: closing interrupted session failed: $failure',
+            () => DiagnosticEvent(
+              event: DiagnosticEvents.sessionCloseFailed,
+              status: DiagnosticStatus.error,
+              level: DiagnosticLogLevel.warning,
+              error: DiagnosticError.from(
+                failure,
+                stack,
+                stage: 'close_interrupted_session',
+              ),
+            ),
           ),
         );
       }

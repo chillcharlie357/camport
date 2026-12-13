@@ -64,6 +64,7 @@ class SonyPtpCameraAdapter implements CameraSession, RawPreviewSource {
   final Uint8List _guid;
   final PtpIpTransport _transport;
   final int Function() _pageSize;
+  DiagnosticContext _diagnostic = const DiagnosticContext();
 
   int get pageSize {
     final value = _pageSize();
@@ -127,22 +128,54 @@ class SonyPtpCameraAdapter implements CameraSession, RawPreviewSource {
     _operations.clear();
     _handles = null;
     _epoch = _nonce();
+    final diagnostic = DiagnosticContext(
+      sessionId: DiagnosticIds.create('session'),
+    );
+    _diagnostic = diagnostic;
+    final stopwatch = Stopwatch()..start();
     try {
       assert(
         devLog(
-          () => 'CamPort PTP: opening command/event channels at $host:$port',
+          () => DiagnosticEvent(
+            event: DiagnosticEvents.sessionTransportStarted,
+            context: diagnostic,
+            fields: {'host': DiagnosticRedactor.host(host), 'port': port},
+          ),
+          verboseOnly: true,
         ),
       );
-      await _transport.connect(host: host, port: port, guid: _guid);
-      assert(devLog(() => 'CamPort PTP: command/event channels initialized'));
+      await _transport.connect(
+        host: host,
+        port: port,
+        guid: _guid,
+        diagnostic: diagnostic,
+      );
+      assert(
+        devLog(
+          () => DiagnosticEvent(
+            event: DiagnosticEvents.sessionTransportConnected,
+            context: diagnostic,
+            fields: {'host': DiagnosticRedactor.host(host), 'port': port},
+          ),
+          verboseOnly: true,
+        ),
+      );
       _check(generation);
       final info = _DeviceInfo.parse(
         (await _call(0x1001, generation, transactionId: 0)).data,
       );
       assert(
         devLog(
-          () =>
-              'CamPort PTP: device info manufacturer=${info.manufacturer} model=${info.model} operations=${info.operations.length}',
+          () => DiagnosticEvent(
+            event: DiagnosticEvents.sessionDeviceLoaded,
+            context: diagnostic,
+            fields: {
+              'manufacturer': info.manufacturer,
+              'model': info.model,
+              'firmware': info.firmware,
+              'operations_count': info.operations.length,
+            },
+          ),
         ),
       );
       _check(generation);
@@ -155,8 +188,12 @@ class SonyPtpCameraAdapter implements CameraSession, RawPreviewSource {
       _operations.addAll(info.operations);
       assert(
         devLog(
-          () =>
-              'CamPort PTP: operations=${_operations.map((op) => '0x${op.toRadixString(16)}').join(',')}',
+          () => DiagnosticEvent(
+            event: DiagnosticEvents.sessionOperationsLoaded,
+            context: diagnostic,
+            fields: {'operations_count': _operations.length},
+          ),
+          verboseOnly: true,
         ),
       );
       final manualZve10 =
@@ -178,11 +215,29 @@ class SonyPtpCameraAdapter implements CameraSession, RawPreviewSource {
         try {
           await _call(0x1002, generation, parameters: [1], transactionId: 0);
           standardSession = true;
-          assert(devLog(() => 'CamPort PTP: standard session opened'));
+          assert(
+            devLog(
+              () => DiagnosticEvent(
+                event: DiagnosticEvents.sessionOpened,
+                context: diagnostic,
+                fields: {'session': 'standard'},
+              ),
+              verboseOnly: true,
+            ),
+          );
         } on SonyPtpResponseException catch (e) {
           if (e.code == 0x201e) {
             standardSession = true;
-            assert(devLog(() => 'CamPort PTP: standard session already open'));
+            assert(
+              devLog(
+                () => DiagnosticEvent(
+                  event: DiagnosticEvents.sessionAlreadyOpen,
+                  context: diagnostic,
+                  fields: {'session': 'standard'},
+                ),
+                verboseOnly: true,
+              ),
+            );
           } else if (e.code != 0x2005) {
             rethrow;
           }
@@ -202,8 +257,19 @@ class SonyPtpCameraAdapter implements CameraSession, RawPreviewSource {
           } on SonyPtpResponseException catch (e) {
             assert(
               devLog(
-                () =>
-                    'CamPort PTP: CloseSession before Sony retry returned 0x${e.code.toRadixString(16)}',
+                () => DiagnosticEvent(
+                  event: DiagnosticEvents.sessionRetryCloseFailed,
+                  status: DiagnosticStatus.error,
+                  level: DiagnosticLogLevel.warning,
+                  context: diagnostic,
+                  fields: {'error_code': '0x${e.code.toRadixString(16)}'},
+                  error: DiagnosticError.from(
+                    e,
+                    StackTrace.current,
+                    stage: 'close_before_sony_retry',
+                    retryable: true,
+                  ),
+                ),
               ),
             );
           }
@@ -212,7 +278,16 @@ class SonyPtpCameraAdapter implements CameraSession, RawPreviewSource {
         try {
           await _call(0x9210, generation, parameters: [1, 1], transactionId: 0);
           sonySession = true;
-          assert(devLog(() => 'CamPort PTP: Sony contents session opened'));
+          assert(
+            devLog(
+              () => DiagnosticEvent(
+                event: DiagnosticEvents.sessionContentsOpened,
+                context: diagnostic,
+                fields: {'contents': true},
+              ),
+              verboseOnly: true,
+            ),
+          );
         } on SonyPtpResponseException catch (e) {
           if (e.code != 0x2005) rethrow;
         }
@@ -258,7 +333,13 @@ class SonyPtpCameraAdapter implements CameraSession, RawPreviewSource {
         await _refreshStorage(id, generation);
       }
       assert(
-        devLog(() => 'CamPort PTP: initialized ${ids.length} storage unit(s)'),
+        devLog(
+          () => DiagnosticEvent(
+            event: DiagnosticEvents.sessionStorageLoaded,
+            context: diagnostic,
+            fields: {'storage_count': ids.length, 'storage_ids': ids},
+          ),
+        ),
       );
       final identity = _identity(info, profile);
       _check(generation);
@@ -284,14 +365,39 @@ class SonyPtpCameraAdapter implements CameraSession, RawPreviewSource {
       _ready = true;
       assert(
         devLog(
-          () =>
-              'CamPort PTP: connection ready; identityVerified=${identity != null} contents=$contentsEnabled',
+          () => DiagnosticEvent(
+            event: DiagnosticEvents.sessionReady,
+            context: diagnostic,
+            duration: stopwatch.elapsed,
+            fields: {
+              'model': info.model,
+              'firmware': info.firmware,
+              'resolved': identity != null,
+              'contents': contentsEnabled,
+              'storage_count': ids.length,
+            },
+          ),
         ),
       );
       return _profile!;
     } catch (error, stackTrace) {
       assert(
-        devLog(() => 'CamPort PTP: connection failed: $error\n$stackTrace'),
+        devLog(
+          () => DiagnosticEvent(
+            event: DiagnosticEvents.sessionFailed,
+            status: error is TimeoutException
+                ? DiagnosticStatus.timeout
+                : DiagnosticStatus.error,
+            level: DiagnosticLogLevel.error,
+            context: diagnostic,
+            duration: stopwatch.elapsed,
+            error: DiagnosticError.from(
+              error,
+              stackTrace,
+              stage: 'adapter_connect',
+            ),
+          ),
+        ),
       );
       if (_generation == generation) {
         _ready = false;
@@ -463,13 +569,6 @@ class SonyPtpCameraAdapter implements CameraSession, RawPreviewSource {
     final imageH = r.uint32();
     final imageBitDepth = r.uint32();
     final parent = r.uint32();
-    assert(
-      devLog(
-        () =>
-            'CamPort meta: ${ref.id} image=${imageW}x$imageH thumb=${thumbW}x$thumbH '
-            'bytes=$thumbCompressedSize depth=$imageBitDepth',
-      ),
-    );
     final association = r.uint16();
     r.uint32();
     r.uint32();
@@ -518,6 +617,25 @@ class SonyPtpCameraAdapter implements CameraSession, RawPreviewSource {
       thumbnailKey: 'ptp-v1:$revision',
       directory: '${_profile!.id}/${_hex(storage)}/${_hex(parent)}',
     );
+    assert(
+      devLog(
+        () => DiagnosticEvent(
+          event: DiagnosticEvents.metadataFileLoaded,
+          context: _diagnostic,
+          fields: {
+            'file_id': ref.id,
+            'file_format': file.format.name,
+            'image_width': imageW,
+            'image_height': imageH,
+            'thumbnail_width': thumbW,
+            'thumbnail_height': thumbH,
+            'thumbnail_bytes': thumbCompressedSize,
+            'bit_depth': imageBitDepth,
+          },
+        ),
+        verboseOnly: true,
+      ),
+    );
     return _ObjectMeta(file, format == 0x3001 || association != 0);
   }
 
@@ -535,6 +653,9 @@ class SonyPtpCameraAdapter implements CameraSession, RawPreviewSource {
   ) async {
     // RAW/JPG pairs share a base name and orientation; read each pair once.
     final byBaseName = <String, int>{};
+    final stopwatch = Stopwatch()..start();
+    var resolved = 0;
+    var failed = 0;
     for (var i = 0; i < refs.length; i++) {
       final id = files[i].id;
       if (_orientations.containsKey(id)) continue;
@@ -542,6 +663,22 @@ class SonyPtpCameraAdapter implements CameraSession, RawPreviewSource {
       final shared = byBaseName[key];
       if (shared != null) {
         _orientations[id] = shared;
+        resolved++;
+        assert(
+          devLog(
+            () => DiagnosticEvent(
+              event: DiagnosticEvents.metadataOrientationResolved,
+              context: _diagnostic,
+              fields: {
+                'file_id': id,
+                'file_format': files[i].format.name,
+                'orientation': shared,
+                'source': 'raw_jpeg_pair',
+              },
+            ),
+            verboseOnly: true,
+          ),
+        );
         continue;
       }
       var orientation = 1;
@@ -552,20 +689,85 @@ class SonyPtpCameraAdapter implements CameraSession, RawPreviewSource {
           generation,
         );
         if (head != null) orientation = readExifOrientation(head);
-      } on SonyPtpResponseException {
+      } on SonyPtpResponseException catch (error, stack) {
         orientation = 1;
-      } on FormatException {
+        failed++;
+        assert(
+          devLog(
+            () => DiagnosticEvent(
+              event: DiagnosticEvents.metadataOrientationFailed,
+              status: DiagnosticStatus.error,
+              level: DiagnosticLogLevel.warning,
+              context: _diagnostic,
+              fields: {'file_id': id, 'file_format': files[i].format.name},
+              error: DiagnosticError.from(
+                error,
+                stack,
+                stage: 'orientation_prefetch',
+              ),
+            ),
+            verboseOnly: true,
+          ),
+        );
+      } on FormatException catch (error, stack) {
         orientation = 1;
+        failed++;
+        assert(
+          devLog(
+            () => DiagnosticEvent(
+              event: DiagnosticEvents.metadataOrientationFailed,
+              status: DiagnosticStatus.error,
+              level: DiagnosticLogLevel.warning,
+              context: _diagnostic,
+              fields: {'file_id': id, 'file_format': files[i].format.name},
+              error: DiagnosticError.from(
+                error,
+                stack,
+                stage: 'orientation_prefetch',
+              ),
+            ),
+            verboseOnly: true,
+          ),
+        );
       }
       _check(generation);
+      resolved++;
       assert(
         devLog(
-          () =>
-              'CamPort orient: ${files[i].name} ${files[i].format.name} => $orientation',
+          () => DiagnosticEvent(
+            event: DiagnosticEvents.metadataOrientationResolved,
+            context: _diagnostic,
+            fields: {
+              'file_id': id,
+              'file_format': files[i].format.name,
+              'orientation': orientation,
+            },
+          ),
+          verboseOnly: true,
         ),
       );
       byBaseName[key] = orientation;
       _orientations[id] = orientation;
+    }
+    if (resolved > 0 || failed > 0) {
+      assert(
+        devLog(
+          () => DiagnosticEvent(
+            event: DiagnosticEvents.metadataOrientationBatch,
+            status: failed == 0 ? DiagnosticStatus.ok : DiagnosticStatus.error,
+            level: failed == 0
+                ? DiagnosticLogLevel.info
+                : DiagnosticLogLevel.warning,
+            context: _diagnostic,
+            duration: stopwatch.elapsed,
+            fields: {
+              'count': refs.length,
+              'resolved': resolved,
+              'failed_count': failed,
+            },
+          ),
+        ),
+      );
     }
   }
 
@@ -646,8 +848,16 @@ class SonyPtpCameraAdapter implements CameraSession, RawPreviewSource {
     }
     assert(
       devLog(
-        () =>
-            'CamPort PTP: storage enumeration session=$session count=${ids.length} ids=${ids.map(_hex).join(",")}',
+        () => DiagnosticEvent(
+          event: DiagnosticEvents.ptpStorageListLoaded,
+          context: _diagnostic,
+          fields: {
+            'session': session,
+            'storage_count': ids.length,
+            'storage_ids': ids,
+          },
+        ),
+        verboseOnly: true,
       ),
     );
     return ids;
@@ -658,7 +868,19 @@ class SonyPtpCameraAdapter implements CameraSession, RawPreviewSource {
     _requireConnected();
     final generation = _generation;
     final ref = _ref(fileId);
-    if (!_operations.contains(0x100a)) return null;
+    if (!_operations.contains(0x100a)) {
+      assert(
+        devLog(
+          () => DiagnosticEvent(
+            event: DiagnosticEvents.thumbnailUnavailable,
+            level: DiagnosticLogLevel.warning,
+            context: _diagnostic,
+            fields: {'file_id': fileId, 'reason': 'unsupported'},
+          ),
+        ),
+      );
+      return null;
+    }
     final file = _metadata[fileId];
     final key = (fileId, file?.thumbnailKey);
     _largeThumbnails.remove(key);
@@ -675,8 +897,11 @@ class SonyPtpCameraAdapter implements CameraSession, RawPreviewSource {
       if (dimensions == null) return null;
       const edge = CameraAdapter.maxThumbnailEdge;
       final orientation = _orientations[fileId] ?? 1;
-      final result = await Isolate.run(
-        () => _resizePreview(bytes, dimensions, edge, orientation),
+      final result = await _resizePreviewInIsolate(
+        bytes,
+        dimensions,
+        edge,
+        orientation,
       );
       _check(generation);
       if (result != null &&
@@ -687,10 +912,64 @@ class SonyPtpCameraAdapter implements CameraSession, RawPreviewSource {
           _largeThumbnails.remove(_largeThumbnails.keys.first);
         }
       }
+      assert(
+        devLog(
+          () => DiagnosticEvent(
+            event: result == null
+                ? DiagnosticEvents.thumbnailUnavailable
+                : DiagnosticEvents.thumbnailLoaded,
+            status: result == null
+                ? DiagnosticStatus.error
+                : DiagnosticStatus.ok,
+            level: result == null
+                ? DiagnosticLogLevel.warning
+                : DiagnosticLogLevel.info,
+            context: _diagnostic,
+            fields: {
+              'file_id': fileId,
+              'thumbnail_bytes': result?.lengthInBytes ?? 0,
+              'image_width': dimensions[0],
+              'image_height': dimensions[1],
+              'cached': false,
+            },
+          ),
+          verboseOnly: true,
+        ),
+      );
       return result;
-    } on SonyPtpResponseException {
+    } on SonyPtpResponseException catch (error, stack) {
+      assert(
+        devLog(
+          () => DiagnosticEvent(
+            event: DiagnosticEvents.thumbnailFailed,
+            status: DiagnosticStatus.error,
+            level: DiagnosticLogLevel.warning,
+            context: _diagnostic,
+            fields: {'file_id': fileId},
+            error: DiagnosticError.from(error, stack, stage: 'load_thumbnail'),
+          ),
+          verboseOnly: true,
+        ),
+      );
       return null;
-    } on FormatException {
+    } on FormatException catch (error, stack) {
+      assert(
+        devLog(
+          () => DiagnosticEvent(
+            event: DiagnosticEvents.thumbnailFailed,
+            status: DiagnosticStatus.error,
+            level: DiagnosticLogLevel.warning,
+            context: _diagnostic,
+            fields: {'file_id': fileId},
+            error: DiagnosticError.from(
+              error,
+              stack,
+              stage: 'decode_thumbnail_header',
+            ),
+          ),
+          verboseOnly: true,
+        ),
+      );
       return null;
     }
   }
@@ -704,8 +983,11 @@ class SonyPtpCameraAdapter implements CameraSession, RawPreviewSource {
     final dimensions = _previewHeader(bytes);
     if (dimensions == null) return null;
     final orientation = _orientations[file.id] ?? 1;
-    final image = await Isolate.run(
-      () => _resizePreview(bytes, dimensions, 2048, orientation),
+    final image = await _resizePreviewInIsolate(
+      bytes,
+      dimensions,
+      2048,
+      orientation,
     );
     _check(generation);
     if (image == null) return null;
@@ -931,10 +1213,21 @@ class SonyPtpCameraAdapter implements CameraSession, RawPreviewSource {
   }) async {
     _check(generation);
     final stopwatch = Stopwatch()..start();
+    final operationCode = '0x${operation.toRadixString(16)}';
     assert(
       devLog(
-        () =>
-            'CamPort PTP: command 0x${operation.toRadixString(16)} start dataLimit=$maxDataBytes sink=${sink != null}',
+        () => DiagnosticEvent(
+          event: DiagnosticEvents.ptpCommandStarted,
+          context: _diagnostic,
+          fields: {
+            'operation': operationCode,
+            'parameters_count': parameters.length,
+            'data_limit': maxDataBytes,
+            'sink': sink != null,
+            'transaction_id': transactionId ?? -1,
+          },
+        ),
+        verboseOnly: true,
       ),
     );
     late final PtpResponse response;
@@ -946,11 +1239,26 @@ class SonyPtpCameraAdapter implements CameraSession, RawPreviewSource {
         sink: sink,
         transactionId: transactionId,
       );
-    } catch (error) {
+    } catch (error, stack) {
       assert(
         devLog(
-          () =>
-              'CamPort PTP: command 0x${operation.toRadixString(16)} failed after ${stopwatch.elapsedMilliseconds}ms: $error',
+          () => DiagnosticEvent(
+            event: DiagnosticEvents.ptpCommandFailed,
+            status: error is TimeoutException
+                ? DiagnosticStatus.timeout
+                : DiagnosticStatus.error,
+            level: DiagnosticLogLevel.error,
+            context: _diagnostic,
+            duration: stopwatch.elapsed,
+            fields: {'operation': operationCode},
+            error: DiagnosticError.from(
+              error,
+              stack,
+              stage: 'ptp_command',
+              retryable: error is TimeoutException,
+            ),
+          ),
+          verboseOnly: true,
         ),
       );
       rethrow;
@@ -958,8 +1266,25 @@ class SonyPtpCameraAdapter implements CameraSession, RawPreviewSource {
     _check(generation);
     assert(
       devLog(
-        () =>
-            'CamPort PTP: command 0x${operation.toRadixString(16)} response=0x${response.code.toRadixString(16)} bytes=${response.receivedBytes} elapsed=${stopwatch.elapsedMilliseconds}ms',
+        () => DiagnosticEvent(
+          event: response.code == _ok
+              ? DiagnosticEvents.ptpCommandCompleted
+              : DiagnosticEvents.ptpCommandFailed,
+          status: response.code == _ok
+              ? DiagnosticStatus.ok
+              : DiagnosticStatus.error,
+          level: response.code == _ok
+              ? DiagnosticLogLevel.trace
+              : DiagnosticLogLevel.warning,
+          context: _diagnostic,
+          duration: stopwatch.elapsed,
+          fields: {
+            'operation': operationCode,
+            'status_code': response.code,
+            'received_bytes': response.receivedBytes,
+          },
+        ),
+        verboseOnly: true,
       ),
     );
     if (response.code != _ok) {
@@ -1004,13 +1329,37 @@ class SonyPtpCameraAdapter implements CameraSession, RawPreviewSource {
 
   @override
   Future<void> close() async {
+    final diagnostic = _diagnostic;
     ++_generation;
     _ready = false;
     _orientations.clear();
     _largeThumbnails.clear();
     _handles = null;
     _active?.cancelled = true;
-    await _transport.close();
+    try {
+      await _transport.close();
+      assert(
+        devLog(
+          () => DiagnosticEvent(
+            event: DiagnosticEvents.sessionClosed,
+            context: diagnostic,
+          ),
+        ),
+      );
+    } catch (error, stack) {
+      assert(
+        devLog(
+          () => DiagnosticEvent(
+            event: DiagnosticEvents.sessionCloseFailed,
+            status: DiagnosticStatus.error,
+            level: DiagnosticLogLevel.warning,
+            context: diagnostic,
+            error: DiagnosticError.from(error, stack, stage: 'adapter_close'),
+          ),
+        ),
+      );
+      rethrow;
+    }
   }
 }
 
@@ -1252,6 +1601,17 @@ List<int>? _previewHeader(Uint8List bytes) {
     return null;
   }
   return [width, height];
+}
+
+Future<Uint8List?> _resizePreviewInIsolate(
+  Uint8List bytes,
+  List<int> dimensions,
+  int maxEdge,
+  int orientation,
+) {
+  return Isolate.run(
+    () => _resizePreview(bytes, dimensions, maxEdge, orientation),
+  );
 }
 
 Uint8List? _resizePreview(

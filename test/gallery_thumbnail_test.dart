@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:camport/data/dev_log.dart';
 import 'package:camport/domain/models/camera_file.dart';
 import 'package:camport/domain/models/camera_page.dart';
 import 'package:camport/domain/models/transfer_progress.dart';
@@ -94,14 +95,18 @@ void main() {
   testWidgets('scan timing separates first image, usable date and completion', (
     tester,
   ) async {
-    final output = <String>[];
+    final output = <Map<String, Object?>>[];
     final previous = debugPrint;
     debugPrint = (message, {wrapWidth}) {
-      if (message != null && message.startsWith('CamPort scan:')) {
-        output.add(message);
-      } else {
-        previous(message, wrapWidth: wrapWidth);
+      final start = message?.indexOf(DiagnosticEvent.prefix) ?? -1;
+      if (start >= 0) {
+        output.add(
+          jsonDecode(message!.substring(start + DiagnosticEvent.prefix.length))
+              as Map<String, Object?>,
+        );
+        return;
       }
+      previous(message, wrapWidth: wrapWidth);
     };
     try {
       final adapter = ScanningAdapter();
@@ -114,20 +119,32 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(output, [contains('firstImage')]);
+      List<Map<String, Object?>> timings() => output
+          .where(
+            (event) => const {
+              'gallery.scan.first_image',
+              'gallery.scan.first_date',
+              'gallery.scan.completed',
+            }.contains(event['event']),
+          )
+          .toList();
+      expect(timings(), [containsPair('event', 'gallery.scan.first_image')]);
       adapter.second.complete(
         CameraPage(items: [dated('known', 9)], nextCursor: 'third'),
       );
       await tester.pumpAndSettle();
-      expect(output.last, contains('firstDate'));
+      expect(timings().last, containsPair('event', 'gallery.scan.first_date'));
       adapter.third.complete(CameraPage(items: [dated('last', 8)]));
       await tester.pumpAndSettle();
-      expect(output, [
-        contains('firstImage'),
-        contains('firstDate'),
-        contains('complete files=10'),
+      expect(timings().map((event) => event['event']), [
+        'gallery.scan.first_image',
+        'gallery.scan.first_date',
+        'gallery.scan.completed',
       ]);
-      expect(output, everyElement(matches(r'elapsed=\d+ms')));
+      expect(timings().last['fields'], containsPair('items', 10));
+      expect(timings().last['fields'], containsPair('has_more', false));
+      expect(timings(), everyElement(contains('duration_ms')));
+      expect(timings(), everyElement(containsPair('status', 'ok')));
     } finally {
       debugPrint = previous;
     }

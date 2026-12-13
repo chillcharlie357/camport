@@ -28,7 +28,7 @@ CamPort 是一个本地优先、跨平台的索尼相机原片浏览与导入应
 
 ## 关键现状
 
-PTP/IP 传输、Sony 适配器、持久化导入队列与平台后台通道已有自动化测试，但尚未在真实 ZV-E10 上完成验收。当前不能宣称“已兼容某机型”或“比 IEM/Monitor+ 更快”。
+PTP/IP 传输、Sony 适配器、持久化导入队列与平台后台通道已有自动化测试；连接、分页元信息、缩略图和拍摄方向已在第一代 ZV-E10 上核对。完整导入、后台恢复、性能基线与 30 次连接矩阵仍在验收中，因此当前不能宣称“已兼容某机型”或“比 IEM/Monitor+ 更快”。
 
 ## 导航
 
@@ -36,3 +36,4 @@ PTP/IP 传输、Sony 适配器、持久化导入队列与平台后台通道已�
 - [路线图](Roadmap)
 - [相机连接与协议](Camera-Connection-and-Protocol)
 - [兼容与验证状态](Compatibility-and-Validation)
+- [诊断与可观测性](Diagnostics-and-Observability)

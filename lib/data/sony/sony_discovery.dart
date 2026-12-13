@@ -222,6 +222,9 @@ class SonyCameraDiscovery {
   }
 
   Future<List<SonyCameraEndpoint>> discover() async {
+    final diagnostic = DiagnosticContext(
+      operationId: DiagnosticIds.create('ssdp'),
+    );
     final addresses = <InternetAddress>[];
     try {
       for (final interface in await NetworkInterface.list(
@@ -237,8 +240,15 @@ class SonyCameraDiscovery {
     if (addresses.isEmpty) addresses.add(InternetAddress.anyIPv4);
     assert(
       devLog(
-        () =>
-            'CamPort SSDP: ${addresses.length} IPv4 bind address(es): ${addresses.map((a) => a.address).join(', ')}',
+        () => DiagnosticEvent(
+          event: DiagnosticEvents.discoverySsdpBound,
+          context: diagnostic,
+          fields: {
+            'bind_count': addresses.length,
+            'loopback': allowLoopbackForTesting,
+          },
+        ),
+        verboseOnly: true,
       ),
     );
     final sockets = <RawDatagramSocket>[];
@@ -295,8 +305,22 @@ class SonyCameraDiscovery {
         } on SocketException catch (error) {
           assert(
             devLog(
-              () =>
-                  'CamPort SSDP: bind/send failed on ${address.address}: $error',
+              () => DiagnosticEvent(
+                event: DiagnosticEvents.discoverySsdpBound,
+                status: DiagnosticStatus.error,
+                level: DiagnosticLogLevel.warning,
+                context: diagnostic,
+                fields: {
+                  'host': DiagnosticRedactor.host(address.address),
+                  'reason': 'bind_or_send_failed',
+                },
+                error: DiagnosticError.from(
+                  error,
+                  StackTrace.current,
+                  stage: 'ssdp_bind',
+                ),
+              ),
+              verboseOnly: true,
             ),
           );
           // Another interface or manual camera address may still work.
@@ -308,8 +332,16 @@ class SonyCameraDiscovery {
       await Future<void>.delayed(timeout);
       assert(
         devLog(
-          () =>
-              'CamPort SSDP: $responseCount response(s), ${locations.length} valid description URL(s)',
+          () => DiagnosticEvent(
+            event: DiagnosticEvents.discoverySsdpReceived,
+            context: diagnostic,
+            fields: {
+              'response_count': responseCount,
+              'url_count': locations.length,
+              'bind_count': sockets.length,
+            },
+          ),
+          verboseOnly: true,
         ),
       );
     } finally {
@@ -329,18 +361,76 @@ class SonyCameraDiscovery {
         endpoints[endpoint.id] = endpoint;
         assert(
           devLog(
-            () =>
-                'CamPort SSDP: camera description accepted (${endpoint.model ?? endpoint.id})',
+            () => DiagnosticEvent(
+              event: DiagnosticEvents.discoveryDescriptionAccepted,
+              context: diagnostic,
+              fields: {
+                'host': DiagnosticRedactor.host(endpoint.host),
+                'model': endpoint.model ?? '',
+                if (endpoint.mediaServer != null)
+                  'media_server': endpoint.mediaServer!,
+              },
+            ),
+            verboseOnly: true,
           ),
         );
       } on IOException catch (error) {
-        assert(devLog(() => 'CamPort SSDP: description read failed: $error'));
+        assert(
+          devLog(
+            () => DiagnosticEvent(
+              event: DiagnosticEvents.discoveryDescriptionRejected,
+              status: DiagnosticStatus.error,
+              level: DiagnosticLogLevel.warning,
+              context: diagnostic,
+              fields: {'reason': 'read_failed'},
+              error: DiagnosticError.from(
+                error,
+                StackTrace.current,
+                stage: 'ssdp_description',
+              ),
+            ),
+            verboseOnly: true,
+          ),
+        );
         continue;
       } on FormatException catch (error) {
-        assert(devLog(() => 'CamPort SSDP: description rejected: $error'));
+        assert(
+          devLog(
+            () => DiagnosticEvent(
+              event: DiagnosticEvents.discoveryDescriptionRejected,
+              status: DiagnosticStatus.error,
+              level: DiagnosticLogLevel.warning,
+              context: diagnostic,
+              fields: {'reason': 'invalid_description'},
+              error: DiagnosticError.from(
+                error,
+                StackTrace.current,
+                stage: 'ssdp_description',
+              ),
+            ),
+            verboseOnly: true,
+          ),
+        );
         continue;
       } on TimeoutException catch (error) {
-        assert(devLog(() => 'CamPort SSDP: description timed out: $error'));
+        assert(
+          devLog(
+            () => DiagnosticEvent(
+              event: DiagnosticEvents.discoveryDescriptionRejected,
+              status: DiagnosticStatus.timeout,
+              level: DiagnosticLogLevel.warning,
+              context: diagnostic,
+              fields: {'reason': 'timeout'},
+              error: DiagnosticError.from(
+                error,
+                StackTrace.current,
+                stage: 'ssdp_description',
+                retryable: true,
+              ),
+            ),
+            verboseOnly: true,
+          ),
+        );
         continue;
       }
     }

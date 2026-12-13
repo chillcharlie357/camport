@@ -56,7 +56,16 @@ class _CameraTransferAppState extends State<CameraTransferApp> {
       await runtime.close();
     } catch (error, stack) {
       // dispose cannot return a Future. Observe cleanup failure explicitly.
-      assert(devLog(() => 'Camera runtime cleanup failed: $error\n$stack'));
+      assert(
+        devLog(
+          () => DiagnosticEvent(
+            event: DiagnosticEvents.appClosed,
+            status: DiagnosticStatus.error,
+            level: DiagnosticLogLevel.warning,
+            error: DiagnosticError.from(error, stack, stage: 'runtime_cleanup'),
+          ),
+        ),
+      );
     }
   }
 
