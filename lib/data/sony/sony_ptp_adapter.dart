@@ -16,6 +16,7 @@ import '../../domain/models/transfer_progress.dart';
 import '../../domain/ports/camera_adapter.dart';
 import '../../domain/ports/camera_session.dart';
 import '../../domain/ports/raw_preview_source.dart';
+import '../png_orientation.dart';
 import '../protocol/ptp_codec.dart';
 import '../protocol/ptp_ip_transport.dart';
 
@@ -1096,11 +1097,16 @@ Uint8List? _resizePreview(Uint8List bytes, List<int> dimensions, int maxEdge) {
         scale: scale,
       ).decode(bytes);
     } else {
+      final png = splitPngOrientation(bytes);
       final decoder = img.PngDecoder(maxPixels: maxPixels);
-      if (decoder.startDecode(bytes) == null || decoder.numFrames() != 1) {
+      if (decoder.startDecode(png.bytes) == null || decoder.numFrames() != 1) {
         return null;
       }
       decoded = decoder.decodeFrame(0);
+      if (decoded != null && png.orientation != 1) {
+        decoded.exif.imageIfd.orientation = png.orientation;
+        decoded = img.bakeOrientation(decoded);
+      }
     }
     if (decoded == null) return null;
     if (decoded.width > maxEdge || decoded.height > maxEdge) {

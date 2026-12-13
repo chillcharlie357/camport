@@ -6,6 +6,7 @@ import '../../app/app_theme.dart';
 import '../../domain/models/camera_file.dart';
 import '../../domain/models/gallery_entry.dart';
 import '../../domain/ports/raw_preview_source.dart';
+import '../saved_photo.dart';
 import 'camera_thumbnail.dart';
 import 'format_filter_row.dart';
 import 'gallery_controller.dart';
@@ -168,10 +169,9 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
   Widget _image(CameraFile file) {
     final saved = _savedPath;
     if (saved != null) {
-      return Image.file(
+      return SavedPhoto.file(
         File(saved),
         key: const ValueKey('saved-original-image'),
-        fit: BoxFit.contain,
         errorBuilder: (_, _, _) => _fallbackImage(file),
       );
     }
