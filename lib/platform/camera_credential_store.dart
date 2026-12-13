@@ -11,7 +11,7 @@ final class MethodChannelCameraCredentialStore implements CameraCredentialStore 
     try {
       return await _channel.invokeMethod<T>(method, {
         'profileId': profileId,
-        if (secret != null) 'secret': secret,
+        'secret': ?secret,
       });
     } catch (_) {
       throw StateError('无法访问相机凭证库');

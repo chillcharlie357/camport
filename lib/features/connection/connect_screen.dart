@@ -204,6 +204,7 @@ class _ConnectScreenState extends State<ConnectScreen> {
       if (!_current(operation)) return;
       _openGallery();
       if (runtime.credentialWarning case final warning?) {
+        if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(warning)));
       }
     } catch (error) {
