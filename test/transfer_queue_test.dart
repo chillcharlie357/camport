@@ -100,7 +100,7 @@ class NamedTestDestination implements ImportDestination {
   Future<Set<String>> existingNames() =>
       PrivateImportDestination(directory).existingNames();
   @override
-  bool publishReserved(File partial, TransferJob job) =>
+  Publication? publishReserved(File partial, TransferJob job) =>
       PrivateImportDestination(directory).publishReserved(partial, job);
   @override
   Future<bool> isPublished(TransferJob job) =>

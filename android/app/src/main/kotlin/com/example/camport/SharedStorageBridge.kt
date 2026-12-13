@@ -1,16 +1,22 @@
 package com.example.camport
 
-import android.content.ContentResolver
+import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
+import android.system.ErrnoException
+import android.system.Os
+import android.system.OsConstants
 import android.util.Log
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
+import io.flutter.plugin.common.StandardMethodCodec
+import java.io.DataInputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -20,7 +26,8 @@ class SharedStorageBridge(private val context: Context) : MethodChannel.MethodCa
     private var channel: MethodChannel? = null
 
     fun attach(engine: FlutterEngine) {
-        channel = MethodChannel(engine.dartExecutor.binaryMessenger, CHANNEL).also {
+        val messenger = engine.dartExecutor.binaryMessenger
+        channel = MethodChannel(messenger, CHANNEL, StandardMethodCodec.INSTANCE, messenger.makeBackgroundTaskQueue()).also {
             it.setMethodCallHandler(this)
         }
     }
@@ -36,12 +43,13 @@ class SharedStorageBridge(private val context: Context) : MethodChannel.MethodCa
                 "storageRoot" -> result.success(Environment.getExternalStorageDirectory()?.absolutePath ?: "")
                 "publish" -> publish(call, result)
                 "find" -> find(call, result)
+                "readPhoto" -> result.success(readPhoto(call))
                 "listNames" -> listNames(call, result)
                 else -> result.notImplemented()
             }
         } catch (error: IllegalArgumentException) {
             result.error("invalid_arguments", error.message, null)
-        } catch (error: RuntimeException) {
+        } catch (error: Exception) {
             result.error("shared_storage_error", error.message, error.javaClass.simpleName)
         }
     }
@@ -53,12 +61,12 @@ class SharedStorageBridge(private val context: Context) : MethodChannel.MethodCa
         val mimeType = call.argument<String>("mimeType") ?: "application/octet-stream"
         val isImage = call.argument<Boolean>("isImage") ?: false
 
-        if (existingSize(displayName, relativePath, isImage) != null) {
-            result.success(mapOf("published" to false))
-            return
-        }
         if (Build.VERSION.SDK_INT < 29) {
             publishLegacy(sourcePath, displayName, relativePath, result)
+            return
+        }
+        if (findByName(displayName, relativePath) != null) {
+            result.success(mapOf("published" to false))
             return
         }
         val collection = collectionFor(relativePath, isImage)
@@ -86,9 +94,9 @@ class SharedStorageBridge(private val context: Context) : MethodChannel.MethodCa
             } ?: throw IllegalStateException("MediaStore output stream unavailable")
             values.clear()
             values.put(MediaStore.MediaColumns.IS_PENDING, 0)
-            resolver.update(uri, values, null, null)
+            check(resolver.update(uri, values, null, null) == 1) { "MediaStore publish failed" }
             Log.i("SharedStorage", "Published $displayName size=$size relative=$relativePath")
-            result.success(mapOf("published" to true, "size" to size))
+            result.success(mapOf("published" to true, "size" to size, "uri" to uri.toString()))
         } catch (error: Exception) {
             resolver.delete(uri, null, null)
             throw error
@@ -104,7 +112,7 @@ class SharedStorageBridge(private val context: Context) : MethodChannel.MethodCa
             throw IllegalStateException("Cannot create shared storage directory")
         }
         val destination = File(directory, displayName)
-        if (destination.exists()) {
+        if (!destination.createNewFile()) {
             result.success(mapOf("published" to false))
             return
         }
@@ -131,11 +139,12 @@ class SharedStorageBridge(private val context: Context) : MethodChannel.MethodCa
     private fun find(call: MethodCall, result: MethodChannel.Result) {
         val displayName = required(call, "displayName")
         val relativePath = required(call, "relativePath")
-        val size = existingSize(displayName, relativePath, null)
-        if (size == null) {
+        val uri = call.argument<String>("uri")?.let { mediaUri(it) }
+        val entry = uri?.let { findByUri(it) } ?: findByName(displayName, relativePath)
+        if (entry == null) {
             result.success(mapOf("found" to false))
         } else {
-            result.success(mapOf("found" to true, "size" to size))
+            result.success(mapOf("found" to true, "size" to entry.size, "uri" to entry.uri?.toString()))
         }
     }
 
@@ -157,79 +166,91 @@ class SharedStorageBridge(private val context: Context) : MethodChannel.MethodCa
         }
     }
 
-    private fun existingSize(displayName: String, relativePath: String, isImage: Boolean?): Long? {
-        val collections = if (isImage != null) {
-            listOf(collectionFor(relativePath, isImage))
-        } else {
-            allCollections()
-        }
-        for (collection in collections) {
-            querySize(collection, displayName, relativePath)?.let { return it }
-        }
-        // Legacy (API < 29) fallback: check the filesystem directly.
-        if (Build.VERSION.SDK_INT < 29) {
-            val root = Environment.getExternalStorageDirectory() ?: return null
-            val file = File(File(root, relativePath), displayName)
-            if (file.isFile) return file.length()
-        }
-        return null
+    private fun mediaUri(value: String): Uri {
+        require(MEDIA_URI.matches(value)) { "Invalid MediaStore item URI" }
+        return Uri.parse(value)
     }
 
-    private fun allCollections(): List<Uri> {
-        val collections = mutableListOf(
-            MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),
-            MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),
-        )
-        if (Build.VERSION.SDK_INT >= 29) {
-            collections.add(MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY))
+    private fun readPhoto(call: MethodCall): ByteArray {
+        val uri = mediaUri(required(call, "uri"))
+        val size = requireNotNull(call.argument<Number>("size")).toLong()
+        require(size in 1..Int.MAX_VALUE.toLong())
+        val descriptor = context.contentResolver.openFileDescriptor(uri, "r")
+            ?: error("Cannot open shared photo")
+        return DataInputStream(ParcelFileDescriptor.AutoCloseInputStream(descriptor)).use { input ->
+            check(descriptor.statSize == size) { "Shared photo length mismatch" }
+            ByteArray(size.toInt()).also { input.readFully(it) }
         }
-        return collections
+    }
+
+    private data class Entry(val size: Long, val uri: Uri? = null)
+
+    private fun measure(uri: Uri): Entry {
+        val size = context.contentResolver.openFileDescriptor(uri, "r")?.use { it.statSize }
+        check(size != null && size >= 0) { "Cannot determine shared file length" }
+        return Entry(size, uri)
+    }
+
+    private fun findByUri(uri: Uri): Entry? {
+        val cursor = context.contentResolver.query(uri, arrayOf(MediaStore.MediaColumns.IS_PENDING), null, null, null)
+            ?: error("MediaStore query unavailable")
+        return cursor.use {
+            if (!it.moveToFirst()) return null
+            check(it.getInt(0) == 0) { "Publication still pending" }
+            measure(uri)
+        }
+    }
+
+    private fun findByName(displayName: String, relativePath: String): Entry? {
+        if (Build.VERSION.SDK_INT >= 29) {
+            val collection = MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            val cursor = context.contentResolver.query(
+                collection, arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.IS_PENDING),
+                "$DIRECTORY_SELECTION AND ${MediaStore.MediaColumns.DISPLAY_NAME}=?",
+                directoryArgs(relativePath) + displayName, null,
+            ) ?: error("MediaStore query unavailable")
+            cursor.use {
+                if (it.moveToFirst()) {
+                    check(it.getInt(1) == 0) { "Publication still pending" }
+                    return measure(ContentUris.withAppendedId(collection, it.getLong(0)))
+                }
+            }
+        }
+        val state = Environment.getExternalStorageState()
+        check(state == Environment.MEDIA_MOUNTED || state == Environment.MEDIA_MOUNTED_READ_ONLY) {
+            "Shared storage unavailable"
+        }
+        val file = File(File(Environment.getExternalStorageDirectory(), relativePath), displayName)
+        return try {
+            val stat = Os.stat(file.path)
+            check(OsConstants.S_ISREG(stat.st_mode)) { "Not a regular file" }
+            Entry(stat.st_size)
+        } catch (error: ErrnoException) {
+            if (error.errno == OsConstants.ENOENT) null else throw error
+        }
+    }
+
+    private fun directoryArgs(relativePath: String): Array<String> {
+        val directory = relativePath.trimEnd('/')
+        return arrayOf(directory, "$directory/")
     }
 
     private fun listDisplayNames(relativePath: String): List<String> {
-        val names = mutableSetOf<String>()
-        for (collection in allCollections()) {
-            queryNames(collection, relativePath, names)
-        }
-        if (Build.VERSION.SDK_INT < 29) {
-            val root = Environment.getExternalStorageDirectory() ?: return names.toList()
-            File(root, relativePath).listFiles()?.forEach { names.add(it.name) }
+        val directory = File(Environment.getExternalStorageDirectory(), relativePath)
+        val names = directory.list()?.toMutableSet() ?: mutableSetOf()
+        if (Build.VERSION.SDK_INT >= 29) {
+            val cursor = context.contentResolver.query(
+                MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),
+                arrayOf(MediaStore.MediaColumns.DISPLAY_NAME), DIRECTORY_SELECTION, directoryArgs(relativePath), null,
+            ) ?: error("MediaStore query unavailable")
+            cursor.use { while (it.moveToNext()) names.add(it.getString(0)) }
         }
         return names.toList()
     }
 
-    private fun querySize(collection: Uri, displayName: String, relativePath: String): Long? {
-        val (selection, args) = selectionFor(displayName, relativePath)
-        return context.contentResolver.query(
-            collection, arrayOf(MediaStore.MediaColumns.SIZE), selection, args, null,
-        )?.use { cursor ->
-            if (cursor.moveToFirst()) cursor.getLong(cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.SIZE))
-            else null
-        }
-    }
-
-    private fun queryNames(collection: Uri, relativePath: String, names: MutableSet<String>) {
-        val selection = if (Build.VERSION.SDK_INT >= 29) {
-            "${MediaStore.MediaColumns.RELATIVE_PATH}=?"
-        } else null
-        val args = if (Build.VERSION.SDK_INT >= 29) arrayOf(relativePath) else null
-        context.contentResolver.query(
-            collection, arrayOf(MediaStore.MediaColumns.DISPLAY_NAME), selection, args, null,
-        )?.use { cursor ->
-            val index = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
-            while (cursor.moveToNext()) names.add(cursor.getString(index))
-        }
-    }
-
-    private fun selectionFor(displayName: String, relativePath: String): Pair<String, Array<String>> =
-        if (Build.VERSION.SDK_INT >= 29) {
-            "${MediaStore.MediaColumns.RELATIVE_PATH}=? AND ${MediaStore.MediaColumns.DISPLAY_NAME}=?" to
-                arrayOf(relativePath, displayName)
-        } else {
-            "${MediaStore.MediaColumns.DISPLAY_NAME}=?" to arrayOf(displayName)
-        }
-
     companion object {
+        private val MEDIA_URI = Regex("content://media/external_primary/(images/media|downloads|file)/[0-9]+")
+        private const val DIRECTORY_SELECTION = "${MediaStore.MediaColumns.RELATIVE_PATH} IN (?, ?)"
         const val CHANNEL = "camport/shared_storage"
     }
 }

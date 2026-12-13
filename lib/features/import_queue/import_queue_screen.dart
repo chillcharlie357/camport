@@ -1,5 +1,5 @@
 import 'dart:async';
-import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 
@@ -83,6 +83,7 @@ class _ImportQueueScreenState extends State<ImportQueueScreen> {
           builder: (_) => AnimatedBuilder(
             animation: runtime.queue,
             builder: (_, _) => _JobDetailScreen(
+              runtime: runtime,
               job: runtime.queue.jobs.firstWhere((item) => item.id == job.id),
             ),
           ),
@@ -339,20 +340,21 @@ class _JobCard extends StatelessWidget {
 }
 
 class _LocalPhotoScreen extends StatelessWidget {
-  const _LocalPhotoScreen({required this.file});
+  const _LocalPhotoScreen({required this.name, required this.bytes});
 
-  final File file;
+  final String name;
+  final Uint8List bytes;
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: Text(file.uri.pathSegments.last)),
+    appBar: AppBar(title: Text(name)),
     body: SafeArea(
       child: Center(
         child: InteractiveViewer(
           minScale: 0.5,
           maxScale: 4,
-          child: Image.file(
-            file,
+          child: Image.memory(
+            bytes,
             cacheWidth: 2048,
             fit: BoxFit.contain,
             errorBuilder: (context, error, stack) => const Padding(
@@ -367,20 +369,19 @@ class _LocalPhotoScreen extends StatelessWidget {
 }
 
 class _JobDetailScreen extends StatelessWidget {
-  const _JobDetailScreen({required this.job});
+  const _JobDetailScreen({required this.runtime, required this.job});
 
+  final AppRuntime runtime;
   final TransferJob job;
 
   Future<void> _openLocal(BuildContext context) async {
-    final file = File(job.destinationPath);
     try {
-      if (await FileSystemEntity.type(file.path, followLinks: false) !=
-          FileSystemEntityType.file) {
-        throw const FileSystemException('本机文件已移动或不可访问');
-      }
+      final bytes = await runtime.readLocalPhoto(job);
       if (!context.mounted) return;
       await Navigator.of(context).push<void>(
-        MaterialPageRoute(builder: (_) => _LocalPhotoScreen(file: file)),
+        MaterialPageRoute(
+          builder: (_) => _LocalPhotoScreen(name: job.fileName, bytes: bytes),
+        ),
       );
     } catch (error) {
       if (context.mounted) {
