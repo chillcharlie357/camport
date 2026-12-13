@@ -141,6 +141,9 @@ class _GalleryScreenState extends State<GalleryScreen> {
   }
 
   void _refreshSession() {
+    // A lost route also changes the epoch. Keep cached results until the
+    // runtime restores the session instead of reconnecting in the background.
+    if (widget.isConnected?.call() == false) return;
     _thumbnails.dispose();
     _thumbnails = _newThumbnails();
     _controller.loadFiles();
