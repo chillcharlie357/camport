@@ -65,7 +65,7 @@ class _GalleryScreenState extends State<GalleryScreen> {
   bool _viewportScheduled = false;
   bool _previewOpen = false;
   List<GalleryEntry> _renderedEntries = const [];
-  bool _reloadAfterPreview = false;
+  bool _resetThumbnailsAfterPreview = false;
   bool _importing = false;
   late int _epoch;
   late bool _connected;
@@ -137,25 +137,26 @@ class _GalleryScreenState extends State<GalleryScreen> {
     if (!mounted) return;
     _thumbnails.setImportActive(widget.isTransferring?.call() ?? false);
     final epoch = widget.connectionEpoch?.call() ?? 0;
-    if (epoch != _epoch) {
+    final connected = widget.isConnected?.call() ?? widget.cameraName != null;
+    if (epoch != _epoch || connected != _connected) {
       _epoch = epoch;
-      if (_previewOpen) {
-        _reloadAfterPreview = true;
+      setState(() => _connected = connected);
+      if (widget.isConnected?.call() == false) {
+        _controller.interruptScan();
       } else {
-        _refreshSession();
+        if (_previewOpen) {
+          _resetThumbnailsAfterPreview = true;
+        } else {
+          _resetThumbnails();
+        }
+        _controller.loadFiles();
       }
     }
-    final connected = widget.isConnected?.call() ?? widget.cameraName != null;
-    if (connected != _connected) setState(() => _connected = connected);
   }
 
-  void _refreshSession() {
-    // A lost route also changes the epoch. Keep cached results until the
-    // runtime restores the session instead of reconnecting in the background.
-    if (widget.isConnected?.call() == false) return;
+  void _resetThumbnails() {
     _thumbnails.dispose();
     _thumbnails = _newThumbnails();
-    _controller.loadFiles();
   }
 
   Future<void> _clearThumbnailCache() async {
@@ -222,7 +223,6 @@ class _GalleryScreenState extends State<GalleryScreen> {
           !render.attached ||
           render.geometry?.visible != true) {
         _thumbnails.setViewport(visible: const []);
-        _continueScan();
         return;
       }
       final entries = _renderedEntries;
@@ -247,7 +247,7 @@ class _GalleryScreenState extends State<GalleryScreen> {
       final columns = delegate.crossAxisCount;
       final stride = delegate.mainAxisExtent! + delegate.mainAxisSpacing;
       final rows = (render.constraints.viewportMainAxisExtent / stride).ceil();
-      final prefetchEnd = (end - start > rows * columns)
+      final prefetchEnd = _controller.hasMore || end - start > rows * columns
           ? end
           : (end + columns).clamp(end, entries.length);
       _thumbnails.setViewport(
@@ -260,18 +260,7 @@ class _GalleryScreenState extends State<GalleryScreen> {
             .map((e) => e.representative)
             .toList(),
       );
-      _continueScan();
     });
-  }
-
-  // Start one metadata page per rendered result, after visible thumbnails
-  // have been scheduled. A failed page must wait for an explicit retry.
-  void _continueScan() {
-    if (_controller.hasMore &&
-        !_controller.isLoadingMore &&
-        _controller.loadMoreError == null) {
-      _controller.loadMoreFiles();
-    }
   }
 
   Future<void> _openPreview(GalleryEntry entry) async {
@@ -293,9 +282,9 @@ class _GalleryScreenState extends State<GalleryScreen> {
     );
     if (!mounted) return;
     _previewOpen = false;
-    if (_reloadAfterPreview) {
-      _reloadAfterPreview = false;
-      _refreshSession();
+    if (_resetThumbnailsAfterPreview) {
+      _resetThumbnailsAfterPreview = false;
+      setState(_resetThumbnails);
     }
     _scheduleViewport();
     // A post-frame callback alone doesn't schedule a frame after pop settles.
@@ -380,8 +369,7 @@ class _GalleryScreenState extends State<GalleryScreen> {
                         ),
                       ),
                     ),
-                    if (_controller.loadError == null)
-                      PinnedHeaderSliver(
+                    PinnedHeaderSliver(
                         child: Material(
                           color: AppTheme.canvas,
                           child: Padding(
@@ -399,9 +387,14 @@ class _GalleryScreenState extends State<GalleryScreen> {
                                         .bodySmall,
                                   ),
                                 ),
-                                if (_controller.loadMoreError != null)
+                                if (_controller.loadError != null ||
+                                    _controller.loadMoreError != null)
                                   TextButton(
-                                    onPressed: _controller.loadMoreFiles,
+                                    onPressed: widget.isConnected?.call() == false
+                                        ? null
+                                        : _controller.hasMore
+                                        ? _controller.loadMoreFiles
+                                        : _controller.loadFiles,
                                     child: const Text('重试'),
                                   ),
                               ],
@@ -503,6 +496,7 @@ class _GalleryScreenState extends State<GalleryScreen> {
             entry: entry,
             selection: _controller.selectionFor(entry),
             thumbnails: _thumbnails,
+            onVisibleFrame: _controller.recordVisibleImage,
             onTap: () => _openPreview(entry),
             onToggleSelection: () => _controller.toggleEntrySelection(entry),
           );

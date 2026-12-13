@@ -11,12 +11,14 @@ class CameraThumbnail extends StatelessWidget {
     required this.file,
     required this.repository,
     this.compact = false,
+    this.onVisibleFrame,
     super.key,
   });
 
   final CameraFile file;
   final ThumbnailRepository repository;
   final bool compact;
+  final ValueChanged<CameraFile>? onVisibleFrame;
 
   @override
   Widget build(BuildContext context) => AnimatedBuilder(
@@ -36,6 +38,18 @@ class CameraThumbnail extends StatelessWidget {
                 ),
                 fit: BoxFit.contain,
                 gaplessPlayback: false,
+                frameBuilder: (context, child, frame, synchronous) {
+                  if (frame != null && onVisibleFrame != null) {
+                    WidgetsBinding.instance.addPostFrameCallback((_) {
+                      if (context.mounted &&
+                          repository.isVisible(file) &&
+                          ModalRoute.isCurrentOf(context) == true) {
+                        onVisibleFrame!(file);
+                      }
+                    });
+                  }
+                  return child;
+                },
                 semanticLabel: '${file.name} 缩略图',
                 errorBuilder: (_, _, _) => _placeholder(retry: true),
               )

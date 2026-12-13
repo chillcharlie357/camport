@@ -453,11 +453,8 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
     int flow,
   ) async {
     _showStage(flow, CameraConnectionStage.joiningWifi, 1);
-    final previous = _adapter;
+    final previous = _detachSession();
     if (previous != null) {
-      _adapter = null;
-      connectionEpoch++;
-      _notify();
       await previous.close();
       _checkFlow(flow);
     }
@@ -639,9 +636,8 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
         !(connected && profile?.id == target.id)) {
       throw StateError('正在导入原片，请先暂停导入队列再切换相机');
     }
-    await _adapter?.close();
+    await _detachSession()?.close();
     if (_closed || generation != _generation) throw StateError('连接已取消');
-    _adapter = null;
     final adapter = sessionRegistry.create(target, _guid);
     debugPrint(
       'CamPort runtime: adapter=${sessionRegistry.adapterId(target)} created',
@@ -1086,12 +1082,22 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
     _notify();
   }
 
+  CameraSession? _detachSession() {
+    final active = _adapter;
+    if (active != null) {
+      _adapter = null;
+      connectionEpoch++;
+      _notify();
+    }
+    return active;
+  }
+
   Future<void> disconnect() async {
     final opening = _invalidateConnection();
+    final active = _detachSession();
     await opening?.close();
     await pauseTransfers();
-    await _adapter?.close();
-    _adapter = null;
+    await active?.close();
     await releaseCameraNetwork();
     _notify();
   }
@@ -1149,6 +1155,18 @@ class _SessionAdapter
   @override
   Future<CameraCapabilities> discoverCapabilities() async =>
       (await runtime._ensureCamera(cameraId)).discoverCapabilities();
+
+  CameraSession get _gallerySession {
+    final active = runtime._adapter;
+    if (runtime._closed ||
+        active == null ||
+        !active.connected ||
+        active.profile?.id != cameraId) {
+      throw StateError('相机会话已变化，请重新连接');
+    }
+    return active;
+  }
+
   @override
   Future<CameraPage<CameraFile>> listFiles({
     String? cursor,
@@ -1157,7 +1175,7 @@ class _SessionAdapter
     final generation = cursor == null
         ? ++_listingGeneration
         : _listingGeneration;
-    final adapter = await runtime._ensureCamera(cameraId);
+    final adapter = _gallerySession;
     if (cursor != null && _listedEpoch != runtime.connectionEpoch) {
       throw StateError('相机会话已变化，请重新载入图库');
     }
@@ -1166,8 +1184,11 @@ class _SessionAdapter
       cursor: cursor,
       newestFirst: newestFirst,
     );
-    if (epoch != runtime.connectionEpoch) throw StateError('相机会话已变化，请重试');
-    if (generation != _listingGeneration) return page;
+    if (epoch != runtime.connectionEpoch ||
+        generation != _listingGeneration ||
+        !identical(adapter, _gallerySession)) {
+      throw StateError('相机会话已变化，请重试');
+    }
     if (cursor == null) _versions.clear();
     for (final file in page.items) {
       _versions[file.id] = _version(file);
@@ -1190,7 +1211,7 @@ class _SessionAdapter
 
   @override
   Future<Uint8List?> loadVersionedThumbnail(CameraFile file) async {
-    final adapter = await runtime._ensureCamera(cameraId);
+    final adapter = _gallerySession;
     final epoch = runtime.connectionEpoch;
     _checkVersion(file, epoch);
     final bytes = await adapter.loadThumbnail(file.id);
@@ -1200,7 +1221,7 @@ class _SessionAdapter
 
   @override
   Future<RawPreview?> loadRawPreview(CameraFile file) async {
-    final adapter = await runtime._ensureCamera(cameraId);
+    final adapter = _gallerySession;
     final epoch = runtime.connectionEpoch;
     _checkVersion(file, epoch);
     if (adapter is! RawPreviewSource) return null;
