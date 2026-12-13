@@ -22,6 +22,37 @@ final class GalleryFormatFilter {
   };
 }
 
+final class GalleryDateFilter {
+  const GalleryDateFilter({required this.key, required this.count});
+  final String? key;
+  final int count;
+  String get label => key == null
+      ? '全部日期'
+      : key == 'unknown'
+      ? '未知日期'
+      : key!;
+}
+
+String? cameraDateKey(CameraFile file) {
+  final date = file.capturedAt;
+  if (date == null) return null;
+  return '${date.year.toString().padLeft(4, '0')}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')}';
+}
+
+// Compare the recorded calendar fields even when only some timestamps carry Z.
+int? _cameraClock(DateTime? date) => date == null
+    ? null
+    : DateTime.utc(
+        date.year,
+        date.month,
+        date.day,
+        date.hour,
+        date.minute,
+        date.second,
+        date.millisecond,
+        date.microsecond,
+      ).microsecondsSinceEpoch;
+
 final class GalleryController extends ChangeNotifier {
   GalleryController({
     required this._adapter,
@@ -34,17 +65,36 @@ final class GalleryController extends ChangeNotifier {
 
   final GalleryPreferences preferences;
   final String? cameraId;
-  Map<String, String> _identities = const {};
+  final _identities = <String, String>{};
 
   void _preferencesChanged() {
+    _invalidateView();
     if (!_isDisposed) notifyListeners();
   }
 
   bool get mergeRawJpeg => preferences.mergeRawJpeg;
   void setMergeRawJpeg(bool value) => preferences.setMergeRawJpeg(value);
+  String? get selectedDate =>
+      preferences.dateCameraId == cameraId ? preferences.selectedDate : null;
+  void selectDate(String? value) {
+    if (!_isDisposed) preferences.setSelectedDate(value, cameraId: cameraId);
+  }
+
+  GalleryTimeOrder get timeOrder => preferences.timeOrder;
+  void setTimeOrder(GalleryTimeOrder value) {
+    if (!_isDisposed) preferences.setTimeOrder(value);
+  }
+
   Object? get persistenceError => preferences.error;
 
-  List<GalleryEntry> get visibleEntries => galleryEntries(
+  List<GalleryEntry>? _entries;
+
+  void _invalidateView() {
+    _visibleFiles = null;
+    _entries = null;
+  }
+
+  List<GalleryEntry> get visibleEntries => _entries ??= galleryEntries(
     files: visibleFiles,
     identities: _identities,
     merge: mergeRawJpeg,
@@ -93,7 +143,8 @@ final class GalleryController extends ChangeNotifier {
   }
 
   final CameraAdapter _adapter;
-  List<CameraFile> _files = const [];
+  final _byId = <String, CameraFile>{};
+  Iterable<CameraFile> get _files => _byId.values;
   final Set<String> _selectedIds = {};
   final _selectedSnapshots = <String, CameraFile>{};
   String? _nextCursor;
@@ -105,11 +156,59 @@ final class GalleryController extends ChangeNotifier {
   int _requestGeneration = 0;
   bool _isDisposed = false;
 
-  List<CameraFile> get visibleFiles => List<CameraFile>.unmodifiable(
-    _files.where((file) {
-      return _activeFormat == null || file.format == _activeFormat;
-    }),
-  );
+  List<CameraFile>? _visibleFiles;
+  List<CameraFile> get visibleFiles => _visibleFiles ??= _filterAndSort();
+
+  List<CameraFile> _filterAndSort() {
+    final files = [
+      for (final (index, file) in _files.indexed)
+        if ((_activeFormat == null || file.format == _activeFormat) &&
+            (selectedDate == null ||
+                (cameraDateKey(file) ?? 'unknown') == selectedDate))
+          (index: index, file: file, clock: _cameraClock(file.capturedAt)),
+    ];
+    files.sort((a, b) {
+      final first = a.clock;
+      final second = b.clock;
+      // Keep camera order for ties, including all undated files.
+      if (first == second) return a.index.compareTo(b.index);
+      if (first == null) return 1;
+      if (second == null) return -1;
+      return timeOrder == GalleryTimeOrder.newestFirst
+          ? second.compareTo(first)
+          : first.compareTo(second);
+    });
+    return List.unmodifiable(files.map((item) => item.file));
+  }
+
+  List<GalleryDateFilter> get dateFilters {
+    final counts = <String, int>{};
+    var total = 0;
+    for (final file in _files) {
+      if (_activeFormat != null && file.format != _activeFormat) continue;
+      total++;
+      final key = cameraDateKey(file) ?? 'unknown';
+      counts.update(key, (count) => count + 1, ifAbsent: () => 1);
+    }
+    final dates = counts.keys.where((key) => key != 'unknown').toList()
+      ..sort((a, b) => b.compareTo(a));
+    return List.unmodifiable([
+      GalleryDateFilter(key: null, count: total),
+      for (final date in dates)
+        GalleryDateFilter(key: date, count: counts[date]!),
+      if (counts.containsKey('unknown'))
+        GalleryDateFilter(key: 'unknown', count: counts['unknown']!),
+    ]);
+  }
+
+  int get scannedCount => _files.length;
+
+  String get scanStatus {
+    if (loadError != null) return '相机文件载入失败';
+    if (!isLoading && !hasMore) return '全库结果 · 共 $scannedCount 个文件';
+    final state = loadMoreError == null ? '扫描中' : '扫描暂停';
+    return '$state · 已扫描 $scannedCount 个文件，结果未完整';
+  }
 
   List<GalleryFormatFilter> get filters {
     final counts = <CameraFileFormat, int>{};
@@ -150,6 +249,9 @@ final class GalleryController extends ChangeNotifier {
     final requestGeneration = ++_requestGeneration;
     _isLoading = true;
     _loadError = null;
+    _invalidateView();
+    _byId.clear();
+    _identities.clear();
     _nextCursor = null;
     _isLoadingMore = false;
     _loadMoreError = null;
@@ -157,10 +259,7 @@ final class GalleryController extends ChangeNotifier {
     try {
       final page = await _adapter.listFiles();
       if (!_isCurrentRequest(requestGeneration)) return;
-      _files = List.unmodifiable(page.items);
-      _nextCursor = page.nextCursor;
-      _identities = photoIdentities(_files, cameraId: cameraId);
-      _reconcileSelection();
+      _acceptPage(page.items, page.nextCursor);
       debugPrint(
         'CamPort gallery: first page loaded files=${page.items.length} hasMore=${page.nextCursor != null} elapsed=${stopwatch.elapsedMilliseconds}ms',
       );
@@ -178,8 +277,12 @@ final class GalleryController extends ChangeNotifier {
     }
   }
 
-  void _reconcileSelection() {
-    for (final file in _files) {
+  void _acceptPage(List<CameraFile> items, String? nextCursor) {
+    _invalidateView();
+    _nextCursor = nextCursor;
+    for (final file in items) {
+      _byId[file.id] = file;
+      _identities[file.id] = photoIdentity(file, cameraId: cameraId);
       final old = _selectedSnapshots[file.id];
       if (old != null &&
           old.thumbnailKey != null &&
@@ -191,7 +294,7 @@ final class GalleryController extends ChangeNotifier {
       }
     }
     if (!hasMore) {
-      _selectedIds.retainAll(_files.map((f) => f.id));
+      _selectedIds.retainAll(_byId.keys);
       _selectedSnapshots.removeWhere((id, _) => !_selectedIds.contains(id));
     }
   }
@@ -207,14 +310,7 @@ final class GalleryController extends ChangeNotifier {
       final page = await _adapter.listFiles(cursor: cursor);
       if (!_isCurrentRequest(generation)) return;
       if (page.nextCursor == cursor) throw StateError('相机分页没有前进，请重新载入图库');
-      final files = {
-        for (final f in _files) f.id: f,
-        for (final f in page.items) f.id: f,
-      };
-      _files = List.unmodifiable(files.values);
-      _nextCursor = page.nextCursor;
-      _identities = photoIdentities(_files, cameraId: cameraId);
-      _reconcileSelection();
+      _acceptPage(page.items, page.nextCursor);
     } catch (error) {
       if (_isCurrentRequest(generation)) _loadMoreError = error;
     } finally {
@@ -227,6 +323,7 @@ final class GalleryController extends ChangeNotifier {
 
   void selectFormat(CameraFileFormat? format) {
     if (_activeFormat == format) return;
+    _invalidateView();
     _activeFormat = format;
     notifyListeners();
   }
