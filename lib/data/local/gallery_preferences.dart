@@ -88,6 +88,7 @@ final class GalleryPreferences extends ChangeNotifier {
     shared.dispose();
     shared = GalleryPreferences(store: SharedGalleryPreferenceStore());
   }
+
   final GalleryPreferenceStore _store;
   late final Future<void> ready;
   Future<void> _writes = Future.value();
@@ -103,6 +104,8 @@ final class GalleryPreferences extends ChangeNotifier {
   bool _dateEdited = false;
   GalleryTimeOrder _timeOrder = GalleryTimeOrder.newestFirst;
   bool _timeOrderEdited = false;
+  int _pageSize = 20;
+  bool _pageSizeEdited = false;
   bool _loaded = false;
   bool _disposed = false;
   Object? _error;
@@ -111,6 +114,7 @@ final class GalleryPreferences extends ChangeNotifier {
   String? get selectedDate => _date?.key;
   String? get dateCameraId => _date?.cameraId;
   GalleryTimeOrder get timeOrder => _timeOrder;
+  int get pageSize => _pageSize;
   Object? get error => _error;
   bool get hasPendingSave => !_loaded || _revision != _persistedRevision;
   int rating(String identity) => _ratings[identity] ?? 0;
@@ -138,6 +142,7 @@ final class GalleryPreferences extends ChangeNotifier {
       if (!_mergeEdited) _merge = data.$1;
       if (!_dateEdited) _date = data.$2;
       if (!_timeOrderEdited) _timeOrder = data.$3;
+      if (!_pageSizeEdited) _pageSize = data.$6;
       for (final item in data.$4.entries) {
         if (!_editedRatings.contains(item.key)) _ratings[item.key] = item.value;
       }
@@ -160,18 +165,24 @@ final class GalleryPreferences extends ChangeNotifier {
     GalleryTimeOrder,
     Map<String, int>,
     Map<String, RatingWriteIntent>,
+    int,
   )
   _decode(String? raw) {
     try {
       final data = jsonDecode(raw ?? 'null');
       if (data is! Map || data['version'] != 1) {
-        return (false, null, GalleryTimeOrder.newestFirst, {}, {});
+        return (false, null, GalleryTimeOrder.newestFirst, {}, {}, 20);
       }
       final merge = data['mergeRawJpeg'];
       final date = data['selectedDate'];
       final cameraId = data['dateCameraId'];
       final order = data['timeOrder'];
       final ratings = data['ratings'];
+      final storedPageSize = data['pageSize'];
+      final pageSize =
+          storedPageSize is int && storedPageSize >= 1 && storedPageSize <= 200
+          ? storedPageSize
+          : 20;
       return (
         merge is bool ? merge : false,
         date == 'unknown' ||
@@ -203,9 +214,10 @@ final class GalleryPreferences extends ChangeNotifier {
                   RatingWriteIntent.decode(item.value) != null)
                 item.key as String: RatingWriteIntent.decode(item.value)!,
         },
+        pageSize,
       );
     } on FormatException {
-      return (false, null, GalleryTimeOrder.newestFirst, {}, {});
+      return (false, null, GalleryTimeOrder.newestFirst, {}, {}, 20);
     }
   }
 
@@ -227,6 +239,16 @@ final class GalleryPreferences extends ChangeNotifier {
     // Mark even an unchanged value: a user action wins over an in-flight load.
     _mergeEdited = true;
     _merge = value;
+    _notify();
+    _save();
+  }
+
+  void setPageSize(int value) {
+    if (value < 1 || value > 200) {
+      throw RangeError.range(value, 1, 200, 'pageSize');
+    }
+    _pageSizeEdited = true;
+    _pageSize = value;
     _notify();
     _save();
   }
@@ -293,6 +315,7 @@ final class GalleryPreferences extends ChangeNotifier {
           'selectedDate': selectedDate,
           'dateCameraId': dateCameraId,
           'timeOrder': _timeOrder.name,
+          'pageSize': _pageSize,
           'ratings': _ratings,
           'writeIntents': _writeIntents.map(
             (key, value) => MapEntry(key, value.toJson()),

@@ -6,6 +6,7 @@ import '../features/connection/connect_screen.dart';
 import '../features/import_queue/import_queue_screen.dart';
 import 'app_runtime.dart';
 import 'app_theme.dart';
+import '../data/dev_log.dart';
 
 class CameraTransferApp extends StatefulWidget {
   const CameraTransferApp({this.runtimeFactory, super.key});
@@ -55,7 +56,7 @@ class _CameraTransferAppState extends State<CameraTransferApp> {
       await runtime.close();
     } catch (error, stack) {
       // dispose cannot return a Future. Observe cleanup failure explicitly.
-      debugPrint('Camera runtime cleanup failed: $error\n$stack');
+      assert(devLog(() => 'Camera runtime cleanup failed: $error\n$stack'));
     }
   }
 

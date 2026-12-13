@@ -6,6 +6,7 @@ import '../../domain/models/camera_file.dart';
 import '../../domain/models/gallery_entry.dart';
 import '../../data/local/gallery_preferences.dart';
 import '../../domain/ports/camera_adapter.dart';
+import '../../data/dev_log.dart';
 
 final class GalleryFormatFilter {
   const GalleryFormatFilter({required this.format, required this.count});
@@ -93,6 +94,9 @@ final class GalleryController extends ChangeNotifier {
     if (isLoading || hasMore) loadFiles();
   }
 
+  int get pageSize => preferences.pageSize;
+  void setPageSize(int value) => preferences.setPageSize(value);
+
   Object? get persistenceError => preferences.error;
 
   List<GalleryEntry>? _entries;
@@ -168,9 +172,12 @@ final class GalleryController extends ChangeNotifier {
   bool _hasImage = false;
 
   void _recordTime(String event) {
-    debugPrint(
-      'CamPort scan: $event files=$scannedCount '
-      'elapsed=${_scanClock.elapsedMilliseconds}ms scan=$_requestGeneration',
+    assert(
+      devLog(
+        () =>
+            'CamPort scan: $event files=$scannedCount '
+            'elapsed=${_scanClock.elapsedMilliseconds}ms scan=$_requestGeneration',
+      ),
     );
   }
 
@@ -283,7 +290,7 @@ final class GalleryController extends ChangeNotifier {
       ..start();
     _hasDate = false;
     _hasImage = false;
-    debugPrint('CamPort gallery: first page load started');
+    assert(devLog(() => 'CamPort gallery: first page load started'));
     final requestGeneration = ++_requestGeneration;
     _isLoading = true;
     _loadError = null;
@@ -302,14 +309,20 @@ final class GalleryController extends ChangeNotifier {
       );
       if (!_isCurrentRequest(requestGeneration)) return;
       _acceptPage(page.items, page.nextCursor);
-      debugPrint(
-        'CamPort gallery: first page loaded files=${page.items.length} hasMore=${page.nextCursor != null} elapsed=${_scanClock.elapsedMilliseconds}ms',
+      assert(
+        devLog(
+          () =>
+              'CamPort gallery: first page loaded files=${page.items.length} hasMore=${page.nextCursor != null} elapsed=${_scanClock.elapsedMilliseconds}ms',
+        ),
       );
     } catch (error) {
       if (!_isCurrentRequest(requestGeneration)) return;
       _loadError = error;
-      debugPrint(
-        'CamPort gallery: first page failed after ${_scanClock.elapsedMilliseconds}ms: $error',
+      assert(
+        devLog(
+          () =>
+              'CamPort gallery: first page failed after ${_scanClock.elapsedMilliseconds}ms: $error',
+        ),
       );
     } finally {
       if (_isCurrentRequest(requestGeneration)) {

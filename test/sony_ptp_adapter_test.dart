@@ -78,6 +78,7 @@ Uint8List object(
   bool directory = false,
   String extension = 'JPG',
   String modified = '20261111T120000',
+  String? name,
 }) => Uint8List.fromList([
   ...ptpPackUint32(store),
   ...ptpPackUint16(directory ? 0x3001 : 0x3801),
@@ -94,7 +95,7 @@ Uint8List object(
   ...ptpPackUint16(directory ? 1 : 0),
   ...ptpPackUint32(0),
   ...ptpPackUint32(0),
-  ...str('DSC_${handle.toString().padLeft(4, '0')}.$extension'),
+  ...str(name ?? 'DSC_${handle.toString().padLeft(4, '0')}.$extension'),
   ...str('20261110T100000'),
   ...str(modified),
   ...str(''),
@@ -124,12 +125,16 @@ class CameraTransport extends PtpIpTransport {
   bool emptyStandardStorage = false;
   int _storageReads = 0;
   List<int> handles = [1, 2, 3, 4, 5];
+  final names = <int, String>{};
   Completer<void>? metadataGate;
   final metadataStarted = Completer<void>();
   final directories = <int>{};
   final errors = <int, int>{};
   String extension = 'JPG';
   Uint8List? thumbnail;
+
+  /// When set, the first bytes of every original read return this EXIF head.
+  Uint8List? exifHead;
   int? failOffset;
   bool shortSuccess = false;
   Completer<void>? block;
@@ -225,6 +230,7 @@ class CameraTransport extends PtpIpTransport {
             directory: directories.contains(parameters.first),
             extension: extension,
             modified: modified,
+            name: names[parameters.first],
           ),
         );
       case 0x9803:
@@ -254,6 +260,21 @@ class CameraTransport extends PtpIpTransport {
                       : 0);
         final requested = operation == 0x1009 ? size : parameters.last;
         final count = shortSuccess ? requested - 1 : requested;
+        final head = exifHead;
+        if (head != null &&
+            operation != 0x1009 &&
+            offset == 0 &&
+            requested <= head.length) {
+          if (sink != null) {
+            sink.add(head.sublist(0, requested));
+            await sink.flush();
+            return PtpResponse(0x2001, [requested], Uint8List(0), requested);
+          }
+          return result(
+            bytes: head.sublist(0, requested),
+            parameters: [requested],
+          );
+        }
         final bytes = Uint8List.fromList(
           List.generate(count, (i) => (offset + i) % 251),
         );
@@ -304,6 +325,19 @@ void expectPreview(Uint8List jpeg, int width, int height, String corners) {
         (image.getPixel(column, row).r / 80).round(),
   ];
   expect(shades.join(), corners);
+}
+
+/// Encoded JPEG carrying [orientation], padded so the adapter's small head
+/// read can request it without hitting EOF.
+Uint8List exifHead(int orientation, {int minLength = 8 * 1024}) {
+  final jpeg = img.encodeJpg(
+    quadrants()..exif.imageIfd.orientation = orientation,
+  );
+  if (jpeg.length >= minLength) return jpeg;
+  return Uint8List.fromList([
+    ...jpeg,
+    ...List<int>.filled(minLength - jpeg.length, 0),
+  ]);
 }
 
 void main() {
@@ -507,7 +541,7 @@ void main() {
   });
 
   test(
-    'Sony returns eight files early then 100 per page, skipping directories',
+    'Sony returns eight files early then 20 per page, skipping directories',
     () async {
       wire.handles = List.generate(114, (index) => index + 1)..remove(90);
       wire.directories.add(1);
@@ -518,12 +552,17 @@ void main() {
       expect(first.items.first.id, '00010001:00000002');
       expect(first.items.first.directory, contains(adapter.profile!.id));
       expect(wire.calls.where((c) => c.op == 0x1008), hasLength(9));
-      final regular = await adapter.listFiles(cursor: first.nextCursor);
-      expect(regular.items, hasLength(100));
-      final last = await adapter.listFiles(cursor: regular.nextCursor);
-      expect(last.items, hasLength(4));
-      expect(last.nextCursor, isNull);
-      expect(last.items.last.id, '00010001:00000072');
+      final pageSizes = <int>[first.items.length];
+      var cursor = first.nextCursor;
+      String? lastId;
+      while (cursor != null) {
+        final page = await adapter.listFiles(cursor: cursor);
+        pageSizes.add(page.items.length);
+        lastId = page.items.isNotEmpty ? page.items.last.id : lastId;
+        cursor = page.nextCursor;
+      }
+      expect(pageSizes, [8, 20, 20, 20, 20, 20, 4]);
+      expect(lastId, '00010001:00000072');
       final newest = await adapter.listFiles(newestFirst: true);
       expect(newest.items.first.id, '00010001:00000072');
       expect(newest.items.last.id, '00010001:0000006b');
@@ -687,6 +726,38 @@ void main() {
       expect(wire.calls.map((call) => call.op).toSet(), {0x100a});
     },
   );
+  test(
+    'page prefetch rotates EXIF-less thumbnails from the original orientation',
+    () async {
+      await adapter.connect(candidate());
+      wire.extension = 'ARW';
+      wire.exifHead = exifHead(6);
+      final page = await adapter.listFiles();
+      final raw = page.items.first;
+      // Real Sony GetThumb returns a plain JPEG with no orientation tag.
+      wire.thumbnail = img.encodeJpg(quadrants());
+      wire.calls.clear();
+      final thumbnail = await adapter.loadThumbnail(raw.id);
+      expectPreview(thumbnail!, 64, 96, '2031');
+      expect(wire.calls.map((call) => call.op).toSet(), {0x100a});
+    },
+  );
+  test('RAW and JPG with the same base name read orientation once', () async {
+    await adapter.connect(candidate());
+    wire.handles = [1, 2];
+    wire.names.addAll({1: 'DSC0001.ARW', 2: 'DSC0001.JPG'});
+    wire.exifHead = exifHead(8);
+    final page = await adapter.listFiles();
+    expect(page.items.map((file) => file.name), ['DSC0001.ARW', 'DSC0001.JPG']);
+    expect(wire.calls.where((call) => call.op == 0x101b), hasLength(1));
+    wire.thumbnail = img.encodeJpg(quadrants());
+    expectPreview(
+      (await adapter.loadThumbnail(page.items.last.id))!,
+      64,
+      96,
+      '1302',
+    );
+  });
   test('unreliable PNG orientation leaves landscape pixels alone', () async {
     await adapter.connect(candidate());
     for (final sample in [

@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:path_provider/path_provider.dart';
 
+import '../data/local/gallery_preferences.dart';
 import '../data/local/thumbnail_disk_cache.dart';
 import '../data/local/shared_storage.dart';
 import '../data/adapters/camera_session_factory.dart';
@@ -27,6 +28,7 @@ import '../features/import_queue/transfer_queue.dart';
 import '../features/gallery/preview_import_result.dart';
 import '../platform/camera_credential_store.dart';
 import '../platform/transfer_background.dart';
+import '../data/dev_log.dart';
 
 enum CameraConnectionStage { joiningWifi, searching, connecting, ready }
 
@@ -46,7 +48,11 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
     this.connectionRetryDelay = const Duration(milliseconds: 600),
   }) : sessionRegistry =
            sessionRegistry ??
-           CameraSessionRegistry([const SonyPtpSessionFactory()]),
+           CameraSessionRegistry([
+             SonyPtpSessionFactory(
+               pageSize: () => GalleryPreferences.shared.pageSize,
+             ),
+           ]),
        background = background ?? TransferBackground(),
        credentialStore =
            credentialStore ?? const MethodChannelCameraCredentialStore(),
@@ -171,7 +177,9 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
       try {
         await background.releaseNetwork();
       } catch (cleanupError) {
-        debugPrint('CamPort runtime: route cleanup failed: $cleanupError');
+        assert(
+          devLog(() => 'CamPort runtime: route cleanup failed: $cleanupError'),
+        );
       }
       throw const CameraWifiUnavailableException('连接相机 Wi-Fi 超时，请重新扫描相机二维码。');
     }
@@ -185,20 +193,27 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
       try {
         await background.releaseNetwork();
       } catch (cleanupError) {
-        debugPrint('CamPort runtime: route cleanup failed: $cleanupError');
+        assert(
+          devLog(() => 'CamPort runtime: route cleanup failed: $cleanupError'),
+        );
       }
       throw failure;
     }
     final actualGateway = network['host'];
     if (expectedGateway != null && actualGateway != expectedGateway) {
-      debugPrint(
-        'CamPort runtime: camera route mismatch expected=$expectedGateway actual=${actualGateway ?? 'unknown'}',
+      assert(
+        devLog(
+          () =>
+              'CamPort runtime: camera route mismatch expected=$expectedGateway actual=${actualGateway ?? 'unknown'}',
+        ),
       );
       _cameraWifiGateway = null;
       try {
         await background.releaseNetwork();
       } catch (cleanupError) {
-        debugPrint('CamPort runtime: route cleanup failed: $cleanupError');
+        assert(
+          devLog(() => 'CamPort runtime: route cleanup failed: $cleanupError'),
+        );
       }
       throw const CameraWifiUnavailableException(
         '手机当前连接的不是相机 Wi-Fi，请重新扫描相机二维码。',
@@ -365,14 +380,17 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
     endpoints = const [];
     _notify();
     try {
-      debugPrint('CamPort discovery: prepare network');
+      assert(devLog(() => 'CamPort discovery: prepare network'));
       final network = await _prepareCameraNetwork(
         expectedGateway: _cameraWifiGateway,
       );
       if (generation != _discoveryGeneration) return;
       networkMessage = network['message'] as String?;
-      debugPrint(
-        'CamPort discovery: network connected=${network['connected']} host=${network['host'] ?? 'none'}',
+      assert(
+        devLog(
+          () =>
+              'CamPort discovery: network connected=${network['connected']} host=${network['host'] ?? 'none'}',
+        ),
       );
       if (network['connected'] != true) {
         throw StateError(networkMessage ?? '请先连接相机 Wi-Fi');
@@ -380,13 +398,15 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
       final found = await sessionRegistry.discover();
       if (generation != _discoveryGeneration) return;
       endpoints = found;
-      debugPrint('CamPort discovery: found ${endpoints.length} camera(s)');
+      assert(
+        devLog(() => 'CamPort discovery: found ${endpoints.length} camera(s)'),
+      );
       if (endpoints.isEmpty) {
         error = StateError('没有发现相机；请确认智能手机连接模式，或手动输入相机 IP');
       }
     } catch (e) {
       if (generation != _discoveryGeneration) return;
-      debugPrint('CamPort discovery failed: $e');
+      assert(devLog(() => 'CamPort discovery failed: $e'));
       error = e;
     } finally {
       if (generation == _discoveryGeneration) {
@@ -397,18 +417,27 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
             endpoints.isEmpty &&
             _cameraWifiGateway == null) {
           try {
-            debugPrint('CamPort discovery: releasing network; no camera found');
+            assert(
+              devLog(
+                () => 'CamPort discovery: releasing network; no camera found',
+              ),
+            );
             await background.releaseNetwork();
           } catch (failure) {
             if (generation == _discoveryGeneration) error ??= failure;
           }
         } else if (!connected && endpoints.isNotEmpty) {
-          debugPrint(
-            'CamPort discovery: retaining camera Wi-Fi route for connection',
+          assert(
+            devLog(
+              () => 'CamPort discovery: retaining camera Wi-Fi route for connection',
+            ),
           );
         }
-        debugPrint(
-          'CamPort discovery: finished endpoints=${endpoints.length} elapsed=${stopwatch.elapsedMilliseconds}ms error=${error ?? 'none'}',
+        assert(
+          devLog(
+            () =>
+                'CamPort discovery: finished endpoints=${endpoints.length} elapsed=${stopwatch.elapsedMilliseconds}ms error=${error ?? 'none'}',
+          ),
         );
         _notify();
       }
@@ -452,7 +481,7 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
         try {
           await background.releaseNetwork();
         } catch (_) {
-          debugPrint('CamPort runtime: QR route cleanup failed');
+          assert(devLog(() => 'CamPort runtime: QR route cleanup failed'));
         }
       }
       if (_closed || generation != _generation) throw StateError('连接已取消');
@@ -568,9 +597,7 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
     final credential = await readCameraCredential(saved.id);
     _checkFlow(flow);
     if (credential == null) {
-      throw const CameraCredentialUnavailableException(
-        '已保存的相机凭据不可用，请重新扫码连接。',
-      );
+      throw const CameraCredentialUnavailableException('已保存的相机凭据不可用，请重新扫码连接。');
     }
     final previous = _detachSession();
     if (previous != null) {
@@ -776,8 +803,11 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
           forTransfer: forTransfer,
           expectedIdentity: expectedIdentity,
         ).catchError((Object failure, StackTrace stack) async {
-          debugPrint(
-            'CamPort runtime: connection failed camera=${connectTarget.model ?? connectTarget.displayName}: $failure',
+          assert(
+            devLog(
+              () =>
+                  'CamPort runtime: connection failed camera=${connectTarget.model ?? connectTarget.displayName}: $failure',
+            ),
           );
           // Keep the explicitly joined camera route while the connection UI
           // offers retry. It is released when that route is left, or when the
@@ -808,8 +838,11 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
         expectedIdentity: expectedIdentity,
       );
     } on CameraStorageUnavailableException catch (error) {
-      debugPrint(
-        'CamPort runtime: camera session is ready but storage is empty; retrying once after 2s: $error',
+      assert(
+        devLog(
+          () =>
+              'CamPort runtime: camera session is ready but storage is empty; retrying once after 2s: $error',
+        ),
       );
       await Future<void>.delayed(const Duration(seconds: 2));
       if (_closed || generation != _generation) throw StateError('连接已取消');
@@ -831,8 +864,11 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
     error = null;
     final host = target.connectionConfiguration['host'] ?? 'unknown';
     final port = target.connectionConfiguration['port'] ?? '15740';
-    debugPrint(
-      'CamPort runtime: preparing network for ${target.model ?? target.displayName} at $host:$port',
+    assert(
+      devLog(
+        () =>
+            'CamPort runtime: preparing network for ${target.model ?? target.displayName} at $host:$port',
+      ),
     );
     final configuredGateway =
         target.connectionConfiguration['cameraWifiGateway'];
@@ -847,8 +883,11 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
     );
     if (_closed || generation != _generation) throw StateError('连接已取消');
     networkMessage = network['message'] as String?;
-    debugPrint(
-      'CamPort runtime: network ready=${network['connected']} host=${network['host'] ?? 'unknown'}',
+    assert(
+      devLog(
+        () =>
+            'CamPort runtime: network ready=${network['connected']} host=${network['host'] ?? 'unknown'}',
+      ),
     );
     if (network['connected'] != true) {
       throw StateError(networkMessage ?? '请先连接相机 Wi-Fi');
@@ -861,25 +900,29 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
     await _detachSession()?.close();
     if (_closed || generation != _generation) throw StateError('连接已取消');
     final adapter = sessionRegistry.create(target, _guid);
-    debugPrint(
-      'CamPort runtime: adapter=${sessionRegistry.adapterId(target)} created',
+    assert(
+      devLog(
+        () =>
+            'CamPort runtime: adapter=${sessionRegistry.adapterId(target)} created',
+      ),
     );
     _opening = adapter;
     CameraProfile? previousProfile;
     final previousLastId = _lastProfileId;
     try {
       final result = await adapter.connect(target);
-      debugPrint(
-        'CamPort runtime: adapter connected model=${result.model ?? result.displayName}',
+      assert(
+        devLog(
+          () =>
+              'CamPort runtime: adapter connected model=${result.model ?? result.displayName}',
+        ),
       );
       if (sessionRegistry.adapterId(result) !=
           sessionRegistry.adapterId(target)) {
         throw StateError('相机适配器标识发生变化，请重新连接');
       }
       if (expectedIdentity != null && result.id != expectedIdentity) {
-        throw const CameraIdentityMismatchException(
-          '连接的相机与所选记录不一致，请重新扫码确认。',
-        );
+        throw const CameraIdentityMismatchException('连接的相机与所选记录不一致，请重新扫码确认。');
       }
       if (_closed || generation != _generation) throw StateError('连接已取消');
       previousProfile = _profiles[result.id];
@@ -901,11 +944,11 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
       _reconnectOnResume = true;
       _opening = null;
       connectionEpoch++;
-      debugPrint('CamPort runtime: profile persisted; session ready');
+      assert(devLog(() => 'CamPort runtime: profile persisted; session ready'));
       _notify();
       return result;
     } catch (e) {
-      debugPrint('CamPort runtime: adapter connection failed: $e');
+      assert(devLog(() => 'CamPort runtime: adapter connection failed: $e'));
       await adapter.close();
       if (identical(_adapter, adapter)) _adapter = null;
       if (identical(_opening, adapter)) _opening = null;
@@ -998,7 +1041,8 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
     }
     final file = File(job.destinationPath);
     if (await FileSystemEntity.type(file.path, followLinks: false) !=
-        FileSystemEntityType.file || await file.length() != job.totalBytes) {
+            FileSystemEntityType.file ||
+        await file.length() != job.totalBytes) {
       throw const FileSystemException('本机文件已移动或不可访问');
     }
     return file.readAsBytes();
@@ -1152,7 +1196,9 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
     }
     if (target is! SharedStorageImportDestination ||
         target.kind != SharedStorageImportDestination.pictures) {
-      return [([...viewable, ...others], target)];
+      return [
+        ([...viewable, ...others], target),
+      ];
     }
     return [
       if (viewable.isNotEmpty) (viewable, target),
@@ -1271,16 +1317,21 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
     try {
       await opening?.close();
     } catch (failure) {
-      debugPrint(
-        'CamPort runtime: closing interrupted session failed: $failure',
+      assert(
+        devLog(
+          () => 'CamPort runtime: closing interrupted session failed: $failure',
+        ),
       );
     }
     if (!identical(active, opening)) {
       try {
         await active?.close();
       } catch (failure) {
-        debugPrint(
-          'CamPort runtime: closing interrupted session failed: $failure',
+        assert(
+          devLog(
+            () =>
+                'CamPort runtime: closing interrupted session failed: $failure',
+          ),
         );
       }
     }

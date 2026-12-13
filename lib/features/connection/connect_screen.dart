@@ -11,6 +11,7 @@ import '../../domain/ports/camera_session.dart';
 import '../gallery/gallery_screen.dart';
 import '../import_queue/import_queue_screen.dart';
 import 'qr_scan_screen.dart';
+import '../../data/dev_log.dart';
 
 /// User-initiated camera discovery and manual LAN connection.
 ///
@@ -76,7 +77,9 @@ class _ConnectScreenState extends State<ConnectScreen> {
     if (!runtime.connected) {
       unawaited(
         runtime.cancelConnection().catchError((Object error) {
-          debugPrint('CamPort flow: camera route cleanup failed: $error');
+          assert(
+            devLog(() => 'CamPort flow: camera route cleanup failed: $error'),
+          );
         }),
       );
     }
@@ -127,12 +130,12 @@ class _ConnectScreenState extends State<ConnectScreen> {
       _savedRetry = false;
       _sessionError = null;
     });
-    debugPrint('CamPort flow: discovery started source=wifi-search');
+    assert(devLog(() => 'CamPort flow: discovery started source=wifi-search'));
     try {
       await runtime.search();
       if (!_current(operation)) return;
       if (runtime.error != null || runtime.endpoints.isEmpty) {
-        debugPrint('CamPort flow: discovery ended without a camera');
+        assert(devLog(() => 'CamPort flow: discovery ended without a camera'));
         setState(() {
           _stage = null;
           _failureKind = runtime.error is CameraWifiUnavailableException
@@ -142,18 +145,24 @@ class _ConnectScreenState extends State<ConnectScreen> {
         });
       } else if (runtime.endpoints.length == 1) {
         final endpoint = runtime.endpoints.single;
-        debugPrint(
-          'CamPort flow: one camera found; auto-connect host=${endpoint.connectionConfiguration['host'] ?? 'unknown'}',
+        assert(
+          devLog(
+            () =>
+                'CamPort flow: one camera found; auto-connect host=${endpoint.connectionConfiguration['host'] ?? 'unknown'}',
+          ),
         );
         await _connectProfile(endpoint, alreadyBusy: true, discovered: true);
       } else {
-        debugPrint(
-          'CamPort flow: ${runtime.endpoints.length} cameras found; awaiting selection',
+        assert(
+          devLog(
+            () =>
+                'CamPort flow: ${runtime.endpoints.length} cameras found; awaiting selection',
+          ),
         );
         setState(() => _stage = null);
       }
     } catch (error) {
-      debugPrint('CamPort flow: discovery failed: $error');
+      assert(devLog(() => 'CamPort flow: discovery failed: $error'));
       if (_current(operation)) {
         setState(() {
           _stage = null;
@@ -208,7 +217,8 @@ class _ConnectScreenState extends State<ConnectScreen> {
       _openGallery();
       if (runtime.credentialWarning case final warning?) {
         if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(warning)));
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(warning)));
       }
     } catch (error) {
       if (_current(operation)) {
@@ -258,17 +268,25 @@ class _ConnectScreenState extends State<ConnectScreen> {
       _savedRetry = false;
       _sessionError = null;
     });
-    debugPrint(
-      'CamPort flow: PTP connect started host=${profile.connectionConfiguration['host'] ?? 'unknown'} port=${profile.connectionConfiguration['port'] ?? '15740'} model=${profile.model ?? 'unknown'}',
+    assert(
+      devLog(
+        () =>
+            'CamPort flow: PTP connect started host=${profile.connectionConfiguration['host'] ?? 'unknown'} port=${profile.connectionConfiguration['port'] ?? '15740'} model=${profile.model ?? 'unknown'}',
+      ),
     );
     try {
       await runtime.connectProfile(profile);
-      debugPrint(
-        'CamPort flow: PTP connect succeeded model=${runtime.profile?.model ?? runtime.profile?.displayName ?? 'unknown'}',
+      assert(
+        devLog(
+          () =>
+              'CamPort flow: PTP connect succeeded model=${runtime.profile?.model ?? runtime.profile?.displayName ?? 'unknown'}',
+        ),
       );
       if (_current(operation)) _openGallery();
     } catch (error, stackTrace) {
-      debugPrint('CamPort flow: PTP connect failed: $error\n$stackTrace');
+      assert(
+        devLog(() => 'CamPort flow: PTP connect failed: $error\n$stackTrace'),
+      );
       if (_current(operation)) {
         setState(() {
           _stage = null;
@@ -308,12 +326,18 @@ class _ConnectScreenState extends State<ConnectScreen> {
       _savedRetry = true;
       _sessionError = null;
     });
-    debugPrint('CamPort flow: saved-camera reconnect started id=${saved.id}');
+    assert(
+      devLog(
+        () => 'CamPort flow: saved-camera reconnect started id=${saved.id}',
+      ),
+    );
     try {
       await runtime.connectSaved(saved);
       if (_current(operation)) _openGallery();
     } catch (error) {
-      debugPrint('CamPort flow: saved-camera reconnect failed: $error');
+      assert(
+        devLog(() => 'CamPort flow: saved-camera reconnect failed: $error'),
+      );
       if (_current(operation)) {
         setState(() {
           _stage = null;
@@ -397,9 +421,8 @@ class _ConnectScreenState extends State<ConnectScreen> {
       await runtime.forgetProfile(saved.id);
     } catch (error) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(error.toString())),
-        );
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(error.toString())));
       }
     }
   }
@@ -425,8 +448,11 @@ class _ConnectScreenState extends State<ConnectScreen> {
   void _openGallery() {
     final profile = runtime.profile;
     if (profile == null) return;
-    debugPrint(
-      'CamPort flow: opening gallery camera=${profile.displayName} id=${profile.id}',
+    assert(
+      devLog(
+        () =>
+            'CamPort flow: opening gallery camera=${profile.displayName} id=${profile.id}',
+      ),
     );
     unawaited(
       Navigator.of(context).push<void>(
@@ -536,8 +562,9 @@ class _ConnectScreenState extends State<ConnectScreen> {
                           kind: failureKind,
                           message: failureMessage,
                           submitting: _submitting,
-                          onRetry: routeFailure ||
-                              failureKind == _ConnectionFailureKind.identity
+                          onRetry:
+                              routeFailure ||
+                                  failureKind == _ConnectionFailureKind.identity
                               ? _scanQr
                               : _retryConnection,
                           onScan: _scanQr,
@@ -1069,9 +1096,7 @@ class _SavedCamerasSection extends StatelessWidget {
                 contentPadding: const EdgeInsets.symmetric(horizontal: 8),
                 leading: const Icon(Icons.photo_camera_outlined),
                 title: Text(saved.displayName),
-                subtitle: Text(
-                  saved.connectionConfiguration['host'] ?? '地址未知',
-                ),
+                subtitle: Text(saved.connectionConfiguration['host'] ?? '地址未知'),
                 trailing: IconButton(
                   tooltip: '忘记 ${saved.displayName}',
                   onPressed: busy ? null : () => onForget(saved),

@@ -17,8 +17,10 @@ import '../../domain/ports/camera_adapter.dart';
 import '../../domain/ports/camera_session.dart';
 import '../../domain/ports/raw_preview_source.dart';
 import '../png_orientation.dart';
+import '../exif_orientation.dart';
 import '../protocol/ptp_codec.dart';
 import '../protocol/ptp_ip_transport.dart';
+import '../dev_log.dart';
 
 const _ok = 0x2001;
 const _chunkBytes = 1024 * 1024;
@@ -29,6 +31,11 @@ const _chunkBytes = 1024 * 1024;
 // opcode the camera actually reports.
 const _ocGetPartialLargeObject = 0x9219;
 const _ocLegacyGetPartialObject = 0x9211;
+
+/// Header bytes fetched per original while prefetching EXIF orientation.
+/// Sony writes orientation near the front (IFD0), so a small batch read is
+/// enough and avoids pulling a second copy of the full image.
+const _orientationHeadBytes = 8 * 1024;
 const _pcRemote =
     '相机没有提供存储卡内容传输。请关闭 PC Remote（电脑遥控），在相机上使用 Smartphone Connect（智能手机连接）后重试。';
 const _noStorage = '相机已连接，但没有开放存储卡内容。请确认相机已插入存储卡，并处于“发送到智能手机”连接状态后重试。';
@@ -40,20 +47,32 @@ class SonyPtpCameraAdapter implements CameraSession, RawPreviewSource {
   SonyPtpCameraAdapter({
     required Uint8List guid,
     PtpIpTransport? transport,
-    this.pageSize = 100,
+    int? pageSize,
+    int Function()? pageSizeProvider,
   }) : _guid = Uint8List.fromList(guid),
+       _pageSize = pageSizeProvider ?? (() => pageSize ?? 20),
        // GetObject-only cameras may send an entire large original in one
        // PTP/IP packet. The transport still pulls at most 64 KiB at a time,
        // while each command's maxDataBytes is the fresh source file size.
        _transport = transport ?? PtpIpTransport(maxPacketBytes: 0xffffffff) {
-    if (guid.length != 16 || pageSize < 1 || pageSize > 200) {
+    final effective = _pageSize();
+    if (guid.length != 16 || effective < 1 || effective > 200) {
       throw ArgumentError('Invalid Sony adapter configuration');
     }
   }
 
   final Uint8List _guid;
   final PtpIpTransport _transport;
-  final int pageSize;
+  final int Function() _pageSize;
+
+  int get pageSize {
+    final value = _pageSize();
+    if (value < 1 || value > 200) {
+      throw StateError('图库分页大小超出允许范围');
+    }
+    return value;
+  }
+
   CameraProfile? _profile;
   String? _cacheNamespace;
   bool _ready = false;
@@ -64,6 +83,10 @@ class SonyPtpCameraAdapter implements CameraSession, RawPreviewSource {
   final Set<int> _operations = {};
   final Map<int, _Storage> _storages = {};
   final Map<String, CameraFile> _metadata = {};
+
+  /// EXIF orientation per file id, prefetched once per gallery page so every
+  /// thumbnail reuses it instead of re-reading the original.
+  final Map<String, int> _orientations = {};
   // Keep up to eight large GetThumb responses (2 MiB each) for detail views.
   // The gallery only retains a downscaled copy. Never request the image twice.
   final _largeThumbnails = <(String, String?), Uint8List>{};
@@ -99,20 +122,28 @@ class SonyPtpCameraAdapter implements CameraSession, RawPreviewSource {
     _cacheNamespace = null;
     _storages.clear();
     _metadata.clear();
+    _orientations.clear();
     _largeThumbnails.clear();
     _operations.clear();
     _handles = null;
     _epoch = _nonce();
     try {
-      debugPrint('CamPort PTP: opening command/event channels at $host:$port');
+      assert(
+        devLog(
+          () => 'CamPort PTP: opening command/event channels at $host:$port',
+        ),
+      );
       await _transport.connect(host: host, port: port, guid: _guid);
-      debugPrint('CamPort PTP: command/event channels initialized');
+      assert(devLog(() => 'CamPort PTP: command/event channels initialized'));
       _check(generation);
       final info = _DeviceInfo.parse(
         (await _call(0x1001, generation, transactionId: 0)).data,
       );
-      debugPrint(
-        'CamPort PTP: device info manufacturer=${info.manufacturer} model=${info.model} operations=${info.operations.length}',
+      assert(
+        devLog(
+          () =>
+              'CamPort PTP: device info manufacturer=${info.manufacturer} model=${info.model} operations=${info.operations.length}',
+        ),
       );
       _check(generation);
       if (!RegExp(
@@ -122,6 +153,12 @@ class SonyPtpCameraAdapter implements CameraSession, RawPreviewSource {
         throw UnsupportedError('此连接不是 Sony 相机');
       }
       _operations.addAll(info.operations);
+      assert(
+        devLog(
+          () =>
+              'CamPort PTP: operations=${_operations.map((op) => '0x${op.toRadixString(16)}').join(',')}',
+        ),
+      );
       final manualZve10 =
           profile.id.startsWith('manual:') &&
           (profile.model ?? info.model).toUpperCase().replaceAll(
@@ -141,11 +178,11 @@ class SonyPtpCameraAdapter implements CameraSession, RawPreviewSource {
         try {
           await _call(0x1002, generation, parameters: [1], transactionId: 0);
           standardSession = true;
-          debugPrint('CamPort PTP: standard session opened');
+          assert(devLog(() => 'CamPort PTP: standard session opened'));
         } on SonyPtpResponseException catch (e) {
           if (e.code == 0x201e) {
             standardSession = true;
-            debugPrint('CamPort PTP: standard session already open');
+            assert(devLog(() => 'CamPort PTP: standard session already open'));
           } else if (e.code != 0x2005) {
             rethrow;
           }
@@ -163,8 +200,11 @@ class SonyPtpCameraAdapter implements CameraSession, RawPreviewSource {
           try {
             await _call(0x1003, generation);
           } on SonyPtpResponseException catch (e) {
-            debugPrint(
-              'CamPort PTP: CloseSession before Sony retry returned 0x${e.code.toRadixString(16)}',
+            assert(
+              devLog(
+                () =>
+                    'CamPort PTP: CloseSession before Sony retry returned 0x${e.code.toRadixString(16)}',
+              ),
             );
           }
           standardSession = false;
@@ -172,7 +212,7 @@ class SonyPtpCameraAdapter implements CameraSession, RawPreviewSource {
         try {
           await _call(0x9210, generation, parameters: [1, 1], transactionId: 0);
           sonySession = true;
-          debugPrint('CamPort PTP: Sony contents session opened');
+          assert(devLog(() => 'CamPort PTP: Sony contents session opened'));
         } on SonyPtpResponseException catch (e) {
           if (e.code != 0x2005) rethrow;
         }
@@ -217,7 +257,9 @@ class SonyPtpCameraAdapter implements CameraSession, RawPreviewSource {
         }
         await _refreshStorage(id, generation);
       }
-      debugPrint('CamPort PTP: initialized ${ids.length} storage unit(s)');
+      assert(
+        devLog(() => 'CamPort PTP: initialized ${ids.length} storage unit(s)'),
+      );
       final identity = _identity(info, profile);
       _check(generation);
       final id = identity ?? 'sony:unverified:${_nonce()}';
@@ -240,12 +282,17 @@ class SonyPtpCameraAdapter implements CameraSession, RawPreviewSource {
       );
       _check(generation);
       _ready = true;
-      debugPrint(
-        'CamPort PTP: connection ready; identityVerified=${identity != null} contents=$contentsEnabled',
+      assert(
+        devLog(
+          () =>
+              'CamPort PTP: connection ready; identityVerified=${identity != null} contents=$contentsEnabled',
+        ),
       );
       return _profile!;
     } catch (error, stackTrace) {
-      debugPrint('CamPort PTP: connection failed: $error\n$stackTrace');
+      assert(
+        devLog(() => 'CamPort PTP: connection failed: $error\n$stackTrace'),
+      );
       if (_generation == generation) {
         _ready = false;
         await _transport.close();
@@ -341,6 +388,8 @@ class SonyPtpCameraAdapter implements CameraSession, RawPreviewSource {
     }
     final refs = _handles!;
     final items = <CameraFile>[];
+    final orientedRefs = <_ObjectRef>[];
+    final orientedFiles = <CameraFile>[];
     final refreshed = <int>{};
     final limit = cursor == null ? math.min(8, pageSize) : pageSize;
     while (index < refs.length && items.length < limit) {
@@ -354,8 +403,17 @@ class SonyPtpCameraAdapter implements CameraSession, RawPreviewSource {
       if (!meta.association) {
         items.add(meta.file);
         _metadata[meta.file.id] = meta.file;
+        if (_needsOrientation(meta.file)) {
+          orientedRefs.add(ref);
+          orientedFiles.add(meta.file);
+        }
       }
     }
+    // One prefetch pass per returned page. Orientation is cached per handle,
+    // so later pages, thumbnail retries and detail views never re-read the
+    // original just to know which way it was shot.
+    await _prefetchOrientations(orientedRefs, orientedFiles, generation);
+    checkScan();
     return CameraPage(
       items: items,
       nextCursor: index < refs.length ? '$_epoch:$snapshot:$index' : null,
@@ -398,10 +456,20 @@ class SonyPtpCameraAdapter implements CameraSession, RawPreviewSource {
     r.uint16();
     var size = r.uint32();
     r.uint16(); // thumbnail format
-    for (var i = 0; i < 6; i++) {
-      r.uint32();
-    }
+    final thumbCompressedSize = r.uint32();
+    final thumbW = r.uint32();
+    final thumbH = r.uint32();
+    final imageW = r.uint32();
+    final imageH = r.uint32();
+    final imageBitDepth = r.uint32();
     final parent = r.uint32();
+    assert(
+      devLog(
+        () =>
+            'CamPort meta: ${ref.id} image=${imageW}x$imageH thumb=${thumbW}x$thumbH '
+            'bytes=$thumbCompressedSize depth=$imageBitDepth',
+      ),
+    );
     final association = r.uint16();
     r.uint32();
     r.uint32();
@@ -453,6 +521,88 @@ class SonyPtpCameraAdapter implements CameraSession, RawPreviewSource {
     return _ObjectMeta(file, format == 0x3001 || association != 0);
   }
 
+  bool _needsOrientation(CameraFile file) =>
+      file.format == CameraFileFormat.raw ||
+      file.format == CameraFileFormat.jpeg;
+
+  /// Reads orientation for one page of originals in a single sequential pass
+  /// and caches it per file. Best-effort: a header that cannot be read or
+  /// parsed falls back to 1 (normal) instead of failing the whole page.
+  Future<void> _prefetchOrientations(
+    List<_ObjectRef> refs,
+    List<CameraFile> files,
+    int generation,
+  ) async {
+    // RAW/JPG pairs share a base name and orientation; read each pair once.
+    final byBaseName = <String, int>{};
+    for (var i = 0; i < refs.length; i++) {
+      final id = files[i].id;
+      if (_orientations.containsKey(id)) continue;
+      final key = _orientationKey(files[i]);
+      final shared = byBaseName[key];
+      if (shared != null) {
+        _orientations[id] = shared;
+        continue;
+      }
+      var orientation = 1;
+      try {
+        final head = await _readOriginalHead(
+          refs[i].handle,
+          _orientationHeadBytes,
+          generation,
+        );
+        if (head != null) orientation = readExifOrientation(head);
+      } on SonyPtpResponseException {
+        orientation = 1;
+      } on FormatException {
+        orientation = 1;
+      }
+      _check(generation);
+      assert(
+        devLog(
+          () =>
+              'CamPort orient: ${files[i].name} ${files[i].format.name} => $orientation',
+        ),
+      );
+      byBaseName[key] = orientation;
+      _orientations[id] = orientation;
+    }
+  }
+
+  String _orientationKey(CameraFile file) {
+    final name = file.name;
+    final dot = name.lastIndexOf('.');
+    final base = (dot < 0 ? name : name.substring(0, dot)).toLowerCase();
+    return '${file.directory ?? ''}|$base';
+  }
+
+  /// Reads the first [length] bytes of an original file. Uses the same
+  /// contents-transfer opcodes as download so a camera that only exposes the
+  /// Sony partial read still works; returns null when neither is supported.
+  Future<Uint8List?> _readOriginalHead(
+    int handle,
+    int length,
+    int generation,
+  ) async {
+    if (_operations.contains(_ocLegacyGetPartialObject)) {
+      return (await _call(
+        _ocLegacyGetPartialObject,
+        generation,
+        parameters: [handle, 0, 0, length],
+        maxDataBytes: length,
+      )).data;
+    }
+    if (_operations.contains(0x101b)) {
+      return (await _call(
+        0x101b,
+        generation,
+        parameters: [handle, 0, length],
+        maxDataBytes: length,
+      )).data;
+    }
+    return null;
+  }
+
   Future<void> _refreshStorage(int id, int generation) async {
     final r = PtpReader(
       (await _call(0x1005, generation, parameters: [id])).data,
@@ -494,8 +644,11 @@ class SonyPtpCameraAdapter implements CameraSession, RawPreviewSource {
     if (reader.remaining != 0) {
       throw const FormatException('Invalid storage ID list');
     }
-    debugPrint(
-      'CamPort PTP: storage enumeration session=$session count=${ids.length} ids=${ids.map(_hex).join(",")}',
+    assert(
+      devLog(
+        () =>
+            'CamPort PTP: storage enumeration session=$session count=${ids.length} ids=${ids.map(_hex).join(",")}',
+      ),
     );
     return ids;
   }
@@ -521,8 +674,9 @@ class SonyPtpCameraAdapter implements CameraSession, RawPreviewSource {
       final dimensions = _previewHeader(bytes);
       if (dimensions == null) return null;
       const edge = CameraAdapter.maxThumbnailEdge;
+      final orientation = _orientations[fileId] ?? 1;
       final result = await Isolate.run(
-        () => _resizePreview(bytes, dimensions, edge),
+        () => _resizePreview(bytes, dimensions, edge, orientation),
       );
       _check(generation);
       if (result != null &&
@@ -549,8 +703,9 @@ class SonyPtpCameraAdapter implements CameraSession, RawPreviewSource {
     if (bytes == null || file.format != CameraFileFormat.raw) return null;
     final dimensions = _previewHeader(bytes);
     if (dimensions == null) return null;
+    final orientation = _orientations[file.id] ?? 1;
     final image = await Isolate.run(
-      () => _resizePreview(bytes, dimensions, 2048),
+      () => _resizePreview(bytes, dimensions, 2048, orientation),
     );
     _check(generation);
     if (image == null) return null;
@@ -776,8 +931,11 @@ class SonyPtpCameraAdapter implements CameraSession, RawPreviewSource {
   }) async {
     _check(generation);
     final stopwatch = Stopwatch()..start();
-    debugPrint(
-      'CamPort PTP: command 0x${operation.toRadixString(16)} start dataLimit=$maxDataBytes sink=${sink != null}',
+    assert(
+      devLog(
+        () =>
+            'CamPort PTP: command 0x${operation.toRadixString(16)} start dataLimit=$maxDataBytes sink=${sink != null}',
+      ),
     );
     late final PtpResponse response;
     try {
@@ -789,14 +947,20 @@ class SonyPtpCameraAdapter implements CameraSession, RawPreviewSource {
         transactionId: transactionId,
       );
     } catch (error) {
-      debugPrint(
-        'CamPort PTP: command 0x${operation.toRadixString(16)} failed after ${stopwatch.elapsedMilliseconds}ms: $error',
+      assert(
+        devLog(
+          () =>
+              'CamPort PTP: command 0x${operation.toRadixString(16)} failed after ${stopwatch.elapsedMilliseconds}ms: $error',
+        ),
       );
       rethrow;
     }
     _check(generation);
-    debugPrint(
-      'CamPort PTP: command 0x${operation.toRadixString(16)} response=0x${response.code.toRadixString(16)} bytes=${response.receivedBytes} elapsed=${stopwatch.elapsedMilliseconds}ms',
+    assert(
+      devLog(
+        () =>
+            'CamPort PTP: command 0x${operation.toRadixString(16)} response=0x${response.code.toRadixString(16)} bytes=${response.receivedBytes} elapsed=${stopwatch.elapsedMilliseconds}ms',
+      ),
     );
     if (response.code != _ok) {
       throw SonyPtpResponseException(operation, response.code);
@@ -842,6 +1006,7 @@ class SonyPtpCameraAdapter implements CameraSession, RawPreviewSource {
   Future<void> close() async {
     ++_generation;
     _ready = false;
+    _orientations.clear();
     _largeThumbnails.clear();
     _handles = null;
     _active?.cancelled = true;
@@ -1089,7 +1254,12 @@ List<int>? _previewHeader(Uint8List bytes) {
   return [width, height];
 }
 
-Uint8List? _resizePreview(Uint8List bytes, List<int> dimensions, int maxEdge) {
+Uint8List? _resizePreview(
+  Uint8List bytes,
+  List<int> dimensions,
+  int maxEdge,
+  int orientation,
+) {
   try {
     const maxPixels = 8 * 1024 * 1024;
     img.Image? decoded;
@@ -1103,6 +1273,17 @@ Uint8List? _resizePreview(Uint8List bytes, List<int> dimensions, int maxEdge) {
         maxPixels: maxPixels,
         scale: scale,
       ).decode(bytes);
+      // The image decoder already bakes any EXIF orientation carried by the
+      // thumbnail. Sony's GetThumb carries none, so fall back to the
+      // orientation read once from the original during the page scan.
+      final embedded = orientation > 1 ? readExifOrientation(bytes) : 1;
+      if (decoded != null &&
+          embedded == 1 &&
+          orientation > 1 &&
+          orientation <= 8) {
+        decoded.exif.imageIfd.orientation = orientation;
+        decoded = img.bakeOrientation(decoded);
+      }
     } else {
       final png = splitPngOrientation(bytes);
       final decoder = img.PngDecoder(maxPixels: maxPixels);
@@ -1110,8 +1291,9 @@ Uint8List? _resizePreview(Uint8List bytes, List<int> dimensions, int maxEdge) {
         return null;
       }
       decoded = decoder.decodeFrame(0);
-      if (decoded != null && png.orientation != 1) {
-        decoded.exif.imageIfd.orientation = png.orientation;
+      final effective = png.orientation != 1 ? png.orientation : orientation;
+      if (decoded != null && effective > 1 && effective <= 8) {
+        decoded.exif.imageIfd.orientation = effective;
         decoded = img.bakeOrientation(decoded);
       }
     }
