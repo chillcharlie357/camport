@@ -3,6 +3,32 @@ description: Install the pinned SDK and locked dependencies
 runs:
   using: composite
   steps:
+    - name: Provide unzip for flutter-action on Windows
+      if: runner.os == 'Windows'
+      shell: bash
+      run: |
+        # subosito/flutter-action extracts the Windows SDK zip with `unzip`,
+        # which Git Bash on GitHub Windows runners no longer ships. bsdtar
+        # (the runner's `tar`) extracts zip archives, so expose a thin shim.
+        mkdir -p "$RUNNER_TEMP/bin"
+        cat > "$RUNNER_TEMP/bin/unzip" <<'EOF'
+        #!/usr/bin/env bash
+        archive=""
+        dest="."
+        while [ $# -gt 0 ]; do
+          case "$1" in
+            -q|-qq|-o) shift ;;
+            -d) dest="$2"; shift 2 ;;
+            *) archive="$1"; shift ;;
+          esac
+        done
+        # Git Bash's tar is GNU tar and cannot read zip, so delegate to the
+        # Windows system tar (bsdtar/libarchive) with explicit Windows paths.
+        exec /c/Windows/System32/tar.exe -xf "$(cygpath -w "$archive")" \
+          -C "$(cygpath -w "$dest")"
+        EOF
+        chmod +x "$RUNNER_TEMP/bin/unzip"
+        echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
     - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
       with:
         flutter-version: '3.47.5'
