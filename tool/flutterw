@@ -1,0 +1,39 @@
+#!/bin/sh
+# Run from the target worktree. Only the SDK and user caches are shared.
+set -eu
+
+if [ -z "${FLUTTER_ROOT:-}" ] && common=$(git rev-parse --git-common-dir 2>/dev/null); then
+    shared=$(CDPATH= cd -P "$common/.." && pwd)/.worktrees/sony-camera-transfer/.tools/flutter
+    if [ -x "$shared/bin/flutter" ]; then
+        FLUTTER_ROOT=$shared
+    fi
+fi
+
+if [ -n "${FLUTTER_ROOT:-}" ]; then
+    if [ ! -x "$FLUTTER_ROOT/bin/flutter" ]; then
+        printf 'Cannot execute %s/bin/flutter. Fix or unset FLUTTER_ROOT.\n' "$FLUTTER_ROOT" >&2
+        exit 127
+    fi
+    export FLUTTER_ROOT PATH="$FLUTTER_ROOT/bin:$PATH"
+elif ! command -v flutter >/dev/null 2>&1; then
+    echo 'Flutter SDK unavailable. Set FLUTTER_ROOT or add flutter to PATH.' >&2
+    exit 127
+fi
+
+export PUB_CACHE="${PUB_CACHE:-$HOME/.pub-cache}"
+export GRADLE_USER_HOME="${GRADLE_USER_HOME:-$HOME/.gradle}"
+
+android=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}
+if [ -z "$android" ]; then
+    for sdk in "$HOME/Library/Android/sdk" "$HOME/Android/Sdk"; do
+        if [ -d "$sdk" ]; then
+            android=$sdk
+            break
+        fi
+    done
+fi
+if [ -n "$android" ]; then
+    export ANDROID_HOME="$android" ANDROID_SDK_ROOT="${ANDROID_SDK_ROOT:-$android}"
+fi
+
+exec flutter --no-version-check "$@"
