@@ -798,11 +798,10 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
     ImportDestination? target,
   }) async {
     if (files.isEmpty) return;
-    await queue.add(
-      cameraId: cameraId,
-      files: files,
-      target: target ?? _defaultImportDestination(),
-    );
+    final resolved = target ?? _defaultImportDestination();
+    for (final (batchFiles, batchTarget) in _importBatches(resolved, files)) {
+      await queue.add(cameraId: cameraId, files: batchFiles, target: batchTarget);
+    }
     try {
       await resumeTransfers();
     } catch (failure) {
@@ -822,17 +821,15 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
     ImportDestination? target,
   }) async {
     if (files.isEmpty) return null;
-    final ordered = <CameraFile>[
-      for (final file in files)
-        if (_isViewable(file.name)) file,
-      for (final file in files)
-        if (!_isViewable(file.name)) file,
-    ];
-    final added = await queue.add(
-      cameraId: cameraId,
-      files: ordered,
-      target: target ?? _defaultImportDestination(),
-    );
+    final resolved = target ?? _defaultImportDestination();
+    final added = <TransferJob>[];
+    // _importBatches orders viewable files first, so the first viewable job
+    // in `added` is still the preview target.
+    for (final (batchFiles, batchTarget) in _importBatches(resolved, files)) {
+      added.addAll(
+        await queue.add(cameraId: cameraId, files: batchFiles, target: batchTarget),
+      );
+    }
     if (added.isEmpty) return null;
     try {
       await resumeTransfers();
@@ -857,6 +854,38 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
       if (done.state == TransferState.completed) return done.destinationPath;
     }
     return null;
+  }
+
+  /// Android MediaStore forbids non-image files (RAW, MP4, …) in the
+  /// Pictures/ primary directory, so a Pictures target splits into one batch
+  /// for gallery-visible images and one for everything else in Downloads.
+  List<(List<CameraFile>, ImportDestination)> _importBatches(
+    ImportDestination target,
+    List<CameraFile> files,
+  ) {
+    if (target is! SharedStorageImportDestination ||
+        target.kind != SharedStorageImportDestination.pictures) {
+      return [(files, target)];
+    }
+    final viewable = <CameraFile>[];
+    final others = <CameraFile>[];
+    for (final file in files) {
+      (_isViewable(file.name) ? viewable : others).add(file);
+    }
+    return [
+      if (viewable.isNotEmpty) (viewable, target),
+      if (others.isNotEmpty) (others, _downloadsImportDestination()),
+    ];
+  }
+
+  ImportDestination _downloadsImportDestination() {
+    final root = sharedStorageRoot;
+    if (root == null) return PrivateImportDestination(importDirectory);
+    return SharedStorageImportDestination(
+      kind: SharedStorageImportDestination.downloads,
+      storageRoot: root,
+      backend: sharedStorageBackend,
+    );
   }
 
   Future<void> resumeTransfers() async {

@@ -571,7 +571,7 @@ class _ImportDialogState extends State<_ImportDialog> {
             const SizedBox(height: 8),
             Text(
               _kind == SharedStorageImportDestination.pictures
-                  ? 'Pictures/CamPort · 相册可显示支持的格式'
+                  ? 'Pictures/CamPort · 相册显示 JPEG/PNG，RAW 等存入 Downloads/CamPort'
                   : 'Downloads/CamPort · 文件管理器可找到，RAW 可能不在相册预览',
               style: Theme.of(context).textTheme.bodySmall,
             ),
