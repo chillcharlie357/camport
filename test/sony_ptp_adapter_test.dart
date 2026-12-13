@@ -117,6 +117,8 @@ class CameraTransport extends PtpIpTransport {
   String modified = '20261111T120000';
   int size = 2 * 1024 * 1024 + 7;
   List<int> stores = [0x10001];
+  bool emptyStandardStorage = false;
+  int _storageReads = 0;
   List<int> handles = [1, 2, 3, 4, 5];
   final directories = <int>{};
   final errors = <int, int>{};
@@ -179,6 +181,7 @@ class CameraTransport extends PtpIpTransport {
           ),
         );
       case 0x1002:
+      case 0x1003:
       case 0x9210:
       case 0x9201:
       case 0x9212:
@@ -192,7 +195,9 @@ class CameraTransport extends PtpIpTransport {
           ],
         );
       case 0x1004:
-        return result(bytes: a32(stores));
+        _storageReads++;
+        final first = _storageReads == 1 && emptyStandardStorage;
+        return result(bytes: a32(first ? const [] : stores));
       case 0x1005:
         return result(
           bytes: storage(free: free, label: label),
@@ -345,9 +350,13 @@ void main() {
   test(
     'Sony exact contents handshake, session zero TID and truthful capabilities',
     () async {
+      wire.emptyStandardStorage = true;
       final profile = await adapter.connect(candidate());
-      expect(wire.calls.take(8).map((c) => c.op), [
+      expect(wire.calls.take(11).map((c) => c.op), [
         0x1001,
+        0x1002,
+        0x1004,
+        0x1003,
         0x9210,
         0x9201,
         0x9201,
@@ -358,14 +367,17 @@ void main() {
       ]);
       expect(wire.calls[0].tid, 0);
       expect(wire.calls[1].tid, 0);
-      expect(wire.calls[1].params, [1, 1]);
-      expect(wire.calls[2].params, [1, 0, 0]);
-      expect(wire.calls[3].params, [2, 0, 0]);
-      expect(wire.calls[4].params, [300]);
-      expect(wire.calls[5].params, [3, 0, 0]);
-      expect(wire.calls[6].params, [2, 1, 0]);
+      expect(wire.calls[1].params, [1]);
+      expect(wire.calls[4].tid, 0);
+      expect(wire.calls[4].params, [1, 1]);
+      expect(wire.calls[5].params, [1, 0, 0]);
+      expect(wire.calls[6].params, [2, 0, 0]);
+      expect(wire.calls[7].params, [300]);
+      expect(wire.calls[8].params, [3, 0, 0]);
+      expect(wire.calls[9].params, [2, 1, 0]);
       expect(profile.id, isNot('manual:camera'));
       expect(profile.connectionConfiguration['host'], '192.168.122.1');
+      expect(profile.connectionConfiguration['mediaServer'], 'true');
       expect(adapter.cacheNamespace, isNotNull);
       final caps = await adapter.discoverCapabilities();
       expect(caps.canListFiles, isTrue);
@@ -383,18 +395,28 @@ void main() {
   });
   test('mediaServer flag permits Sony session negotiation even if operation not listed', () async {
     wire.ops = basicOps;
+    wire.emptyStandardStorage = true;
     await adapter.connect(candidate(extra: {'mediaServer': 'true'}));
-    expect(wire.calls[1].op, 0x9210);
+    expect(wire.calls[4].op, 0x9210);
     expect((await adapter.discoverCapabilities()).canDownloadOriginals, isTrue);
   });
-  test('manual ZV-E10 tries contents while standard session fallback handles unsupported SDIO', () async {
+  test('manual ZV-E10 prefers standard session and only tries contents when storage is empty', () async {
+    wire.ops = basicOps;
+    wire.model = 'ZV-E10';
+    await adapter.connect(candidate(model: 'ZV-E10'));
+    expect(wire.calls[1].op, 0x1002);
+    expect(wire.calls.any((c) => c.op == 0x9210), isFalse);
+  });
+  test('unsupported SDIO contents falls back to a PC Remote error for manual ZV-E10', () async {
     wire.ops = basicOps;
     wire.model = 'ZV-E10';
     wire.errors[0x9210] = 0x2005;
-    await adapter.connect(candidate(model: 'ZV-E10'));
-    expect(wire.calls[1].op, 0x9210);
-    expect(wire.calls[2].op, 0x1002);
-    expect(wire.calls.any((c) => c.op == 0x9212), isTrue);
+    wire.emptyStandardStorage = true;
+    await expectLater(
+      adapter.connect(candidate(model: 'ZV-E10')),
+      throwsA(predicate((e) => '$e'.contains('PC Remote'))),
+    );
+    expect(wire.calls[4].op, 0x9210);
   });
   for (final host in [
     '8.8.8.8',
@@ -421,6 +443,7 @@ void main() {
       );
       wire.manufacturer = 'Sony';
       wire.stores = [];
+      wire.errors[0x9210] = 0x2005;
       await expectLater(
         adapter.connect(candidate()),
         throwsA(
@@ -434,6 +457,7 @@ void main() {
   test(
     'unsupported contents mode is rejected rather than exposing PC Remote',
     () async {
+      wire.emptyStandardStorage = true;
       wire.errors[0x9212] = 0x2005;
       await expectLater(
         adapter.connect(candidate()),
@@ -530,7 +554,7 @@ void main() {
         adapter.connect(candidate()),
         throwsA(
           predicate(
-            (e) => '$e'.contains('PC Remote') && '$e'.contains('Smartphone'),
+            (e) => '$e'.contains('智能手机') && '$e'.contains('0x2013'),
           ),
         ),
       );
