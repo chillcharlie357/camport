@@ -78,7 +78,7 @@ class InterruptedPublishDestination implements ImportDestination {
       PrivateImportDestination(directory).existingNames();
 
   @override
-  Future<bool> publishReserved(File partial, TransferJob job) async {
+  Future<Publication?> publishReserved(File partial, TransferJob job) async {
     if (throwBeforePublishing) {
       throwBeforePublishing = false;
       throw const FileSystemException(
@@ -95,7 +95,7 @@ class InterruptedPublishDestination implements ImportDestination {
     }
     final published = PrivateImportDestination(directory)
         .publishReserved(partial, job);
-    if (published && throwAfterPublishing) {
+    if (published != null && throwAfterPublishing) {
       throwAfterPublishing = false;
       throw const FileSystemException('process stopped after publication');
     }
@@ -122,6 +122,13 @@ class FakeSharedStorageBackend implements SharedStorageBackend {
   }
 
   final String root;
+  final entries = <String, String>{};
+  @override
+  Future<Uint8List> readPhoto(String mediaStoreUri, int expectedSize) =>
+      File(entries[mediaStoreUri]!).readAsBytes();
+
+  bool unavailable = false;
+  bool loseAcknowledgement = false;
 
   String _path(String displayName, String relativePath) =>
       '$root/$relativePath/$displayName';
@@ -130,7 +137,7 @@ class FakeSharedStorageBackend implements SharedStorageBackend {
   Future<String> storageRoot() async => root;
 
   @override
-  Future<bool> publish({
+  Future<Publication?> publish({
     required String sourcePath,
     required String displayName,
     required String relativePath,
@@ -138,20 +145,32 @@ class FakeSharedStorageBackend implements SharedStorageBackend {
     required bool isImage,
   }) async {
     final path = _path(displayName, relativePath);
-    if (File(path).existsSync()) return false;
+    if (File(path).existsSync()) return null;
     File(path).parent.createSync(recursive: true);
     File(sourcePath).copySync(path);
-    return true;
+    final collection = relativePath.startsWith('Download/')
+        ? 'downloads'
+        : 'images/media';
+    final uri = 'content://media/external_primary/$collection/${entries.length + 1}';
+    entries[uri] = path;
+    if (loseAcknowledgement) {
+      unavailable = true;
+      throw PlatformException(code: 'shared_storage_error');
+    }
+    return Publication(mediaStoreUri: uri);
   }
 
   @override
-  Future<int?> findSize({
+  Future<SharedStorageEntry?> find({
+    String? mediaStoreUri,
     required String displayName,
     required String relativePath,
   }) async {
-    final path = _path(displayName, relativePath);
+    if (unavailable) throw PlatformException(code: 'shared_storage_error');
+    final path = entries[mediaStoreUri] ?? _path(displayName, relativePath);
     if (!File(path).existsSync()) return null;
-    return File(path).lengthSync();
+    final uri = entries.keys.where((key) => entries[key] == path).firstOrNull;
+    return (size: File(path).lengthSync(), mediaStoreUri: uri);
   }
 
   @override
@@ -227,12 +246,17 @@ void main() {
     },
   );
 
-  Future<void> reopen(ImportDestination? target, {bool offline = false}) async {
+  Future<void> reopen(ImportDestination? target, {
+    bool offline = false,
+    FakeSharedStorageBackend? storage,
+  }) async {
     await runtime.close();
     runtime = AppRuntime(
       supportDirectory: Directory('${root.path}/state'),
       cacheDirectory: Directory('${root.path}/cache'),
       importDirectory: Directory('${root.path}/imports'),
+      sharedStorageRoot: storage?.root,
+      sharedStorageBackend: storage,
       background: RuntimeBackground(),
       resolveAdapter: (_) async {
         if (offline) throw const SocketException('camera offline');
@@ -297,6 +321,110 @@ void main() {
     },
   );
 
+  test('a changed length at the valid URI takes priority over the old name', () async {
+    final storage = FakeSharedStorageBackend('${root.path}/shared');
+    await reopen(null, storage: storage);
+    await runtime.importFiles('camera-1', [file]);
+    await runtime.queue.start();
+    final original = runtime.queue.jobs.single;
+    final changed = File('${storage.root}/short.ARW');
+    await changed.writeAsBytes([1, 2]);
+    storage.entries[original.mediaStoreUri!] = changed.path;
+    await reopen(null, storage: storage, offline: true);
+    final checked = runtime.queue.jobs.single;
+    expect(checked.state, TransferState.failed);
+    expect(checked.verification, PublicationStatus.lengthMismatch);
+    expect(checked.lastError, contains('大小'));
+    expect(await File(original.destinationPath).readAsBytes(), source.bytes);
+    expect(await changed.readAsBytes(), [1, 2]);
+    expect(source.downloads, 1);
+  });
+
+  test('legacy lookup ignores an identical name outside the saved directory', () async {
+    final storage = FakeSharedStorageBackend('${root.path}/shared');
+    await reopen(null, storage: storage);
+    await runtime.importFiles('camera-1', [file]);
+    await runtime.queue.start();
+    final original = runtime.queue.jobs.single;
+    final snapshot = File('${runtime.queue.directory.path}/queue.json');
+    await runtime.close();
+    await snapshot.writeAsString(jsonEncode({
+      'version': 1,
+      'jobs': [original.toJson()..remove('mediaStoreUri')],
+    }));
+    await reopen(null, storage: storage, offline: true);
+    expect(runtime.queue.jobs.single.mediaStoreUri, original.mediaStoreUri);
+    expect(runtime.queue.jobs.single.verification, PublicationStatus.matched);
+    final other = File('${storage.root}/Pictures/CamPort/${original.fileName}');
+    await other.parent.create(recursive: true);
+    await File(original.destinationPath).rename(other.path);
+    storage.entries.clear();
+    await reopen(null, storage: storage, offline: true);
+    expect(runtime.queue.jobs.single.state, TransferState.failed);
+    expect(runtime.queue.jobs.single.verification, PublicationStatus.missing);
+    await reopen(null, storage: storage, offline: true);
+    expect(runtime.queue.jobs.single.verification, PublicationStatus.missing);
+    expect(await other.readAsBytes(), source.bytes);
+    expect(source.downloads, 1);
+  });
+
+  test('restart recovers an unacknowledged shared copy with its URI', () async {
+    final storage = FakeSharedStorageBackend('${root.path}/shared')
+      ..loseAcknowledgement = true;
+    await reopen(null, storage: storage);
+    await runtime.importFiles('camera-1', [file]);
+    await runtime.queue.start();
+    expect(runtime.queue.jobs.single.publishState, PublishState.publishing);
+    storage.unavailable = false;
+    await reopen(null, storage: storage, offline: true);
+    await runtime.queue.start();
+    final job = runtime.queue.jobs.single;
+    expect(job.state, TransferState.completed);
+    expect(job.mediaStoreUri, storage.entries.keys.single);
+    expect(await File(job.temporaryPath!).exists(), isFalse);
+    expect(await File(job.destinationPath).readAsBytes(), source.bytes);
+    expect(await File(job.destinationPath).parent.list().length, 1);
+    expect(source.downloads, 1);
+  });
+
+  test('a failed storage query keeps a completed original on restart', () async {
+    final storage = FakeSharedStorageBackend('${root.path}/shared');
+    await reopen(null, storage: storage);
+    await runtime.importFiles('camera-1', [file]);
+    await runtime.queue.start();
+    storage.unavailable = true;
+    await reopen(null, storage: storage);
+    final job = runtime.queue.jobs.single;
+    expect(job.state, TransferState.completed);
+    expect(job.verification, PublicationStatus.unknown);
+    expect(job.publishState, PublishState.published);
+    expect(await File(job.destinationPath).readAsBytes(), source.bytes);
+    expect(source.downloads, 1);
+  });
+
+  test('restart verifies the moved JPEG even when its old path is reused', () async {
+    final storage = FakeSharedStorageBackend('${root.path}/shared');
+    await reopen(null, storage: storage);
+    final jpeg = CameraFile(
+      id: 'jpeg',
+      name: 'DSC_0001.JPG',
+      extension: 'JPG',
+      format: CameraFileFormat.jpeg,
+      byteLength: 4096,
+    );
+    final path = await runtime.importForPreview('camera-1', [jpeg]);
+    final moved = await File(path!).rename('${storage.root}/renamed.jpg');
+    storage.entries[storage.entries.keys.single] = moved.path;
+    await File(path).writeAsBytes([7]);
+    await reopen(null, storage: storage, offline: true);
+    final job = runtime.queue.jobs.single;
+    expect(job.state, TransferState.completed);
+    expect(await runtime.readLocalPhoto(job), source.bytes);
+    expect(await moved.readAsBytes(), source.bytes);
+    expect(await File(path).readAsBytes(), [7]);
+    expect(source.downloads, 1);
+  });
+
   test(
     'shared Pictures target keeps JPEG in Pictures and routes RAW to Downloads',
     () async {
@@ -309,7 +437,7 @@ void main() {
         thumbnailKey: 'jpeg-v1',
       );
       final storage = FakeSharedStorageBackend('${root.path}/shared');
-      final shared = AppRuntime(
+      AppRuntime openShared() => AppRuntime(
         supportDirectory: Directory('${root.path}/state-shared'),
         cacheDirectory: Directory('${root.path}/cache-shared'),
         importDirectory: Directory('${root.path}/imports-shared'),
@@ -318,6 +446,7 @@ void main() {
         background: RuntimeBackground(),
         resolveAdapter: (_) async => source,
       );
+      final shared = openShared();
       await shared.ready;
       addTearDown(shared.close);
       await shared.importFiles('camera-1', [file, jpeg]);
@@ -340,6 +469,18 @@ void main() {
       expect(jpegJob.destinationPath, contains('/Pictures/CamPort/'));
       expect(await File(rawJob.destinationPath).readAsBytes(), source.bytes);
       expect(await File(jpegJob.destinationPath).readAsBytes(), source.bytes);
+      await shared.close();
+      final restarted = openShared();
+      addTearDown(restarted.close);
+      await restarted.ready;
+      final saved = restarted.queue.jobs;
+      expect(saved.map((job) => job.state), everyElement(TransferState.completed));
+      expect(
+        saved.map((job) => job.toJson()['mediaStoreUri']),
+        ['content://media/external_primary/images/media/1',
+         'content://media/external_primary/downloads/2'],
+      );
+      expect(source.downloads, 2);
       expect(
         await File('${storage.root}/Download/CamPort/DSC_0001.ARW').exists(),
         isTrue,

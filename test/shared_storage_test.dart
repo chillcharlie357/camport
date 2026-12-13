@@ -1,7 +1,9 @@
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:camport/data/local/shared_storage.dart';
 import 'package:camport/domain/models/transfer_job.dart';
+import 'package:camport/domain/ports/import_destination.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 class FakeSharedStorageBackend implements SharedStorageBackend {
@@ -12,6 +14,10 @@ class FakeSharedStorageBackend implements SharedStorageBackend {
   final String root;
   final names = <String>{};
 
+  @override
+  Future<Uint8List> readPhoto(String mediaStoreUri, int expectedSize) =>
+      throw const FileSystemException('No URI for legacy files');
+
   String _path(String displayName, String relativePath) =>
       '$root/$relativePath/$displayName';
 
@@ -19,7 +25,7 @@ class FakeSharedStorageBackend implements SharedStorageBackend {
   Future<String> storageRoot() async => root;
 
   @override
-  Future<bool> publish({
+  Future<Publication?> publish({
     required String sourcePath,
     required String displayName,
     required String relativePath,
@@ -27,22 +33,23 @@ class FakeSharedStorageBackend implements SharedStorageBackend {
     required bool isImage,
   }) async {
     final path = _path(displayName, relativePath);
-    if (File(path).existsSync() || names.contains(displayName)) return false;
+    if (File(path).existsSync() || names.contains(displayName)) return null;
     final file = File(path);
     file.parent.createSync(recursive: true);
     File(sourcePath).copySync(path);
     names.add(displayName);
-    return true;
+    return const Publication();
   }
 
   @override
-  Future<int?> findSize({
+  Future<SharedStorageEntry?> find({
+    String? mediaStoreUri,
     required String displayName,
     required String relativePath,
   }) async {
     final path = _path(displayName, relativePath);
     if (!File(path).existsSync()) return null;
-    return File(path).lengthSync();
+    return (size: File(path).lengthSync(), mediaStoreUri: null);
   }
 
   @override
@@ -119,7 +126,7 @@ void main() {
       destinationPath: '/storage/Pictures/CamPort/DSC_0001.JPG',
       totalBytes: 4,
     );
-    expect(await destination.publishReserved(source, job), isTrue);
+    expect(await destination.publishReserved(source, job), isNotNull);
     expect(await destination.isPublished(job), isTrue);
   });
 
@@ -140,7 +147,7 @@ void main() {
       final source = File('${temp.path}/source.jpg')
         ..writeAsBytesSync([9, 9, 9, 9]);
       final job = _job(destinationPath: path, totalBytes: 4);
-      expect(await destination.publishReserved(source, job), isFalse);
+      expect(await destination.publishReserved(source, job), isNull);
       // The pre-existing bytes are untouched.
       expect(
         File('${temp.path}/root/Pictures/CamPort/DSC_0001.JPG')

@@ -5,15 +5,17 @@ import 'package:flutter/services.dart';
 import '../../domain/models/transfer_job.dart';
 import '../../domain/ports/import_destination.dart';
 
+typedef SharedStorageEntry = ({int size, String? mediaStoreUri});
+
 /// Platform seam for Android shared storage (MediaStore). Kept injectable so
 /// tests can exercise the destination without a real Android device.
 abstract interface class SharedStorageBackend {
   Future<String> storageRoot();
 
   /// Copies the already-verified source bytes into shared storage. Returns
-  /// false when the requested display name is occupied (the queue then chooses
+  /// null when the requested display name is occupied (the queue then chooses
   /// another name) instead of silently overwriting or renaming.
-  Future<bool> publish({
+  Future<Publication?> publish({
     required String sourcePath,
     required String displayName,
     required String relativePath,
@@ -21,13 +23,16 @@ abstract interface class SharedStorageBackend {
     required bool isImage,
   });
 
-  /// Size in bytes of an existing entry, or null when no matching entry exists.
-  Future<int?> findSize({
+  /// Null only for confirmed absence. Inaccessible storage throws.
+  Future<SharedStorageEntry?> find({
+    String? mediaStoreUri,
     required String displayName,
     required String relativePath,
   });
 
   Future<Set<String>> listNames({required String relativePath});
+
+  Future<Uint8List> readPhoto(String mediaStoreUri, int expectedSize);
 }
 
 final class MethodChannelSharedStorageBackend implements SharedStorageBackend {
@@ -35,6 +40,18 @@ final class MethodChannelSharedStorageBackend implements SharedStorageBackend {
     : _channel = channel ?? const MethodChannel('camport/shared_storage');
 
   final MethodChannel _channel;
+
+  @override
+  Future<Uint8List> readPhoto(String mediaStoreUri, int expectedSize) async {
+    final bytes = await _channel.invokeMethod<Uint8List>('readPhoto', {
+      'uri': mediaStoreUri,
+      'size': expectedSize,
+    });
+    if (bytes == null || bytes.length != expectedSize) {
+      throw const FormatException('Shared photo length mismatch');
+    }
+    return bytes;
+  }
 
   @override
   Future<String> storageRoot() async {
@@ -46,7 +63,7 @@ final class MethodChannelSharedStorageBackend implements SharedStorageBackend {
   }
 
   @override
-  Future<bool> publish({
+  Future<Publication?> publish({
     required String sourcePath,
     required String displayName,
     required String relativePath,
@@ -63,15 +80,18 @@ final class MethodChannelSharedStorageBackend implements SharedStorageBackend {
     if (result is! Map || result['published'] is! bool) {
       throw const FormatException('Invalid shared storage publish response');
     }
-    return result['published'] as bool;
+    if (result['published'] == false) return null;
+    return Publication(mediaStoreUri: result['uri'] as String?);
   }
 
   @override
-  Future<int?> findSize({
+  Future<SharedStorageEntry?> find({
+    String? mediaStoreUri,
     required String displayName,
     required String relativePath,
   }) async {
     final result = await _channel.invokeMethod<Object?>('find', {
+      'uri': mediaStoreUri,
       'displayName': displayName,
       'relativePath': relativePath,
     });
@@ -79,7 +99,11 @@ final class MethodChannelSharedStorageBackend implements SharedStorageBackend {
       throw const FormatException('Invalid shared storage find response');
     }
     if (result['found'] != true) return null;
-    return (result['size'] as num?)?.toInt();
+    final size = result['size'];
+    if (size is! int || size < 0) {
+      throw const FormatException('Shared file length unavailable');
+    }
+    return (size: size, mediaStoreUri: result['uri'] as String?);
   }
 
   @override
@@ -98,7 +122,7 @@ final class MethodChannelSharedStorageBackend implements SharedStorageBackend {
 /// Download/CamPort collections. JPEG/PNG land in the MediaStore Images
 /// collection (gallery visible); RAW and other files land in the Files
 /// collection so the file manager can still locate them.
-final class SharedStorageImportDestination implements ImportDestination {
+final class SharedStorageImportDestination implements SharedImportDestination {
   SharedStorageImportDestination({
     required this.kind,
     required String storageRoot,
@@ -141,29 +165,40 @@ final class SharedStorageImportDestination implements ImportDestination {
       backend.listNames(relativePath: _relativePath);
 
   @override
-  Future<bool> publishReserved(File partial, TransferJob job) async {
+  Future<Publication?> publishReserved(File partial, TransferJob job) {
     final name = _basename(job.destinationPath);
-    final published = await backend.publish(
+    return backend.publish(
       sourcePath: partial.path,
       displayName: name,
       relativePath: _relativePath,
       mimeType: _mimeType(name),
       isImage: _isImage(name),
     );
-    return published;
   }
 
   @override
-  Future<bool> isPublished(TransferJob job) async {
-    if (job.checksum == null) return false;
-    final size = await backend.findSize(
-      displayName: _basename(job.destinationPath),
-      relativePath: _relativePath,
-    );
-    // MediaStore does not expose a digest for cheap re-verification. The queue
-    // hashes the local bytes before publication, so matching name and length is
-    // the strongest idempotency check available without re-reading the stream.
-    return size != null && size == job.totalBytes;
+  Future<bool> isPublished(TransferJob job) async =>
+      (await verifyPublication(job)).status == PublicationStatus.matched;
+
+  @override
+  Future<PublicationCheck> verifyPublication(TransferJob job) async {
+    if (job.checksum == null) {
+      return const PublicationCheck(PublicationStatus.unknown);
+    }
+    try {
+      final entry = await backend.find(
+        mediaStoreUri: job.mediaStoreUri,
+        displayName: _basename(job.destinationPath),
+        relativePath: _relativePath,
+      );
+      if (entry == null) return const PublicationCheck(PublicationStatus.missing);
+      if (entry.size != job.totalBytes) {
+        return const PublicationCheck(PublicationStatus.lengthMismatch);
+      }
+      return PublicationCheck(PublicationStatus.matched, mediaStoreUri: entry.mediaStoreUri);
+    } on Exception {
+      return const PublicationCheck(PublicationStatus.unknown);
+    }
   }
 
   @override

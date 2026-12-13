@@ -830,7 +830,7 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
   CameraAdapter galleryAdapter(String cameraId) =>
       _proxies.putIfAbsent(cameraId, () => _SessionAdapter(this, cameraId));
 
-  ImportDestination _resolveDestination(TransferJob job) {
+  SharedStorageImportDestination _resolveDestination(TransferJob job) {
     final root = sharedStorageRoot;
     if (root == null) {
       throw StateError('共享存储不可用，无法访问保存目标：${job.targetKind}');
@@ -865,6 +865,28 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   bool get hasSharedStorage => sharedStorageRoot != null;
+
+  Future<Uint8List> readLocalPhoto(TransferJob job) async {
+    if (job.state != TransferState.completed || !_isViewable(job.fileName)) {
+      throw StateError('没有可查看的本机照片');
+    }
+    if (job.isSharedStorage) {
+      final check = await _resolveDestination(job).verifyPublication(job);
+      if (check.status != PublicationStatus.matched) {
+        throw const FileSystemException('无法核实本机照片');
+      }
+      final uri = check.mediaStoreUri;
+      if (uri != null) {
+        return sharedStorageBackend.readPhoto(uri, job.totalBytes);
+      }
+    }
+    final file = File(job.destinationPath);
+    if (await FileSystemEntity.type(file.path, followLinks: false) !=
+        FileSystemEntityType.file || await file.length() != job.totalBytes) {
+      throw const FileSystemException('本机文件已移动或不可访问');
+    }
+    return file.readAsBytes();
+  }
 
   static bool _isViewable(String name) {
     final lower = name.toLowerCase();
