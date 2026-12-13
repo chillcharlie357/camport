@@ -50,7 +50,8 @@ Future<GalleryPreferences> openGallery(
         onImport: onImport,
         onImportForView: onImportForView,
         resolveDestination:
-            resolveDestination ?? (_) => PrivateImportDestination(Directory.systemTemp),
+            resolveDestination ??
+            (_) => PrivateImportDestination(Directory.systemTemp),
         hasSharedStorage: hasSharedStorage,
       ),
     ),
@@ -331,37 +332,38 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('import dialog offers Downloads when shared storage is available', (
-    tester,
-  ) async {
-    final adapter = ListingAdapter([dated('photo', 12)]);
-    final chosen = <String>[];
-    final imported = <String>[];
-    await openGallery(
-      tester,
-      adapter: adapter,
-      cameraName: '相机',
-      hasSharedStorage: true,
-      resolveDestination: (kind) {
-        chosen.add(kind);
-        return PrivateImportDestination(Directory.systemTemp);
-      },
-      onImport: (files, _) async {
-        imported.addAll(files.map((file) => file.id));
-      },
-    );
-    await tester.tap(find.byKey(const ValueKey('select-photo')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('导入'));
-    await tester.pumpAndSettle();
-    expect(find.text('保存位置'), findsOneWidget);
-    await tester.tap(find.text('Downloads'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('加入导入队列'));
-    await tester.pumpAndSettle();
-    expect(chosen, ['downloads']);
-    expect(imported, hasLength(1));
-  });
+  testWidgets(
+    'import dialog offers Downloads when shared storage is available',
+    (tester) async {
+      final adapter = ListingAdapter([dated('photo', 12)]);
+      final chosen = <String>[];
+      final imported = <String>[];
+      await openGallery(
+        tester,
+        adapter: adapter,
+        cameraName: '相机',
+        hasSharedStorage: true,
+        resolveDestination: (kind) {
+          chosen.add(kind);
+          return PrivateImportDestination(Directory.systemTemp);
+        },
+        onImport: (files, _) async {
+          imported.addAll(files.map((file) => file.id));
+        },
+      );
+      await tester.tap(find.byKey(const ValueKey('select-photo')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('导入'));
+      await tester.pumpAndSettle();
+      expect(find.text('保存位置'), findsOneWidget);
+      await tester.tap(find.text('Downloads'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('加入导入队列'));
+      await tester.pumpAndSettle();
+      expect(chosen, ['downloads']);
+      expect(imported, hasLength(1));
+    },
+  );
 }
 
 class ScreenDatedAdapter extends ListingAdapter {
@@ -371,7 +373,10 @@ class ScreenDatedAdapter extends ListingAdapter {
   var page = Completer<CameraPage<CameraFile>>();
 
   @override
-  Future<CameraPage<CameraFile>> listFiles({String? cursor, bool newestFirst = false}) async {
+  Future<CameraPage<CameraFile>> listFiles({
+    String? cursor,
+    bool newestFirst = false,
+  }) async {
     cursors.add(cursor);
     return cursor == null
         ? CameraPage(
@@ -390,6 +395,9 @@ class DelayedFirstPageAdapter extends ListingAdapter {
   DelayedFirstPageAdapter() : super([]);
   final page = Completer<CameraPage<CameraFile>>();
   @override
-  Future<CameraPage<CameraFile>> listFiles({String? cursor, bool newestFirst = false}) => page.future;
+  Future<CameraPage<CameraFile>> listFiles({
+    String? cursor,
+    bool newestFirst = false,
+  }) => page.future;
   void complete() => page.complete(CameraPage(items: [dated('first', 12)]));
 }

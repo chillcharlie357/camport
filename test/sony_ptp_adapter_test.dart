@@ -553,9 +553,7 @@ void main() {
       await expectLater(
         adapter.connect(candidate()),
         throwsA(
-          predicate(
-            (e) => '$e'.contains('智能手机') && '$e'.contains('0x2013'),
-          ),
+          predicate((e) => '$e'.contains('智能手机') && '$e'.contains('0x2013')),
         ),
       );
     },

@@ -284,7 +284,9 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
                             child: Text(
                               '保存失败：$_saveError',
                               style: Theme.of(context).textTheme.bodySmall
-                                  ?.copyWith(color: Theme.of(context).colorScheme.error),
+                                  ?.copyWith(
+                                    color: Theme.of(context).colorScheme.error,
+                                  ),
                             ),
                           ),
                       ],

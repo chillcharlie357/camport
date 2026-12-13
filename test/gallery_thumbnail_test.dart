@@ -261,7 +261,10 @@ void main() {
       await tester.tap(find.text('查看并保存原图'));
       await tester.pumpAndSettle();
       expect(imported, containsAll(['raw', 'jpeg']));
-      expect(find.byKey(const ValueKey('saved-original-image')), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('saved-original-image')),
+        findsOneWidget,
+      );
     },
   );
 }

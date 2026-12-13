@@ -375,7 +375,8 @@ class _ConnectScreenState extends State<ConnectScreen> {
             cacheNamespace: runtime.thumbnailNamespace,
             onImport: (files, target) =>
                 runtime.importFiles(profile.id, files, target: target),
-            onImportForView: (files) => runtime.importForPreview(profile.id, files),
+            onImportForView: (files) =>
+                runtime.importForPreview(profile.id, files),
             resolveDestination: runtime.importDestination,
             hasSharedStorage: runtime.hasSharedStorage,
             onOpenQueue: _openQueue,

@@ -93,7 +93,10 @@ class _PagingSession implements CameraSession {
       );
 
   @override
-  Future<CameraPage<CameraFile>> listFiles({String? cursor, bool newestFirst = false}) {
+  Future<CameraPage<CameraFile>> listFiles({
+    String? cursor,
+    bool newestFirst = false,
+  }) {
     listings++;
     if (listings == 1) {
       firstRequested.complete();
@@ -134,7 +137,10 @@ class _GeneratedSession extends _PagingSession {
   final int total;
 
   @override
-  Future<CameraPage<CameraFile>> listFiles({String? cursor, bool newestFirst = false}) async {
+  Future<CameraPage<CameraFile>> listFiles({
+    String? cursor,
+    bool newestFirst = false,
+  }) async {
     final start = cursor == null ? 0 : int.parse(cursor);
     final end = (start + 20).clamp(0, total);
     return CameraPage(

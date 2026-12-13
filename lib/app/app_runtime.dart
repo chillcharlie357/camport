@@ -66,8 +66,8 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
   static Future<AppRuntime> open() async {
     String? sharedStorageRoot;
     try {
-      sharedStorageRoot =
-          await const MethodChannelSharedStorageBackend().storageRoot();
+      sharedStorageRoot = await const MethodChannelSharedStorageBackend()
+          .storageRoot();
     } catch (_) {
       // Non-Android or shared storage unavailable; fall back to private imports.
     }
@@ -800,7 +800,11 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
     if (files.isEmpty) return;
     final resolved = target ?? _defaultImportDestination();
     for (final (batchFiles, batchTarget) in _importBatches(resolved, files)) {
-      await queue.add(cameraId: cameraId, files: batchFiles, target: batchTarget);
+      await queue.add(
+        cameraId: cameraId,
+        files: batchFiles,
+        target: batchTarget,
+      );
     }
     try {
       await resumeTransfers();
@@ -827,7 +831,11 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
     // in `added` is still the preview target.
     for (final (batchFiles, batchTarget) in _importBatches(resolved, files)) {
       added.addAll(
-        await queue.add(cameraId: cameraId, files: batchFiles, target: batchTarget),
+        await queue.add(
+          cameraId: cameraId,
+          files: batchFiles,
+          target: batchTarget,
+        ),
       );
     }
     if (added.isEmpty) return null;
@@ -1142,7 +1150,10 @@ class _SessionAdapter
   Future<CameraCapabilities> discoverCapabilities() async =>
       (await runtime._ensureCamera(cameraId)).discoverCapabilities();
   @override
-  Future<CameraPage<CameraFile>> listFiles({String? cursor, bool newestFirst = false}) async {
+  Future<CameraPage<CameraFile>> listFiles({
+    String? cursor,
+    bool newestFirst = false,
+  }) async {
     final generation = cursor == null
         ? ++_listingGeneration
         : _listingGeneration;

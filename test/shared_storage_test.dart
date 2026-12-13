@@ -60,7 +60,8 @@ class FakeSharedStorageBackend implements SharedStorageBackend {
 TransferJob _job({
   required String destinationPath,
   required int totalBytes,
-  String checksum = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+  String checksum =
+      'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
 }) => TransferJob(
   id: 'job-1',
   cameraFileId: 'camera-file',
@@ -112,7 +113,8 @@ void main() {
       storageRoot: '/storage',
       backend: backend,
     );
-    final source = File('${temp.path}/source.jpg')..writeAsBytesSync([1, 2, 3, 4]);
+    final source = File('${temp.path}/source.jpg')
+      ..writeAsBytesSync([1, 2, 3, 4]);
     final job = _job(
       destinationPath: '/storage/Pictures/CamPort/DSC_0001.JPG',
       totalBytes: 4,
@@ -121,27 +123,32 @@ void main() {
     expect(await destination.isPublished(job), isTrue);
   });
 
-  test('publishReserved reports an occupied name without overwriting', () async {
-    final backend = FakeSharedStorageBackend('${temp.path}/root');
-    final destination = SharedStorageImportDestination(
-      kind: SharedStorageImportDestination.pictures,
-      storageRoot: '/storage',
-      backend: backend,
-    );
-    final path = '/storage/Pictures/CamPort/DSC_0001.JPG';
-    File('${temp.path}/root/Pictures/CamPort/DSC_0001.JPG')
-      ..parent.createSync(recursive: true)
-      ..writeAsBytesSync([1, 2, 3]);
-    backend.names.add('DSC_0001.JPG');
-    final source = File('${temp.path}/source.jpg')..writeAsBytesSync([9, 9, 9, 9]);
-    final job = _job(destinationPath: path, totalBytes: 4);
-    expect(await destination.publishReserved(source, job), isFalse);
-    // The pre-existing bytes are untouched.
-    expect(
-      File('${temp.path}/root/Pictures/CamPort/DSC_0001.JPG').readAsBytesSync(),
-      [1, 2, 3],
-    );
-  });
+  test(
+    'publishReserved reports an occupied name without overwriting',
+    () async {
+      final backend = FakeSharedStorageBackend('${temp.path}/root');
+      final destination = SharedStorageImportDestination(
+        kind: SharedStorageImportDestination.pictures,
+        storageRoot: '/storage',
+        backend: backend,
+      );
+      final path = '/storage/Pictures/CamPort/DSC_0001.JPG';
+      File('${temp.path}/root/Pictures/CamPort/DSC_0001.JPG')
+        ..parent.createSync(recursive: true)
+        ..writeAsBytesSync([1, 2, 3]);
+      backend.names.add('DSC_0001.JPG');
+      final source = File('${temp.path}/source.jpg')
+        ..writeAsBytesSync([9, 9, 9, 9]);
+      final job = _job(destinationPath: path, totalBytes: 4);
+      expect(await destination.publishReserved(source, job), isFalse);
+      // The pre-existing bytes are untouched.
+      expect(
+        File('${temp.path}/root/Pictures/CamPort/DSC_0001.JPG')
+            .readAsBytesSync(),
+        [1, 2, 3],
+      );
+    },
+  );
 
   test('existingNames lists the target via the backend', () async {
     final backend = FakeSharedStorageBackend('${temp.path}/root');

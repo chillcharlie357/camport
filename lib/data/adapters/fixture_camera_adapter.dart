@@ -65,8 +65,10 @@ final class FixtureCameraAdapter implements CameraAdapter {
       );
 
   @override
-  Future<CameraPage<CameraFile>> listFiles({String? cursor, bool newestFirst = false}) async =>
-      CameraPage<CameraFile>(items: cursor == null ? files : const []);
+  Future<CameraPage<CameraFile>> listFiles({
+    String? cursor,
+    bool newestFirst = false,
+  }) async => CameraPage<CameraFile>(items: cursor == null ? files : const []);
 
   @override
   Future<Uint8List?> loadThumbnail(String fileId) async => null;

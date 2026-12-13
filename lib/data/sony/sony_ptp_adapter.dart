@@ -284,7 +284,10 @@ class SonyPtpCameraAdapter implements CameraSession, RawPreviewSource {
   }
 
   @override
-  Future<CameraPage<CameraFile>> listFiles({String? cursor, bool newestFirst = false}) async {
+  Future<CameraPage<CameraFile>> listFiles({
+    String? cursor,
+    bool newestFirst = false,
+  }) async {
     _requireConnected();
     final generation = _generation;
     var index = 0;

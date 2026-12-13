@@ -13,7 +13,10 @@ class PagingAdapter extends ListingAdapter {
   final requests = <String?>[];
   Completer<CameraPage<CameraFile>>? gate;
   @override
-  Future<CameraPage<CameraFile>> listFiles({String? cursor, bool newestFirst = false}) async {
+  Future<CameraPage<CameraFile>> listFiles({
+    String? cursor,
+    bool newestFirst = false,
+  }) async {
     requests.add(cursor);
     if (cursor == null) return CameraPage(items: files, nextCursor: 'next');
     return gate?.future ??
@@ -137,19 +140,25 @@ void main() {
     },
   );
 
-  test('scan direction follows the sort order and restarts while incomplete', () async {
-    final prefs = GalleryPreferences(store: MemoryStore());
-    addTearDown(prefs.dispose);
-    await prefs.ready;
-    final adapter = DirectionRecordingAdapter();
-    final controller = GalleryController(adapter: adapter, preferences: prefs);
-    addTearDown(controller.dispose);
-    await Future<void>.delayed(Duration.zero);
-    expect(adapter.newestFirstCalls, [true]);
-    controller.setTimeOrder(GalleryTimeOrder.oldestFirst);
-    await Future<void>.delayed(Duration.zero);
-    expect(adapter.newestFirstCalls, [true, false]);
-  });
+  test(
+    'scan direction follows the sort order and restarts while incomplete',
+    () async {
+      final prefs = GalleryPreferences(store: MemoryStore());
+      addTearDown(prefs.dispose);
+      await prefs.ready;
+      final adapter = DirectionRecordingAdapter();
+      final controller = GalleryController(
+        adapter: adapter,
+        preferences: prefs,
+      );
+      addTearDown(controller.dispose);
+      await Future<void>.delayed(Duration.zero);
+      expect(adapter.newestFirstCalls, [true]);
+      controller.setTimeOrder(GalleryTimeOrder.oldestFirst);
+      await Future<void>.delayed(Duration.zero);
+      expect(adapter.newestFirstCalls, [true, false]);
+    },
+  );
 
   test('a completed scan re-sorts in place without re-enumerating', () async {
     final prefs = GalleryPreferences(store: MemoryStore());
@@ -188,8 +197,10 @@ class DatedPagingAdapter extends ListingAdapter {
   DatedPagingAdapter() : super([]);
 
   @override
-  Future<CameraPage<CameraFile>> listFiles({String? cursor, bool newestFirst = false}) async =>
-      cursor == null
+  Future<CameraPage<CameraFile>> listFiles({
+    String? cursor,
+    bool newestFirst = false,
+  }) async => cursor == null
       ? CameraPage(
           items: [dated('new', 12), dated('unknown', null), dated('old', 10)],
           nextCursor: 'page-2',

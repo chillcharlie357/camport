@@ -135,19 +135,21 @@ class FlowSession implements CameraSession {
         hasLiveView: false,
       );
   @override
-  Future<CameraPage<CameraFile>> listFiles({String? cursor, bool newestFirst = false}) async =>
-      CameraPage(
-        items: const [
-          CameraFile(
-            id: 'jpeg-1',
-            name: 'DSC_0001.JPG',
-            extension: 'JPG',
-            format: CameraFileFormat.jpeg,
-            byteLength: 4096,
-            thumbnailKey: 'version-1',
-          ),
-        ],
-      );
+  Future<CameraPage<CameraFile>> listFiles({
+    String? cursor,
+    bool newestFirst = false,
+  }) async => CameraPage(
+    items: const [
+      CameraFile(
+        id: 'jpeg-1',
+        name: 'DSC_0001.JPG',
+        extension: 'JPG',
+        format: CameraFileFormat.jpeg,
+        byteLength: 4096,
+        thumbnailKey: 'version-1',
+      ),
+    ],
+  );
 
   @override
   Future<Uint8List?> loadThumbnail(String fileId) async => null;

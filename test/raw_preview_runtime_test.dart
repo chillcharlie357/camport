@@ -53,19 +53,21 @@ class _Session extends RuntimeSource
   final requested = Completer<void>();
   final response = Completer<RawPreview>();
   @override
-  Future<CameraPage<CameraFile>> listFiles({String? cursor, bool newestFirst = false}) async =>
-      CameraPage(
-        items: [
-          CameraFile(
-            id: '1:2',
-            name: 'DSC.ARW',
-            extension: 'ARW',
-            format: CameraFileFormat.raw,
-            byteLength: size ?? bytes.length,
-            thumbnailKey: version,
-          ),
-        ],
-      );
+  Future<CameraPage<CameraFile>> listFiles({
+    String? cursor,
+    bool newestFirst = false,
+  }) async => CameraPage(
+    items: [
+      CameraFile(
+        id: '1:2',
+        name: 'DSC.ARW',
+        extension: 'ARW',
+        format: CameraFileFormat.raw,
+        byteLength: size ?? bytes.length,
+        thumbnailKey: version,
+      ),
+    ],
+  );
   @override
   Future<RawPreview?> loadRawPreview(CameraFile file) {
     if (!requested.isCompleted) requested.complete();
