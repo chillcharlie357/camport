@@ -443,6 +443,7 @@ class _ConnectScreenState extends State<ConnectScreen> {
                 runtime.importFiles(profile.id, files, target: target),
             onImportForView: (files) =>
                 runtime.importForPreview(profile.id, files),
+            onReadSavedPhoto: runtime.readSavedPhoto,
             resolveDestination: runtime.importDestination,
             hasSharedStorage: runtime.hasSharedStorage,
             onOpenQueue: _openQueue,

@@ -183,12 +183,6 @@ final class SharedStorageImportDestination implements SharedImportDestination {
 
   @override
   Future<PublicationCheck> verifyPublication(TransferJob job) async {
-    if (job.checksum == null) {
-      return const PublicationCheck(
-        PublicationStatus.unknown,
-        reason: '缺少校验信息，无法核实共享存储',
-      );
-    }
     try {
       final entry = await backend.find(
         mediaStoreUri: job.mediaStoreUri,

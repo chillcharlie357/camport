@@ -1004,6 +1004,17 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
     return file.readAsBytes();
   }
 
+  /// Reads a completed preview import by its durable destination path. Shared
+  /// storage targets resolve the persisted MediaStore URI through the queue's
+  /// own verification path instead of assuming the raw path is readable.
+  Future<Uint8List> readSavedPhoto(String destinationPath) async {
+    final job = queue.jobs.firstWhere(
+      (job) => job.destinationPath == destinationPath,
+      orElse: () => throw StateError('没有可查看的本机照片'),
+    );
+    return readLocalPhoto(job);
+  }
+
   static bool _isViewable(String name) {
     final lower = name.toLowerCase();
     return lower.endsWith('.jpg') ||

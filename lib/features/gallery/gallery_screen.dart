@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 
@@ -35,6 +37,7 @@ class GalleryScreen extends StatefulWidget {
     this.resolveDestination,
     this.hasSharedStorage = false,
     this.onImportForView,
+    this.onReadSavedPhoto,
     super.key,
   });
 
@@ -48,6 +51,7 @@ class GalleryScreen extends StatefulWidget {
   final ImportDestination Function(String kind)? resolveDestination;
   final bool hasSharedStorage;
   final Future<PreviewImportResult> Function(List<CameraFile>)? onImportForView;
+  final Future<Uint8List> Function(String path)? onReadSavedPhoto;
   final VoidCallback? onOpenQueue;
   final Listenable? activity;
   final bool Function()? isTransferring;
@@ -278,6 +282,7 @@ class _GalleryScreenState extends State<GalleryScreen> {
               : null,
           isDemo: widget.cameraName == null,
           onImport: widget.onImportForView,
+          readSavedPhoto: widget.onReadSavedPhoto,
         ),
       ),
     );

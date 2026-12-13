@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 
@@ -21,6 +22,7 @@ class PhotoPreviewScreen extends StatefulWidget {
     this.rawPreviews,
     this.isDemo = true,
     this.onImport,
+    this.readSavedPhoto,
     super.key,
   });
   final GalleryEntry entry;
@@ -29,6 +31,7 @@ class PhotoPreviewScreen extends StatefulWidget {
   final RawPreviewSource? rawPreviews;
   final bool isDemo;
   final Future<PreviewImportResult> Function(List<CameraFile>)? onImport;
+  final Future<Uint8List> Function(String path)? readSavedPhoto;
 
   @override
   State<PhotoPreviewScreen> createState() => _PhotoPreviewScreenState();
@@ -168,10 +171,11 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
     if (_isViewable(file) &&
         state?.status == _SaveStatus.saved &&
         saved != null) {
-      return SavedPhoto.file(
-        File(saved),
-        key: const ValueKey('saved-original-image'),
-        errorBuilder: (_, _, _) => _fallbackImage(file),
+      return _SavedOriginal(
+        key: ValueKey(file.id),
+        path: saved,
+        read: widget.readSavedPhoto,
+        fallback: _fallbackImage(file),
       );
     }
     return _fallbackImage(file);
@@ -470,6 +474,13 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
                                 '${cameraFormatLabel(member.format)} · ${_sizeLabel(member.byteLength)}${_memberStatusSuffix(member)}',
                                 style: Theme.of(context).textTheme.bodySmall,
                               ),
+                              if (_saveStates[member.id]?.path != null)
+                                Text(
+                                  '保存位置：${_saveStates[member.id]!.path}',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: Theme.of(context).textTheme.bodySmall,
+                                ),
                             ],
                           ),
                         ),
@@ -584,4 +595,56 @@ final class _MemberSaveState {
   _SaveStatus status = _SaveStatus.idle;
   String? path;
   String? error;
+}
+
+class _SavedOriginal extends StatefulWidget {
+  const _SavedOriginal({
+    required this.path,
+    required this.read,
+    required this.fallback,
+    super.key,
+  });
+
+  final String path;
+  final Future<Uint8List> Function(String path)? read;
+  final Widget fallback;
+
+  @override
+  State<_SavedOriginal> createState() => _SavedOriginalState();
+}
+
+class _SavedOriginalState extends State<_SavedOriginal> {
+  Future<Uint8List>? _bytes;
+
+  @override
+  void didUpdateWidget(_SavedOriginal oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.path != widget.path) _bytes = null;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final read = widget.read;
+    if (read == null) {
+      return SavedPhoto.file(
+        File(widget.path),
+        key: const ValueKey('saved-original-image'),
+        errorBuilder: (_, _, _) => widget.fallback,
+      );
+    }
+    return FutureBuilder<Uint8List>(
+      key: const ValueKey('saved-original-image'),
+      future: _bytes ??= read(widget.path),
+      builder: (context, snapshot) {
+        if (snapshot.hasError || !snapshot.hasData) {
+          return widget.fallback;
+        }
+        return SavedPhoto.bytes(
+          snapshot.data!,
+          filename: widget.path,
+          errorBuilder: (_, _, _) => widget.fallback,
+        );
+      },
+    );
+  }
 }

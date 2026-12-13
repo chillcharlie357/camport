@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -25,6 +26,7 @@ Future<GalleryPreferences> openGallery(
   String? cameraName,
   Future<void> Function(List<CameraFile>, ImportDestination)? onImport,
   Future<PreviewImportResult> Function(List<CameraFile>)? onImportForView,
+  Future<Uint8List> Function(String path)? onReadSavedPhoto,
   ImportDestination Function(String kind)? resolveDestination,
   bool hasSharedStorage = false,
 }) async {
@@ -50,6 +52,7 @@ Future<GalleryPreferences> openGallery(
         cameraName: cameraName,
         onImport: onImport,
         onImportForView: onImportForView,
+        onReadSavedPhoto: onReadSavedPhoto,
         resolveDestination:
             resolveDestination ??
             (_) => PrivateImportDestination(Directory.systemTemp),
