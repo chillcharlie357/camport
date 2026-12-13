@@ -79,7 +79,14 @@ class _ImportQueueScreenState extends State<ImportQueueScreen> {
   void _openDetail(TransferJob job) {
     unawaited(
       Navigator.of(context).push<void>(
-        MaterialPageRoute<void>(builder: (_) => _JobDetailScreen(job: job)),
+        MaterialPageRoute<void>(
+          builder: (_) => AnimatedBuilder(
+            animation: runtime.queue,
+            builder: (_, _) => _JobDetailScreen(
+              job: runtime.queue.jobs.firstWhere((item) => item.id == job.id),
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -423,6 +430,24 @@ class _JobDetailScreen extends StatelessWidget {
                   _DetailRow(
                     label: '本机 SHA-256',
                     value: job.checksum ?? '尚未计算',
+                  ),
+                  const SizedBox(height: 12),
+                  _DetailRow(
+                    label: '保存目标',
+                    value: job.targetKind == 'appPrivate'
+                        ? '应用私有目录'
+                        : job.targetId,
+                  ),
+                  const SizedBox(height: 12),
+                  _DetailRow(
+                    label: '发布状态',
+                    value: switch (job.publishState) {
+                      PublishState.pending => '未发布',
+                      PublishState.verified => '已验证，待发布',
+                      PublishState.publishing =>
+                        job.state == TransferState.failed ? '发布结果待确认' : '发布中',
+                      PublishState.published => '已发布',
+                    },
                   ),
                   const SizedBox(height: 12),
                   _DetailRow(label: '保存位置', value: job.destinationPath),

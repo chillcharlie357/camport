@@ -10,6 +10,7 @@ import '../../domain/models/gallery_entry.dart';
 import 'camera_file_tile.dart';
 import 'format_filter_row.dart';
 import 'gallery_controller.dart';
+import 'gallery_date_controls.dart';
 import 'photo_preview_screen.dart';
 import 'thumbnail_repository.dart';
 
@@ -48,7 +49,7 @@ class GalleryScreen extends StatefulWidget {
 }
 
 class _GalleryScreenState extends State<GalleryScreen> {
-  late final GalleryController _controller;
+  late GalleryController _controller;
   late ThumbnailRepository _thumbnails;
   final _scroll = ScrollController();
   final _gridKey = GlobalKey();
@@ -74,6 +75,35 @@ class _GalleryScreenState extends State<GalleryScreen> {
     widget.activity?.addListener(_activityChanged);
     _controller.addListener(_scheduleViewport);
     _scroll.addListener(_scheduleViewport);
+  }
+
+  @override
+  void didUpdateWidget(covariant GalleryScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.activity != widget.activity) {
+      oldWidget.activity?.removeListener(_activityChanged);
+      widget.activity?.addListener(_activityChanged);
+    }
+    if (oldWidget.adapter != widget.adapter ||
+        oldWidget.cameraId != widget.cameraId) {
+      _controller.removeListener(_scheduleViewport);
+      _controller.dispose();
+      _thumbnails.dispose();
+      _controller = GalleryController(
+        adapter: widget.adapter,
+        cameraId: widget.cameraId,
+        preferences: widget.preferences,
+      )..addListener(_scheduleViewport);
+      _thumbnails = _newThumbnails();
+      _renderedEntries = const [];
+      _epoch = widget.connectionEpoch?.call() ?? 0;
+      if (_scroll.hasClients) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && _scroll.hasClients) _scroll.jumpTo(0);
+        });
+      }
+    }
+    _connected = widget.isConnected?.call() ?? widget.cameraName != null;
   }
 
   @override
@@ -192,13 +222,16 @@ class _GalleryScreenState extends State<GalleryScreen> {
           !render.attached ||
           render.geometry?.visible != true) {
         _thumbnails.setViewport(visible: const []);
+        _continueScan();
         return;
       }
       final entries = _renderedEntries;
       final layout = render.gridDelegate.getLayout(render.constraints);
       // Use paint extent, not cache extent: Flutter builds offscreen tiles too.
       final start = layout
-          .getMinChildIndexForScrollOffset(render.constraints.scrollOffset)
+          .getMinChildIndexForScrollOffset(
+            render.constraints.scrollOffset + render.constraints.overlap,
+          )
           .clamp(0, entries.length);
       final end =
           (layout.getMaxChildIndexForScrollOffset(
@@ -207,10 +240,16 @@ class _GalleryScreenState extends State<GalleryScreen> {
                   ) +
                   1)
               .clamp(start, entries.length);
-      final columns =
-          (render.gridDelegate as SliverGridDelegateWithFixedCrossAxisCount)
-              .crossAxisCount;
-      final prefetchEnd = (end + columns).clamp(end, entries.length);
+      // A partially visible row at both edges can already fill the
+      // extra row budget. Always keep the visible items.
+      final delegate =
+          render.gridDelegate as SliverGridDelegateWithFixedCrossAxisCount;
+      final columns = delegate.crossAxisCount;
+      final stride = delegate.mainAxisExtent! + delegate.mainAxisSpacing;
+      final rows = (render.constraints.viewportMainAxisExtent / stride).ceil();
+      final prefetchEnd = (end - start > rows * columns)
+          ? end
+          : (end + columns).clamp(end, entries.length);
       _thumbnails.setViewport(
         visible: entries
             .sublist(start, end)
@@ -221,13 +260,18 @@ class _GalleryScreenState extends State<GalleryScreen> {
             .map((e) => e.representative)
             .toList(),
       );
-      if (_controller.hasMore &&
-          !_controller.isLoadingMore &&
-          _controller.loadMoreError == null &&
-          end >= entries.length - columns) {
-        _controller.loadMoreFiles();
-      }
+      _continueScan();
     });
+  }
+
+  // Start one metadata page per rendered result, after visible thumbnails
+  // have been scheduled. A failed page must wait for an explicit retry.
+  void _continueScan() {
+    if (_controller.hasMore &&
+        !_controller.isLoadingMore &&
+        _controller.loadMoreError == null) {
+      _controller.loadMoreFiles();
+    }
   }
 
   Future<void> _openPreview(GalleryEntry entry) async {
@@ -307,8 +351,11 @@ class _GalleryScreenState extends State<GalleryScreen> {
                       ),
                     ),
                     SliverToBoxAdapter(
+                      child: GalleryDateControls(controller: _controller),
+                    ),
+                    SliverToBoxAdapter(
                       child: Padding(
-                        padding: const EdgeInsets.fromLTRB(20, 20, 20, 12),
+                        padding: const EdgeInsets.fromLTRB(20, 4, 20, 4),
                         child: Wrap(
                           spacing: 16,
                           runSpacing: 8,
@@ -330,6 +377,35 @@ class _GalleryScreenState extends State<GalleryScreen> {
                         ),
                       ),
                     ),
+                    if (_controller.loadError == null)
+                      PinnedHeaderSliver(
+                        child: Material(
+                          color: AppTheme.canvas,
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 20,
+                              vertical: 4,
+                            ),
+                            child: Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    _controller.scanStatus,
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .bodySmall,
+                                  ),
+                                ),
+                                if (_controller.loadMoreError != null)
+                                  TextButton(
+                                    onPressed: _controller.loadMoreFiles,
+                                    child: const Text('重试'),
+                                  ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
                     if (_controller.persistenceError != null)
                       SliverToBoxAdapter(
                         child: Padding(
@@ -362,38 +438,24 @@ class _GalleryScreenState extends State<GalleryScreen> {
                         ),
                       )
                     else if (_controller.visibleFiles.isEmpty)
-                      const SliverFillRemaining(
+                      SliverFillRemaining(
                         hasScrollBody: false,
                         child: _GalleryMessage(
                           icon: Icons.photo_library_outlined,
-                          title: '没有此格式的文件',
-                          detail: '选择其他格式以查看文件。',
+                          title: _controller.selectedDate == null
+                              ? '没有此格式的文件'
+                              : _controller.hasMore
+                              ? '已扫描结果中暂无此日期的文件'
+                              : '没有此日期的文件',
+                          detail: _controller.loadMoreError != null
+                              ? '扫描暂停，点击重试继续。'
+                              : _controller.hasMore
+                              ? '正在继续扫描相机文件信息。'
+                              : '选择其他日期或格式以查看文件。',
                         ),
                       )
                     else
                       _buildFileGrid(constraints.maxWidth),
-                    if (_controller.hasMore)
-                      SliverToBoxAdapter(
-                        child: Padding(
-                          padding: const EdgeInsets.all(20),
-                          child: Column(
-                            children: [
-                              if (_controller.loadMoreError != null)
-                                Text('后续文件载入失败：${_controller.loadMoreError}'),
-                              OutlinedButton(
-                                onPressed: _controller.isLoadingMore
-                                    ? null
-                                    : _controller.loadMoreFiles,
-                                child: Text(
-                                  _controller.isLoadingMore
-                                      ? '正在载入文件信息…'
-                                      : '载入更多文件',
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
                     const SliverToBoxAdapter(child: SizedBox(height: 20)),
                   ],
                 );

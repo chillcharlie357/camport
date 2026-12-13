@@ -18,6 +18,7 @@ import '../domain/models/transfer_job.dart';
 import '../domain/models/transfer_progress.dart';
 import '../domain/ports/camera_adapter.dart';
 import '../domain/ports/camera_session.dart';
+import '../domain/ports/import_destination.dart';
 import '../domain/ports/versioned_thumbnail_source.dart';
 import '../features/import_queue/transfer_queue.dart';
 import '../platform/transfer_background.dart';
@@ -33,6 +34,7 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
     TransferBackground? background,
     CameraSessionRegistry? sessionRegistry,
     Future<CameraAdapter> Function(TransferJob)? resolveAdapter,
+    ImportDestination Function(TransferJob)? resolveDestination,
     this.connectionRetryDelay = const Duration(milliseconds: 600),
   }) : sessionRegistry =
            sessionRegistry ??
@@ -44,6 +46,7 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
     queue = TransferQueue(
       directory: Directory('${supportDirectory.path}/queue-v1'),
       resolveAdapter: resolveAdapter ?? _resolveJob,
+      resolveDestination: resolveDestination,
       onStart: (count) => this.background.start(pendingFiles: count),
       onStop: () => this.background.stop(),
       onProgress: _progress,
@@ -704,12 +707,16 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
   CameraAdapter galleryAdapter(String cameraId) =>
       _proxies.putIfAbsent(cameraId, () => _SessionAdapter(this, cameraId));
 
-  Future<void> importFiles(String cameraId, List<CameraFile> files) async {
+  Future<void> importFiles(
+    String cameraId,
+    List<CameraFile> files, {
+    ImportDestination? target,
+  }) async {
     if (files.isEmpty) return;
     await queue.add(
       cameraId: cameraId,
       files: files,
-      destination: importDirectory,
+      target: target ?? PrivateImportDestination(importDirectory),
     );
     try {
       await resumeTransfers();
@@ -955,6 +962,7 @@ class _SessionAdapter implements CameraAdapter, VersionedThumbnailSource {
   final AppRuntime runtime;
   final String cameraId;
   int _listedEpoch = -1;
+  int _listingGeneration = 0;
   final _versions = <String, String?>{};
 
   @override
@@ -965,6 +973,9 @@ class _SessionAdapter implements CameraAdapter, VersionedThumbnailSource {
       (await runtime._ensureCamera(cameraId)).discoverCapabilities();
   @override
   Future<CameraPage<CameraFile>> listFiles({String? cursor}) async {
+    final generation = cursor == null
+        ? ++_listingGeneration
+        : _listingGeneration;
     final adapter = await runtime._ensureCamera(cameraId);
     if (cursor != null && _listedEpoch != runtime.connectionEpoch) {
       throw StateError('相机会话已变化，请重新载入图库');
@@ -972,6 +983,7 @@ class _SessionAdapter implements CameraAdapter, VersionedThumbnailSource {
     final epoch = runtime.connectionEpoch;
     final page = await adapter.listFiles(cursor: cursor);
     if (epoch != runtime.connectionEpoch) throw StateError('相机会话已变化，请重试');
+    if (generation != _listingGeneration) return page;
     if (cursor == null) _versions.clear();
     for (final file in page.items) {
       _versions[file.id] = file.thumbnailKey;

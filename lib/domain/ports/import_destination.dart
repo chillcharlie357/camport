@@ -1,10 +1,95 @@
-import '../models/camera_file.dart';
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 
-/// Manages temporary and published files in the chosen import destination.
+import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart';
+
+import '../models/transfer_job.dart';
+
+/// Publication boundary. The queue owns verified temporary bytes and durable
+/// intent; a target owns the final location and its atomic publication step.
 abstract interface class ImportDestination {
-  Future<String> createTemporaryFile(CameraFile file);
+  String get kind;
+  String get identity;
+  Directory get directory;
 
-  Future<void> publishCompletedFile(String temporaryPath, CameraFile file);
+  /// False means the final name was occupied and the queue must choose another.
+  FutureOr<bool> publishReserved(File partial, TransferJob job);
 
-  Future<void> discardTemporaryFile(String temporaryPath);
+  /// Check this job's publication, including length and digest. A copy target
+  /// can have both staged and published bytes after a lost acknowledgement.
+  Future<bool> isPublished(TransferJob job);
+
+  void releaseReservation(TransferJob job);
+}
+
+/// Existing app-private import path, kept as the first usable target.
+final class PrivateImportDestination implements ImportDestination {
+  PrivateImportDestination(Directory directory)
+    : directory = directory.absolute;
+
+  @override
+  final Directory directory;
+
+  @override
+  String get kind => 'appPrivate';
+
+  @override
+  String get identity => directory.path;
+
+  static String _marker(TransferJob job) =>
+      'camport-reservation-v1\n${job.id}\n${job.checksum}\n';
+
+  @override
+  Future<bool> isPublished(TransferJob job) async {
+    // A private rename consumes staging. While it exists a same-name file
+    // could belong to someone else, even if its bytes happen to match.
+    if (job.commitPending && await File(job.temporaryPath!).exists()) {
+      return false;
+    }
+    final file = File(job.destinationPath);
+    return job.checksum != null &&
+        await FileSystemEntity.type(file.path, followLinks: false) ==
+            FileSystemEntityType.file &&
+        await file.length() == job.totalBytes &&
+        (await sha256.bind(file.openRead()).first).toString() == job.checksum;
+  }
+
+  @override
+  void releaseReservation(TransferJob job) {
+    final file = File(job.destinationPath);
+    final marker = utf8.encode(_marker(job));
+    if (FileSystemEntity.typeSync(file.path, followLinks: false) ==
+            FileSystemEntityType.file &&
+        file.lengthSync() == marker.length &&
+        listEquals(file.readAsBytesSync(), marker)) {
+      file.deleteSync();
+    }
+  }
+
+  @override
+  bool publishReserved(File partial, TransferJob job) {
+    final destination = File(job.destinationPath);
+    directory.createSync(recursive: true);
+    try {
+      destination.createSync(exclusive: true);
+    } on FileSystemException {
+      if (FileSystemEntity.typeSync(destination.path, followLinks: false) !=
+          FileSystemEntityType.notFound) {
+        return false;
+      }
+      rethrow;
+    }
+    try {
+      // A crash before this marker is written can leave an empty file. Only
+      // reclaim an exact marker; never guess ownership from a filename.
+      destination.writeAsStringSync(_marker(job), flush: true);
+      partial.renameSync(destination.path);
+      return true;
+    } catch (_) {
+      releaseReservation(job);
+      rethrow;
+    }
+  }
 }
