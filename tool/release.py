@@ -68,6 +68,25 @@ def tag_commit(repo, tag, gh):
     raise ValueError("Too many nested annotated tags")
 
 
+def await_assets(repo, tag, expected, gh=gh_command, attempts=12, delay=5):
+    """Wait until the just-uploaded release assets are visible.
+
+    GitHub indexes uploaded release assets asynchronously, so an immediate
+    re-read can briefly return a stale, empty asset list and wrongly reject an
+    otherwise complete draft. Poll the release until the expected asset set
+    appears, then give up with a descriptive error.
+    """
+    for _ in range(attempts):
+        release = gh("api", f"repos/{repo}/releases/tags/{tag}")
+        if release and {a["name"] for a in release.get("assets", [])} == expected:
+            return release
+        time.sleep(delay)
+    release = gh("api", f"repos/{repo}/releases/tags/{tag}")
+    present = {a["name"] for a in (release or {}).get("assets", [])}
+    raise ValueError(
+        f"Draft assets are incomplete: missing {sorted(expected - present)}")
+
+
 def publish(directory, version, sha, repo, pr_number, gh=gh_command):
     if not re.fullmatch(r"\d+\.\d+\.\d+", version) or not re.fullmatch(r"[0-9a-f]{40}", sha):
         raise ValueError("Invalid version or commit SHA")
@@ -111,9 +130,7 @@ def publish(directory, version, sha, repo, pr_number, gh=gh_command):
            "当前功能与已验证范围请参阅此提交的 README；自动构建不代表相机兼容性验收。")
     gh("release", "upload", tag, "--repo", repo, "--clobber",
        *[str(directory / name) for name in sorted(expected)])
-    release = gh("api", f"repos/{repo}/releases/tags/{tag}")
-    if not release or {a["name"] for a in release["assets"]} != expected:
-        raise ValueError("Draft assets are incomplete; not publishing")
+    release = await_assets(repo, tag, expected, gh=gh)
     gh("api", "--method", "PATCH", f"repos/{repo}/releases/{release['id']}",
        "-F", "draft=false", "-f", "make_latest=legacy")
 

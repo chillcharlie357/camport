@@ -178,6 +178,33 @@ class ReleaseTests(unittest.TestCase):
             self.assertTrue(any(c[:2] == ('release', 'upload') for c in calls))
             self.assertIn('draft=false', calls[-1])
 
+    def test_upload_awaits_eventually_consistent_assets(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            expected = self.assets(directory)
+            calls = []
+            polls = {'count': 0}
+            def gh(*args):
+                calls.append(args)
+                if args[0] == 'api' and '/git/ref/tags/' in args[1]:
+                    return None
+                if args[0] == 'api' and '/releases/tags/' in args[1]:
+                    if not any(c[:2] == ('release', 'upload') for c in calls):
+                        return None
+                    polls['count'] += 1
+                    # First post-upload read is stale (empty assets), then the
+                    # indexed assets appear.
+                    if polls['count'] == 1:
+                        return {'id': 1, 'draft': True, 'target_commitish': SHA,
+                                'assets': []}
+                    return {'id': 1, 'draft': True, 'target_commitish': SHA,
+                            'assets': [{'name': n} for n in expected]}
+                return {}
+            with patch('tool.release.time.sleep') as sleep:
+                publish(directory, '0.1.1', SHA, 'owner/repo', 12, gh=gh)
+            self.assertIn('draft=false', calls[-1])
+            sleep.assert_called()
+
     def test_annotated_tag_is_peeled_using_tag_namespace(self):
         calls = []
         def gh(*args):
