@@ -186,6 +186,8 @@ void main() {
       await tester.pumpWidget(
         MaterialApp(home: ConnectScreen(runtime: runtime)),
       );
+      await tester.tap(find.text('其他连接方式'));
+      await tester.pumpAndSettle();
       final submit = find.byKey(const Key('manual-connect'));
       await tester.ensureVisible(submit);
       await tester.enterText(find.byKey(const Key('camera-host')), '8.8.8.8');
@@ -216,6 +218,8 @@ void main() {
       await tester.pumpWidget(
         MaterialApp(home: ConnectScreen(runtime: runtime)),
       );
+      await tester.tap(find.text('其他连接方式'));
+      await tester.pumpAndSettle();
       await tester.ensureVisible(find.text('打开 Wi-Fi 设置'));
       await tester.tap(find.text('打开 Wi-Fi 设置'));
       await tester.pumpAndSettle();
@@ -228,6 +232,8 @@ void main() {
       await tester.ensureVisible(submit);
       await tester.tap(submit);
       await tester.pump();
+      await tester.ensureVisible(submit);
+      expect(tester.widget<FilledButton>(submit).onPressed, isNull);
       await tester.tap(submit);
       await tester.pump();
       expect(background.preparations, 1);

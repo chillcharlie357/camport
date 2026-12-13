@@ -22,6 +22,7 @@ class ConnectScreen extends StatefulWidget {
   const ConnectScreen({
     required this.runtime,
     this.scanOnOpen = false,
+    this.scanQr,
     super.key,
   });
 
@@ -29,6 +30,9 @@ class ConnectScreen extends StatefulWidget {
 
   /// Opens the QR scanner as soon as the screen appears.
   final bool scanOnOpen;
+
+  /// Replaces the platform scanner at the UI boundary in tests.
+  final Future<CameraWifiCredential?> Function(BuildContext context)? scanQr;
 
   @override
   State<ConnectScreen> createState() => _ConnectScreenState();
@@ -45,7 +49,9 @@ class _ConnectScreenState extends State<ConnectScreen> {
   String? _portError;
   String? _sessionError;
   bool _submitting = false;
-  bool _cancelRequested = false;
+  int _operation = 0;
+
+  bool _leaving = false;
   _ConnectionStage? _stage;
   _ConnectionFailureKind? _failureKind;
   CameraProfile? _retryProfile;
@@ -60,8 +66,12 @@ class _ConnectScreenState extends State<ConnectScreen> {
     }
   }
 
-  @override
-  void dispose() {
+  bool _current(int operation) => mounted && operation == _operation;
+
+  void _leave() {
+    if (_leaving) return;
+    _leaving = true;
+    ++_operation;
     if (!runtime.connected) {
       unawaited(
         runtime.cancelConnection().catchError((Object error) {
@@ -69,6 +79,11 @@ class _ConnectScreenState extends State<ConnectScreen> {
         }),
       );
     }
+  }
+
+  @override
+  void dispose() {
+    _leave();
     _hostController.dispose();
     _portController.dispose();
     super.dispose();
@@ -98,25 +113,22 @@ class _ConnectScreenState extends State<ConnectScreen> {
     await _connectProfile(endpoint.toProfile());
   }
 
-  Future<void> _search({bool fromQrFlow = false}) async {
-    if ((!fromQrFlow && _submitting) ||
-        runtime.discovering ||
-        runtime.connecting) {
+  Future<void> _search() async {
+    if (_submitting || runtime.discovering || runtime.connecting) {
       return;
     }
-    if (!fromQrFlow) setState(() => _submitting = true);
+    final operation = ++_operation;
     setState(() {
+      _submitting = true;
       _stage = _ConnectionStage.searching;
       _failureKind = null;
       _retryProfile = null;
       _sessionError = null;
     });
-    debugPrint(
-      'CamPort flow: discovery started source=${fromQrFlow ? 'qr' : 'wifi-search'}',
-    );
+    debugPrint('CamPort flow: discovery started source=wifi-search');
     try {
       await runtime.search();
-      if (!mounted || _cancelRequested) return;
+      if (!_current(operation)) return;
       if (runtime.error != null || runtime.endpoints.isEmpty) {
         debugPrint('CamPort flow: discovery ended without a camera');
         setState(() {
@@ -140,7 +152,7 @@ class _ConnectScreenState extends State<ConnectScreen> {
       }
     } catch (error) {
       debugPrint('CamPort flow: discovery failed: $error');
-      if (mounted && !_cancelRequested) {
+      if (_current(operation)) {
         setState(() {
           _stage = null;
           _failureKind = error is CameraWifiUnavailableException
@@ -150,7 +162,7 @@ class _ConnectScreenState extends State<ConnectScreen> {
         });
       }
     } finally {
-      if (!fromQrFlow && mounted) {
+      if (_current(operation)) {
         setState(() {
           _submitting = false;
           if (runtime.connected || _stage == _ConnectionStage.searching) {
@@ -162,51 +174,55 @@ class _ConnectScreenState extends State<ConnectScreen> {
   }
 
   Future<void> _scanQr() async {
-    if (_submitting || runtime.discovering || runtime.connecting) return;
-    final credential = await Navigator.of(context).push<CameraWifiCredential>(
-      MaterialPageRoute<CameraWifiCredential>(
-        builder: (_) => const QrScanScreen(),
-      ),
-    );
-    if (credential == null || !mounted) return;
-
-    setState(() {
-      _submitting = true;
-      _stage = _ConnectionStage.joiningWifi;
-      _cancelRequested = false;
-      _failureKind = null;
-      _retryProfile = null;
-      _sessionError = null;
-    });
+    if (!mounted ||
+        _leaving ||
+        _submitting ||
+        runtime.connectionStage != null ||
+        runtime.joiningWifi ||
+        runtime.discovering ||
+        runtime.connecting) {
+      return;
+    }
+    final operation = ++_operation;
+    setState(() => _submitting = true);
     try {
-      debugPrint(
-        'CamPort flow: QR accepted; requesting Wi-Fi join for ssid=${credential.ssid}',
-      );
-      final result = await runtime.joinCameraWifi(credential);
-      debugPrint(
-        'CamPort flow: Wi-Fi join connected=${result['connected']} host=${result['host'] ?? 'unknown'} message=${result['message'] ?? ''}',
-      );
-      if (!mounted || _cancelRequested) return;
-      if (result['connected'] == true) {
-        await _search(fromQrFlow: true);
-      } else {
-        setState(() {
-          _stage = null;
-          _failureKind = _ConnectionFailureKind.wifi;
-          _sessionError = result['message']?.toString();
-        });
-      }
+      final credential =
+          await (widget.scanQr?.call(context) ??
+              Navigator.of(context).push<CameraWifiCredential>(
+                MaterialPageRoute<CameraWifiCredential>(
+                  builder: (_) => const QrScanScreen(),
+                ),
+              ));
+      if (credential == null || !_current(operation)) return;
+      setState(() {
+        _stage = _ConnectionStage.joiningWifi;
+        _failureKind = null;
+        _retryProfile = null;
+        _sessionError = null;
+      });
+      await runtime.connectFromQr(credential);
+      if (_current(operation)) _openGallery();
     } catch (error) {
-      debugPrint('CamPort flow: Wi-Fi join failed: $error');
-      if (mounted && !_cancelRequested) {
+      if (_current(operation)) {
         setState(() {
           _stage = null;
-          _failureKind = _ConnectionFailureKind.wifi;
+          _failureKind =
+              error is CameraWifiUnavailableException ||
+                  runtime.failedConnectionStage ==
+                      CameraConnectionStage.joiningWifi
+              ? _ConnectionFailureKind.wifi
+              : runtime.failedConnectionStage == CameraConnectionStage.searching
+              ? _ConnectionFailureKind.notFound
+              : _ConnectionFailureKind.handshake;
+          if (_failureKind == _ConnectionFailureKind.handshake &&
+              runtime.endpoints.length == 1) {
+            _retryProfile = runtime.endpoints.single;
+          }
           _sessionError = error.toString();
         });
       }
     } finally {
-      if (mounted) {
+      if (_current(operation)) {
         setState(() {
           _submitting = false;
           if (runtime.connected) _stage = null;
@@ -225,12 +241,12 @@ class _ConnectScreenState extends State<ConnectScreen> {
     bool discovered = false,
   }) async {
     if ((!alreadyBusy && _submitting) || runtime.connecting) return;
+    final operation = alreadyBusy ? _operation : ++_operation;
     if (!alreadyBusy) setState(() => _submitting = true);
     setState(() {
       _stage = _ConnectionStage.connecting;
       _failureKind = null;
       _retryProfile = profile;
-      _cancelRequested = false;
       _sessionError = null;
     });
     debugPrint(
@@ -241,10 +257,10 @@ class _ConnectScreenState extends State<ConnectScreen> {
       debugPrint(
         'CamPort flow: PTP connect succeeded model=${runtime.profile?.model ?? runtime.profile?.displayName ?? 'unknown'}',
       );
-      if (mounted && !_cancelRequested) _openGallery();
+      if (_current(operation)) _openGallery();
     } catch (error, stackTrace) {
       debugPrint('CamPort flow: PTP connect failed: $error\n$stackTrace');
-      if (mounted && !_cancelRequested) {
+      if (_current(operation)) {
         setState(() {
           _stage = null;
           _failureKind = error is CameraWifiUnavailableException
@@ -257,7 +273,7 @@ class _ConnectScreenState extends State<ConnectScreen> {
         });
       }
     } finally {
-      if (!alreadyBusy && mounted) {
+      if (!alreadyBusy && _current(operation)) {
         setState(() {
           _submitting = false;
           if (runtime.connected) _stage = null;
@@ -267,7 +283,11 @@ class _ConnectScreenState extends State<ConnectScreen> {
   }
 
   Future<void> _retryConnection() async {
-    final retryProfile = _retryProfile;
+    final retryProfile =
+        runtime.failedConnectionStage == CameraConnectionStage.connecting &&
+            _failureKind == null
+        ? runtime.lastProfile
+        : _retryProfile;
     if (_failureKind == _ConnectionFailureKind.wifi) {
       await _scanQr();
     } else if (retryProfile != null) {
@@ -278,15 +298,17 @@ class _ConnectScreenState extends State<ConnectScreen> {
   }
 
   Future<void> _cancelConnection() async {
+    final operation = ++_operation;
     setState(() {
-      _cancelRequested = true;
+      _submitting = false;
       _stage = null;
+      _failureKind = null;
       _sessionError = null;
     });
     try {
       await runtime.cancelConnection();
     } catch (error) {
-      if (mounted) setState(() => _sessionError = error.toString());
+      if (_current(operation)) setState(() => _sessionError = error.toString());
     }
   }
 
@@ -366,16 +388,41 @@ class _ConnectScreenState extends State<ConnectScreen> {
 
   @override
   Widget build(BuildContext context) {
+    return PopScope<void>(
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) _leave();
+      },
+      child: _connectionView(),
+    );
+  }
+
+  Widget _connectionView() {
     return AnimatedBuilder(
       animation: runtime,
       builder: (context, _) {
+        final qrStage = switch (runtime.connectionStage) {
+          CameraConnectionStage.joiningWifi => _ConnectionStage.joiningWifi,
+          CameraConnectionStage.searching => _ConnectionStage.searching,
+          CameraConnectionStage.connecting ||
+          CameraConnectionStage.ready => _ConnectionStage.connecting,
+          null => null,
+        };
+        final visibleStage = qrStage ?? _stage;
+        final busy = _submitting || runtime.connecting || qrStage != null;
         final routeFailure =
             !runtime.connected &&
+            runtime.connectionStage == null &&
             runtime.error is CameraWifiUnavailableException;
+        final reconnectFailure =
+            _failureKind == null &&
+            runtime.failedConnectionStage == CameraConnectionStage.connecting &&
+            runtime.error != null;
         final failureKind = routeFailure
             ? _ConnectionFailureKind.wifi
+            : reconnectFailure
+            ? _ConnectionFailureKind.connection
             : _failureKind;
-        final failureMessage = routeFailure
+        final failureMessage = routeFailure || reconnectFailure
             ? runtime.error.toString()
             : _sessionError;
         return Scaffold(
@@ -397,9 +444,12 @@ class _ConnectScreenState extends State<ConnectScreen> {
                           onOpenGallery: _openGallery,
                           onOpenQueue: _openQueue,
                         )
-                      else if (_stage != null && !routeFailure)
+                      else if (visibleStage != null && !routeFailure)
                         _ConnectionProgressCard(
-                          stage: _stage!,
+                          stage: visibleStage,
+                          attempt: qrStage == null
+                              ? 1
+                              : runtime.connectionAttempt,
                           onCancel: _cancelConnection,
                         )
                       else if (runtime.endpoints.length > 1)
@@ -421,7 +471,7 @@ class _ConnectScreenState extends State<ConnectScreen> {
                         )
                       else
                         _ScanSection(
-                          submitting: _submitting || runtime.connecting,
+                          submitting: busy,
                           onScan: _scanQr,
                           onSearch: _search,
                         ),
@@ -443,12 +493,12 @@ class _ConnectScreenState extends State<ConnectScreen> {
                                 ),
                                 trailing: IconButton(
                                   tooltip: '忘记 ${saved.displayName}',
-                                  onPressed: _submitting || runtime.connecting
+                                  onPressed: busy
                                       ? null
                                       : () => _forgetProfile(saved),
                                   icon: const Icon(Icons.delete_outline),
                                 ),
-                                onTap: _submitting || runtime.connecting
+                                onTap: busy
                                     ? null
                                     : () => _connectProfile(saved),
                               ),
@@ -461,7 +511,7 @@ class _ConnectScreenState extends State<ConnectScreen> {
                         portController: _portController,
                         hostError: _hostError,
                         portError: _portError,
-                        submitting: _submitting || runtime.connecting,
+                        submitting: busy,
                         onSubmit: _submit,
                         onOpenWifiSettings: runtime.background.openWifiSettings,
                       ),
@@ -527,9 +577,14 @@ class _ScanSection extends StatelessWidget {
 }
 
 class _ConnectionProgressCard extends StatelessWidget {
-  const _ConnectionProgressCard({required this.stage, required this.onCancel});
+  const _ConnectionProgressCard({
+    required this.stage,
+    required this.attempt,
+    required this.onCancel,
+  });
 
   final _ConnectionStage stage;
+  final int attempt;
   final VoidCallback onCancel;
 
   @override
@@ -570,7 +625,7 @@ class _ConnectionProgressCard extends StatelessWidget {
                       ),
                       const SizedBox(height: 4),
                       Text(
-                        subtitle,
+                        attempt > 1 ? '$subtitle · 第 $attempt 次尝试' : subtitle,
                         style: Theme.of(context).textTheme.bodyMedium,
                       ),
                     ],
