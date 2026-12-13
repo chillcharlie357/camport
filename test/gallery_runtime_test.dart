@@ -254,21 +254,24 @@ void main() {
     );
   }
 
-  test('disconnect drops a pending page and a retry cannot reopen it', () async {
-    final session = _GeneratedSession(24);
-    final (runtime, gallery) = await open(session);
-    await Future<void>.delayed(Duration.zero);
-    expect(gallery.scannedCount, 20);
-    gallery.toggleSelection(gallery.visibleFiles.first);
-    await runtime.disconnect();
-    session.remainingPages.complete();
-    await Future<void>.delayed(Duration.zero);
-    expect(gallery.scanStatus, '扫描暂停 · 已扫描 20 个文件，结果未完整');
-    expect(gallery.selectedCount, 1);
-    await gallery.loadMoreFiles();
-    expect(runtime.connected, isFalse);
-    expect(gallery.scannedCount, 20);
-  });
+  test(
+    'disconnect drops a pending page and a retry cannot reopen it',
+    () async {
+      final session = _GeneratedSession(24);
+      final (runtime, gallery) = await open(session);
+      await Future<void>.delayed(Duration.zero);
+      expect(gallery.scannedCount, 20);
+      gallery.toggleSelection(gallery.visibleFiles.first);
+      await runtime.disconnect();
+      session.remainingPages.complete();
+      await Future<void>.delayed(Duration.zero);
+      expect(gallery.scanStatus, '扫描暂停 · 已扫描 20 个文件，结果未完整');
+      expect(gallery.selectedCount, 1);
+      await gallery.loadMoreFiles();
+      expect(runtime.connected, isFalse);
+      expect(gallery.scannedCount, 20);
+    },
+  );
 
   test('changing order supersedes even a pending first page', () async {
     final session = _PagingSession();

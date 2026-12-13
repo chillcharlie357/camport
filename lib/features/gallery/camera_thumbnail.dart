@@ -90,5 +90,6 @@ class CameraThumbnail extends StatelessWidget {
           ),
   );
 
-  Color get _placeholderColor => darkBackground ? Colors.white70 : AppTheme.mutedText;
+  Color get _placeholderColor =>
+      darkBackground ? Colors.white70 : AppTheme.mutedText;
 }

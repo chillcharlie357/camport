@@ -376,38 +376,36 @@ class _GalleryScreenState extends State<GalleryScreen> {
                       ),
                     ),
                     PinnedHeaderSliver(
-                        child: Material(
-                          color: AppTheme.canvas,
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 20,
-                              vertical: 4,
-                            ),
-                            child: Row(
-                              children: [
-                                Expanded(
-                                  child: Text(
-                                    _controller.scanStatus,
-                                    style: Theme.of(context)
-                                        .textTheme
-                                        .bodySmall,
-                                  ),
+                      child: Material(
+                        color: AppTheme.canvas,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 20,
+                            vertical: 4,
+                          ),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  _controller.scanStatus,
+                                  style: Theme.of(context).textTheme.bodySmall,
                                 ),
-                                if (_controller.loadError != null ||
-                                    _controller.loadMoreError != null)
-                                  TextButton(
-                                    onPressed: widget.isConnected?.call() == false
-                                        ? null
-                                        : _controller.hasMore
-                                        ? _controller.loadMoreFiles
-                                        : _controller.loadFiles,
-                                    child: const Text('重试'),
-                                  ),
-                              ],
-                            ),
+                              ),
+                              if (_controller.loadError != null ||
+                                  _controller.loadMoreError != null)
+                                TextButton(
+                                  onPressed: widget.isConnected?.call() == false
+                                      ? null
+                                      : _controller.hasMore
+                                      ? _controller.loadMoreFiles
+                                      : _controller.loadFiles,
+                                  child: const Text('重试'),
+                                ),
+                            ],
                           ),
                         ),
                       ),
+                    ),
                     if (_controller.persistenceError != null)
                       SliverToBoxAdapter(
                         child: Padding(

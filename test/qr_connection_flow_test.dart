@@ -236,72 +236,87 @@ void main() {
     await root.delete(recursive: true);
   });
 
-  test('QR credentials survive restart under the negotiated camera ID', () async {
-    factory.cameraId = 'body-1';
-    await runtime.connectFromQr(credential);
-    await runtime.close();
-    await openRuntime();
-    expect(runtime.lastProfile?.id, 'body-1');
-    expect(await credentials.readSecret(camera.id), isNull);
-    final saved = await runtime.readCameraCredential('body-1');
-    expect(saved?.ssid, 'DIRECT-camera');
-    expect(saved?.password, 'password');
-    expect(saved?.security, 'WPA');
-  });
+  test(
+    'QR credentials survive restart under the negotiated camera ID',
+    () async {
+      factory.cameraId = 'body-1';
+      await runtime.connectFromQr(credential);
+      await runtime.close();
+      await openRuntime();
+      expect(runtime.lastProfile?.id, 'body-1');
+      expect(await credentials.readSecret(camera.id), isNull);
+      final saved = await runtime.readCameraCredential('body-1');
+      expect(saved?.ssid, 'DIRECT-camera');
+      expect(saved?.password, 'password');
+      expect(saved?.security, 'WPA');
+    },
+  );
 
-  test('platform credentials round-trip after restart and clear on forget', () async {
-    const channel = MethodChannel('camport/camera_credentials');
-    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-    messenger.setMockMethodCallHandler(channel, (call) async {
-      final arguments = call.arguments as Map;
-      final id = arguments['profileId'] as String;
-      switch (call.method) {
-        case 'saveSecret':
-          await credentials.saveSecret(id, arguments['secret'] as String);
-        case 'readSecret':
-          return credentials.readSecret(id);
-        case 'deleteSecret':
-          await credentials.deleteSecret(id);
-        default:
-          throw MissingPluginException();
-      }
-      return null;
-    });
-    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
-    await runtime.close();
-    await openRuntime(usePlatformStore: true);
-    await runtime.connectFromQr(credential);
-    await runtime.close();
-    await openRuntime(usePlatformStore: true);
-    expect((await runtime.readCameraCredential(camera.id))?.ssid, credential.ssid);
-    await runtime.forgetProfile(camera.id);
-    expect(await credentials.readSecret(camera.id), isNull);
-    expect(runtime.savedProfiles, isEmpty);
-  });
+  test(
+    'platform credentials round-trip after restart and clear on forget',
+    () async {
+      const channel = MethodChannel('camport/camera_credentials');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        final arguments = call.arguments as Map;
+        final id = arguments['profileId'] as String;
+        switch (call.method) {
+          case 'saveSecret':
+            await credentials.saveSecret(id, arguments['secret'] as String);
+          case 'readSecret':
+            return credentials.readSecret(id);
+          case 'deleteSecret':
+            await credentials.deleteSecret(id);
+          default:
+            throw MissingPluginException();
+        }
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      await runtime.close();
+      await openRuntime(usePlatformStore: true);
+      await runtime.connectFromQr(credential);
+      await runtime.close();
+      await openRuntime(usePlatformStore: true);
+      expect(
+        (await runtime.readCameraCredential(camera.id))?.ssid,
+        credential.ssid,
+      );
+      await runtime.forgetProfile(camera.id);
+      expect(await credentials.readSecret(camera.id), isNull);
+      expect(runtime.savedProfiles, isEmpty);
+    },
+  );
 
-  test('failed credential deletion keeps the camera available for retry', () async {
-    await runtime.connectFromQr(credential);
-    await runtime.disconnect();
-    credentials.deleteFailure = StateError('exposed ${credential.password}');
-    await expectLater(
-      runtime.forgetProfile(camera.id),
-      throwsA(isA<StateError>().having(
-        (failure) => failure.toString(),
-        'message',
-        isNot(contains(credential.password)),
-      )),
-    );
-    await runtime.close();
-    await openRuntime();
-    expect(runtime.lastProfile?.id, camera.id);
-    expect(await runtime.readCameraCredential(camera.id), isNotNull);
-    credentials.deleteFailure = null;
-    await runtime.forgetProfile(camera.id);
-    expect(await credentials.readSecret(camera.id), isNull);
-    await runtime.close();
-    await openRuntime();
-    expect(runtime.savedProfiles, isEmpty);
-  });
+  test(
+    'failed credential deletion keeps the camera available for retry',
+    () async {
+      await runtime.connectFromQr(credential);
+      await runtime.disconnect();
+      credentials.deleteFailure = StateError('exposed ${credential.password}');
+      await expectLater(
+        runtime.forgetProfile(camera.id),
+        throwsA(
+          isA<StateError>().having(
+            (failure) => failure.toString(),
+            'message',
+            isNot(contains(credential.password)),
+          ),
+        ),
+      );
+      await runtime.close();
+      await openRuntime();
+      expect(runtime.lastProfile?.id, camera.id);
+      expect(await runtime.readCameraCredential(camera.id), isNotNull);
+      credentials.deleteFailure = null;
+      await runtime.forgetProfile(camera.id);
+      expect(await credentials.readSecret(camera.id), isNull);
+      await runtime.close();
+      await openRuntime();
+      expect(runtime.savedProfiles, isEmpty);
+    },
+  );
 
   testWidgets('forget shows a failed deletion and keeps the saved camera', (
     tester,
@@ -318,9 +333,11 @@ void main() {
     await tester.tap(find.text('忘记相机'));
     await tester.pumpAndSettle();
     await tester.runAsync(() async {
-      for (var i = 0;
-          i < 100 && find.textContaining('未能清除').evaluate().isEmpty;
-          i++) {
+      for (
+        var i = 0;
+        i < 100 && find.textContaining('未能清除').evaluate().isEmpty;
+        i++
+      ) {
         await Future<void>.delayed(const Duration(milliseconds: 5));
       }
     });
@@ -350,7 +367,9 @@ void main() {
         for (var poll = 0; poll < 100 && !runtime.connected; poll++) {
           await Future<void>.delayed(const Duration(milliseconds: 5));
         }
-        output.add(await File('${root.path}/state/runtime.json').readAsString());
+        output.add(
+          await File('${root.path}/state/runtime.json').readAsString(),
+        );
       });
       await tester.pumpAndSettle();
       expect(find.byType(GalleryScreen), findsOneWidget);
@@ -365,18 +384,24 @@ void main() {
     }
   });
 
-  test('cancelling a delayed credential update preserves the prior scan', () async {
-    await runtime.connectFromQr(credential);
-    final started = credentials.saving = Completer<void>();
-    final resume = credentials.resumeSave = Completer<void>();
-    final cancelled = expectLater(runtime.connectFromQr(updated), throwsStateError);
-    await started.future;
-    await runtime.cancelConnection();
-    resume.complete();
-    await cancelled;
-    final saved = await runtime.readCameraCredential(camera.id);
-    expect(saved?.password, credential.password);
-  });
+  test(
+    'cancelling a delayed credential update preserves the prior scan',
+    () async {
+      await runtime.connectFromQr(credential);
+      final started = credentials.saving = Completer<void>();
+      final resume = credentials.resumeSave = Completer<void>();
+      final cancelled = expectLater(
+        runtime.connectFromQr(updated),
+        throwsStateError,
+      );
+      await started.future;
+      await runtime.cancelConnection();
+      resume.complete();
+      await cancelled;
+      final saved = await runtime.readCameraCredential(camera.id);
+      expect(saved?.password, credential.password);
+    },
+  );
 
   test('Wi-Fi errors cannot echo the password or raw QR to callers', () async {
     const raw = 'W1:S:7H;P:test-pass;C:ZV-E10;';
@@ -710,7 +735,9 @@ void main() {
         await runtime.connectFromQr(credential);
         await runtime.disconnect();
       });
-      await tester.pumpWidget(MaterialApp(home: ConnectScreen(runtime: runtime)));
+      await tester.pumpWidget(
+        MaterialApp(home: ConnectScreen(runtime: runtime)),
+      );
       expect(find.text('已保存的相机'), findsOneWidget);
       expect(find.text('Sony ZV-E10'), findsOneWidget);
 
@@ -730,43 +757,37 @@ void main() {
     },
   );
 
-  test(
-    'saved reconnect rejects a different body of the same model',
-    () async {
-      factory.cameraId = 'body-1';
-      await runtime.connectFromQr(credential);
-      final saved = runtime.savedProfiles.single;
-      await runtime.disconnect();
-      factory.cameraId = 'body-2';
+  test('saved reconnect rejects a different body of the same model', () async {
+    factory.cameraId = 'body-1';
+    await runtime.connectFromQr(credential);
+    final saved = runtime.savedProfiles.single;
+    await runtime.disconnect();
+    factory.cameraId = 'body-2';
 
-      await expectLater(
-        runtime.connectSaved(saved),
-        throwsA(isA<CameraIdentityMismatchException>()),
-      );
+    await expectLater(
+      runtime.connectSaved(saved),
+      throwsA(isA<CameraIdentityMismatchException>()),
+    );
 
-      expect(runtime.connected, isFalse);
-      expect(runtime.error, isA<CameraIdentityMismatchException>());
-      expect(runtime.savedProfiles.map((p) => p.id), ['body-1']);
-    },
-  );
+    expect(runtime.connected, isFalse);
+    expect(runtime.error, isA<CameraIdentityMismatchException>());
+    expect(runtime.savedProfiles.map((p) => p.id), ['body-1']);
+  });
 
-  test(
-    'saved reconnect surfaces a stale credential for rescan',
-    () async {
-      await runtime.connectFromQr(credential);
-      await runtime.disconnect();
-      final saved = runtime.savedProfiles.single;
-      await credentials.deleteSecret(saved.id);
+  test('saved reconnect surfaces a stale credential for rescan', () async {
+    await runtime.connectFromQr(credential);
+    await runtime.disconnect();
+    final saved = runtime.savedProfiles.single;
+    await credentials.deleteSecret(saved.id);
 
-      await expectLater(
-        runtime.connectSaved(saved),
-        throwsA(isA<CameraCredentialUnavailableException>()),
-      );
+    await expectLater(
+      runtime.connectSaved(saved),
+      throwsA(isA<CameraCredentialUnavailableException>()),
+    );
 
-      expect(runtime.failedConnectionStage, CameraConnectionStage.joiningWifi);
-      expect(runtime.connected, isFalse);
-    },
-  );
+    expect(runtime.failedConnectionStage, CameraConnectionStage.joiningWifi);
+    expect(runtime.connected, isFalse);
+  });
 
   test(
     'saved reconnect reports a Wi-Fi join failure after a password change',

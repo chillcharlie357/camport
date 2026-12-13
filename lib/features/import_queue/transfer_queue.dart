@@ -501,7 +501,8 @@ final class TransferQueue extends ChangeNotifier {
           _replace(next);
           _notify();
           active.check();
-          final publication = await _target(next).publishReserved(partial, next);
+          final publication = await _target(next)
+              .publishReserved(partial, next);
           if (publication == null) continue;
           next = await _published(
             next.copyWith(mediaStoreUri: publication.mediaStoreUri),
@@ -675,10 +676,12 @@ final class TransferQueue extends ChangeNotifier {
           final check = await target.verifyPublication(job);
           job = job.copyWith(verification: check.status);
           if (check.status == PublicationStatus.matched) {
-            return await _published(job.copyWith(
-              mediaStoreUri: check.mediaStoreUri,
-              clearMediaStoreUri: check.mediaStoreUri == null,
-            ));
+            return await _published(
+              job.copyWith(
+                mediaStoreUri: check.mediaStoreUri,
+                clearMediaStoreUri: check.mediaStoreUri == null,
+              ),
+            );
           }
           if (check.status == PublicationStatus.unknown) {
             return _unconfirmed(job, check.reason);
@@ -713,10 +716,12 @@ final class TransferQueue extends ChangeNotifier {
         final check = await target.verifyContent(job);
         job = job.copyWith(verification: check.status);
         if (check.status == PublicationStatus.matched) {
-          return await _published(job.copyWith(
-            mediaStoreUri: check.mediaStoreUri,
-            clearMediaStoreUri: check.mediaStoreUri == null,
-          ));
+          return await _published(
+            job.copyWith(
+              mediaStoreUri: check.mediaStoreUri,
+              clearMediaStoreUri: check.mediaStoreUri == null,
+            ),
+          );
         }
         return job.copyWith(
           state: TransferState.failed,
@@ -750,7 +755,8 @@ final class TransferQueue extends ChangeNotifier {
             : null,
       );
     } catch (error) {
-      if (job.isSharedStorage && (job.state == TransferState.completed || job.commitPending)) {
+      if (job.isSharedStorage &&
+          (job.state == TransferState.completed || job.commitPending)) {
         return _unconfirmed(job, _describe(error));
       }
       // Retain uncertain publication intent until the target can be queried.
@@ -775,10 +781,10 @@ final class TransferQueue extends ChangeNotifier {
         PublicationStatus.missing => '已导入的原片已找不到',
         PublicationStatus.lengthMismatch => '本机文件大小与导入时不符',
         PublicationStatus.contentMismatch => '本机文件内容与导入时不一致',
-        PublicationStatus.unknown =>
-          check.reason ?? '暂时无法核实共享存储中的原片',
-        PublicationStatus.matched =>
-          throw StateError('A matched publication is not a failure'),
+        PublicationStatus.unknown => check.reason ?? '暂时无法核实共享存储中的原片',
+        PublicationStatus.matched => throw StateError(
+          'A matched publication is not a failure',
+        ),
       };
 
   Future<void> _load() async {

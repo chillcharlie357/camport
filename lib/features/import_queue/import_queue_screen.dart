@@ -455,9 +455,7 @@ class _JobDetailScreen extends StatelessWidget {
                     style: Theme.of(context).textTheme.titleLarge,
                   ),
                   const SizedBox(height: 8),
-                  Text(
-                    '${_stateLabel(job)} · ${_formatBytes(job.totalBytes)}',
-                  ),
+                  Text('${_stateLabel(job)} · ${_formatBytes(job.totalBytes)}'),
                   if (canPreview) ...[
                     const SizedBox(height: 12),
                     OutlinedButton.icon(

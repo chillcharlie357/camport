@@ -2,12 +2,17 @@ import 'package:flutter/services.dart';
 
 import '../domain/ports/camera_credential_store.dart';
 
-final class MethodChannelCameraCredentialStore implements CameraCredentialStore {
+final class MethodChannelCameraCredentialStore
+    implements CameraCredentialStore {
   const MethodChannelCameraCredentialStore();
 
   static const _channel = MethodChannel('camport/camera_credentials');
 
-  Future<T?> _invoke<T>(String method, String profileId, [String? secret]) async {
+  Future<T?> _invoke<T>(
+    String method,
+    String profileId, [
+    String? secret,
+  ]) async {
     try {
       return await _channel.invokeMethod<T>(method, {
         'profileId': profileId,

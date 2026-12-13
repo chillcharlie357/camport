@@ -248,41 +248,45 @@ void main() {
     },
   );
 
-  test('reverify after real deletion reports missing without retransmitting',
-      () async {
-    final storage = FakeSharedStorage('${root.path}/shared');
-    await reopen(null, storage: storage);
-    await runtime.importFiles('camera-1', [raw]);
-    await waitCompleted();
-    final job = runtime.queue.jobs.single;
-    await File(job.destinationPath).delete();
+  test(
+    'reverify after real deletion reports missing without retransmitting',
+    () async {
+      final storage = FakeSharedStorage('${root.path}/shared');
+      await reopen(null, storage: storage);
+      await runtime.importFiles('camera-1', [raw]);
+      await waitCompleted();
+      final job = runtime.queue.jobs.single;
+      await File(job.destinationPath).delete();
 
-    await runtime.queue.reverify(job.id);
-    final checked = runtime.queue.jobs.single;
-    expect(checked.state, TransferState.failed);
-    expect(checked.verification, PublicationStatus.missing);
-    expect(checked.lastError, contains('找不到'));
-    expect(await File(job.destinationPath).exists(), isFalse);
-    expect(source.downloads, 1);
-  });
+      await runtime.queue.reverify(job.id);
+      final checked = runtime.queue.jobs.single;
+      expect(checked.state, TransferState.failed);
+      expect(checked.verification, PublicationStatus.missing);
+      expect(checked.lastError, contains('找不到'));
+      expect(await File(job.destinationPath).exists(), isFalse);
+      expect(source.downloads, 1);
+    },
+  );
 
-  test('length change reports a concrete failure and keeps downloaded bytes',
-      () async {
-    final storage = FakeSharedStorage('${root.path}/shared');
-    await reopen(null, storage: storage);
-    await runtime.importFiles('camera-1', [raw]);
-    await waitCompleted();
-    final job = runtime.queue.jobs.single;
-    await File(job.destinationPath).writeAsBytes([1, 2, 3]);
+  test(
+    'length change reports a concrete failure and keeps downloaded bytes',
+    () async {
+      final storage = FakeSharedStorage('${root.path}/shared');
+      await reopen(null, storage: storage);
+      await runtime.importFiles('camera-1', [raw]);
+      await waitCompleted();
+      final job = runtime.queue.jobs.single;
+      await File(job.destinationPath).writeAsBytes([1, 2, 3]);
 
-    await runtime.queue.reverify(job.id);
-    final checked = runtime.queue.jobs.single;
-    expect(checked.state, TransferState.failed);
-    expect(checked.verification, PublicationStatus.lengthMismatch);
-    expect(checked.lastError, contains('大小'));
-    expect(await File(job.destinationPath).readAsBytes(), [1, 2, 3]);
-    expect(source.downloads, 1);
-  });
+      await runtime.queue.reverify(job.id);
+      final checked = runtime.queue.jobs.single;
+      expect(checked.state, TransferState.failed);
+      expect(checked.verification, PublicationStatus.lengthMismatch);
+      expect(checked.lastError, contains('大小'));
+      expect(await File(job.destinationPath).readAsBytes(), [1, 2, 3]);
+      expect(source.downloads, 1);
+    },
+  );
 
   test(
     'legacy false failure recovers from matching content without redownloading',
@@ -323,10 +327,8 @@ void main() {
     final original = runtime.queue.jobs.single;
     final stateFile = File('${runtime.queue.directory.path}/queue.json');
     await runtime.close();
-    await File(original.destinationPath).writeAsBytes(
-      List<int>.filled(source.bytes.length, 0),
-      flush: true,
-    );
+    await File(original.destinationPath)
+        .writeAsBytes(List<int>.filled(source.bytes.length, 0), flush: true);
     final json =
         jsonDecode(await stateFile.readAsString()) as Map<String, dynamic>;
     final saved = (json['jobs'] as List).single as Map<String, dynamic>;
@@ -343,30 +345,32 @@ void main() {
     expect(source.downloads, 1);
   });
 
-  test('a real download failure with a matching file is never completed',
-      () async {
-    final storage = FakeSharedStorage('${root.path}/shared');
-    await reopen(null, storage: storage);
-    await runtime.importFiles('camera-1', [raw]);
-    await waitCompleted();
-    final original = runtime.queue.jobs.single;
-    final stateFile = File('${runtime.queue.directory.path}/queue.json');
-    await runtime.close();
-    final json =
-        jsonDecode(await stateFile.readAsString()) as Map<String, dynamic>;
-    final saved = (json['jobs'] as List).single as Map<String, dynamic>;
-    saved['state'] = 'failed';
-    saved['publishState'] = 'pending';
-    saved.remove('verification');
-    saved.remove('checksum');
-    await stateFile.writeAsString(jsonEncode(json));
+  test(
+    'a real download failure with a matching file is never completed',
+    () async {
+      final storage = FakeSharedStorage('${root.path}/shared');
+      await reopen(null, storage: storage);
+      await runtime.importFiles('camera-1', [raw]);
+      await waitCompleted();
+      final original = runtime.queue.jobs.single;
+      final stateFile = File('${runtime.queue.directory.path}/queue.json');
+      await runtime.close();
+      final json =
+          jsonDecode(await stateFile.readAsString()) as Map<String, dynamic>;
+      final saved = (json['jobs'] as List).single as Map<String, dynamic>;
+      saved['state'] = 'failed';
+      saved['publishState'] = 'pending';
+      saved.remove('verification');
+      saved.remove('checksum');
+      await stateFile.writeAsString(jsonEncode(json));
 
-    await reopen(null, storage: storage, offline: true);
-    final checked = runtime.queue.jobs.single;
-    expect(checked.state, TransferState.failed);
-    expect(await File(original.destinationPath).readAsBytes(), source.bytes);
-    expect(source.downloads, 1);
-  });
+      await reopen(null, storage: storage, offline: true);
+      final checked = runtime.queue.jobs.single;
+      expect(checked.state, TransferState.failed);
+      expect(await File(original.destinationPath).readAsBytes(), source.bytes);
+      expect(source.downloads, 1);
+    },
+  );
 
   test('unconfirmed publish stays uncompleted until verifiable', () async {
     final storage = FakeSharedStorage('${root.path}/shared')
@@ -379,10 +383,7 @@ void main() {
           runtime.queue.jobs.single.state == TransferState.completed,
     );
     expect(runtime.queue.jobs.single.state, isNot(TransferState.completed));
-    expect(
-      runtime.queue.jobs.single.publishState,
-      PublishState.publishing,
-    );
+    expect(runtime.queue.jobs.single.publishState, PublishState.publishing);
 
     await reopen(null, storage: storage, offline: true);
     expect(runtime.queue.jobs.single.state, isNot(TransferState.completed));
@@ -423,12 +424,16 @@ void main() {
     expect(restoredRaw.lastError, contains('找不到'));
     expect(restoredJpeg.state, TransferState.completed);
     expect(restoredJpeg.verification, PublicationStatus.matched);
-    expect(await File(restoredJpeg.destinationPath).readAsBytes(), source.bytes);
+    expect(
+      await File(restoredJpeg.destinationPath).readAsBytes(),
+      source.bytes,
+    );
     expect(source.downloads, 2);
   });
 
-  testWidgets('unconfirmed job shows 待核实 with reason and a reverify action',
-      (tester) async {
+  testWidgets('unconfirmed job shows 待核实 with reason and a reverify action', (
+    tester,
+  ) async {
     final storage = FakeSharedStorage('${root.path}/shared-widget');
     await tester.runAsync(() async {
       await reopen(null, storage: storage);

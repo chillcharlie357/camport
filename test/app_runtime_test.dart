@@ -178,7 +178,8 @@ class FakeSharedStorageBackend implements SharedStorageBackend {
     final collection = relativePath.startsWith('Download/')
         ? 'downloads'
         : 'images/media';
-    final uri = 'content://media/external_primary/$collection/${entries.length + 1}';
+    final uri =
+        'content://media/external_primary/$collection/${entries.length + 1}';
     entries[uri] = path;
     if (loseAcknowledgement) {
       unavailable = true;
@@ -273,7 +274,8 @@ void main() {
     },
   );
 
-  Future<void> reopen(ImportDestination? target, {
+  Future<void> reopen(
+    ImportDestination? target, {
     bool offline = false,
     FakeSharedStorageBackend? storage,
   }) async {
@@ -350,52 +352,62 @@ void main() {
     },
   );
 
-  test('a changed length at the valid URI takes priority over the old name', () async {
-    final storage = FakeSharedStorageBackend('${root.path}/shared');
-    await reopen(null, storage: storage);
-    await runtime.importFiles('camera-1', [file]);
-    await runtime.queue.start();
-    final original = runtime.queue.jobs.single;
-    final changed = File('${storage.root}/short.ARW');
-    await changed.writeAsBytes([1, 2]);
-    storage.entries[original.mediaStoreUri!] = changed.path;
-    await reopen(null, storage: storage, offline: true);
-    final checked = runtime.queue.jobs.single;
-    expect(checked.state, TransferState.failed);
-    expect(checked.verification, PublicationStatus.lengthMismatch);
-    expect(checked.lastError, contains('大小'));
-    expect(await File(original.destinationPath).readAsBytes(), source.bytes);
-    expect(await changed.readAsBytes(), [1, 2]);
-    expect(source.downloads, 1);
-  });
+  test(
+    'a changed length at the valid URI takes priority over the old name',
+    () async {
+      final storage = FakeSharedStorageBackend('${root.path}/shared');
+      await reopen(null, storage: storage);
+      await runtime.importFiles('camera-1', [file]);
+      await runtime.queue.start();
+      final original = runtime.queue.jobs.single;
+      final changed = File('${storage.root}/short.ARW');
+      await changed.writeAsBytes([1, 2]);
+      storage.entries[original.mediaStoreUri!] = changed.path;
+      await reopen(null, storage: storage, offline: true);
+      final checked = runtime.queue.jobs.single;
+      expect(checked.state, TransferState.failed);
+      expect(checked.verification, PublicationStatus.lengthMismatch);
+      expect(checked.lastError, contains('大小'));
+      expect(await File(original.destinationPath).readAsBytes(), source.bytes);
+      expect(await changed.readAsBytes(), [1, 2]);
+      expect(source.downloads, 1);
+    },
+  );
 
-  test('legacy lookup ignores an identical name outside the saved directory', () async {
-    final storage = FakeSharedStorageBackend('${root.path}/shared');
-    await reopen(null, storage: storage);
-    await runtime.importFiles('camera-1', [file]);
-    await runtime.queue.start();
-    final original = runtime.queue.jobs.single;
-    final snapshot = File('${runtime.queue.directory.path}/queue.json');
-    await runtime.close();
-    await snapshot.writeAsString(jsonEncode({
-      'version': 1,
-      'jobs': [original.toJson()..remove('mediaStoreUri')],
-    }));
-    await reopen(null, storage: storage, offline: true);
-    expect(runtime.queue.jobs.single.mediaStoreUri, original.mediaStoreUri);
-    expect(runtime.queue.jobs.single.verification, PublicationStatus.matched);
-    final other = File('${storage.root}/Pictures/CamPort/${original.fileName}');
-    await other.parent.create(recursive: true);
-    await File(original.destinationPath).rename(other.path);
-    storage.entries.clear();
-    await reopen(null, storage: storage, offline: true);
-    expect(runtime.queue.jobs.single.state, TransferState.failed);
-    expect(runtime.queue.jobs.single.verification, PublicationStatus.missing);
-    await reopen(null, storage: storage, offline: true);
-    expect(runtime.queue.jobs.single.verification, PublicationStatus.missing);
-    expect(await other.readAsBytes(), source.bytes);
-    expect(source.downloads, 1);
-  });
+  test(
+    'legacy lookup ignores an identical name outside the saved directory',
+    () async {
+      final storage = FakeSharedStorageBackend('${root.path}/shared');
+      await reopen(null, storage: storage);
+      await runtime.importFiles('camera-1', [file]);
+      await runtime.queue.start();
+      final original = runtime.queue.jobs.single;
+      final snapshot = File('${runtime.queue.directory.path}/queue.json');
+      await runtime.close();
+      await snapshot.writeAsString(
+        jsonEncode({
+          'version': 1,
+          'jobs': [original.toJson()..remove('mediaStoreUri')],
+        }),
+      );
+      await reopen(null, storage: storage, offline: true);
+      expect(runtime.queue.jobs.single.mediaStoreUri, original.mediaStoreUri);
+      expect(runtime.queue.jobs.single.verification, PublicationStatus.matched);
+      final other = File(
+        '${storage.root}/Pictures/CamPort/${original.fileName}',
+      );
+      await other.parent.create(recursive: true);
+      await File(original.destinationPath).rename(other.path);
+      storage.entries.clear();
+      await reopen(null, storage: storage, offline: true);
+      expect(runtime.queue.jobs.single.state, TransferState.failed);
+      expect(runtime.queue.jobs.single.verification, PublicationStatus.missing);
+      await reopen(null, storage: storage, offline: true);
+      expect(runtime.queue.jobs.single.verification, PublicationStatus.missing);
+      expect(await other.readAsBytes(), source.bytes);
+      expect(source.downloads, 1);
+    },
+  );
 
   test('restart recovers an unacknowledged shared copy with its URI', () async {
     final storage = FakeSharedStorageBackend('${root.path}/shared')
@@ -416,44 +428,50 @@ void main() {
     expect(source.downloads, 1);
   });
 
-  test('a failed storage query keeps a completed original on restart', () async {
-    final storage = FakeSharedStorageBackend('${root.path}/shared');
-    await reopen(null, storage: storage);
-    await runtime.importFiles('camera-1', [file]);
-    await runtime.queue.start();
-    storage.unavailable = true;
-    await reopen(null, storage: storage);
-    final job = runtime.queue.jobs.single;
-    expect(job.state, TransferState.completed);
-    expect(job.verification, PublicationStatus.unknown);
-    expect(job.publishState, PublishState.published);
-    expect(await File(job.destinationPath).readAsBytes(), source.bytes);
-    expect(source.downloads, 1);
-  });
+  test(
+    'a failed storage query keeps a completed original on restart',
+    () async {
+      final storage = FakeSharedStorageBackend('${root.path}/shared');
+      await reopen(null, storage: storage);
+      await runtime.importFiles('camera-1', [file]);
+      await runtime.queue.start();
+      storage.unavailable = true;
+      await reopen(null, storage: storage);
+      final job = runtime.queue.jobs.single;
+      expect(job.state, TransferState.completed);
+      expect(job.verification, PublicationStatus.unknown);
+      expect(job.publishState, PublishState.published);
+      expect(await File(job.destinationPath).readAsBytes(), source.bytes);
+      expect(source.downloads, 1);
+    },
+  );
 
-  test('restart verifies the moved JPEG even when its old path is reused', () async {
-    final storage = FakeSharedStorageBackend('${root.path}/shared');
-    await reopen(null, storage: storage);
-    final jpeg = CameraFile(
-      id: 'jpeg',
-      name: 'DSC_0001.JPG',
-      extension: 'JPG',
-      format: CameraFileFormat.jpeg,
-      byteLength: 4096,
-    );
-    final result = await runtime.importForPreview('camera-1', [jpeg]);
-    final path = result.pathFor('jpeg')!;
-    final moved = await File(path).rename('${storage.root}/renamed.jpg');
-    storage.entries[storage.entries.keys.single] = moved.path;
-    await File(path).writeAsBytes([7]);
-    await reopen(null, storage: storage, offline: true);
-    final job = runtime.queue.jobs.single;
-    expect(job.state, TransferState.completed);
-    expect(await runtime.readLocalPhoto(job), source.bytes);
-    expect(await moved.readAsBytes(), source.bytes);
-    expect(await File(path).readAsBytes(), [7]);
-    expect(source.downloads, 1);
-  });
+  test(
+    'restart verifies the moved JPEG even when its old path is reused',
+    () async {
+      final storage = FakeSharedStorageBackend('${root.path}/shared');
+      await reopen(null, storage: storage);
+      final jpeg = CameraFile(
+        id: 'jpeg',
+        name: 'DSC_0001.JPG',
+        extension: 'JPG',
+        format: CameraFileFormat.jpeg,
+        byteLength: 4096,
+      );
+      final result = await runtime.importForPreview('camera-1', [jpeg]);
+      final path = result.pathFor('jpeg')!;
+      final moved = await File(path).rename('${storage.root}/renamed.jpg');
+      storage.entries[storage.entries.keys.single] = moved.path;
+      await File(path).writeAsBytes([7]);
+      await reopen(null, storage: storage, offline: true);
+      final job = runtime.queue.jobs.single;
+      expect(job.state, TransferState.completed);
+      expect(await runtime.readLocalPhoto(job), source.bytes);
+      expect(await moved.readAsBytes(), source.bytes);
+      expect(await File(path).readAsBytes(), [7]);
+      expect(source.downloads, 1);
+    },
+  );
 
   test(
     'shared Pictures target keeps JPEG in Pictures and routes RAW to Downloads',
@@ -504,12 +522,14 @@ void main() {
       addTearDown(restarted.close);
       await restarted.ready;
       final saved = restarted.queue.jobs;
-      expect(saved.map((job) => job.state), everyElement(TransferState.completed));
       expect(
-        saved.map((job) => job.toJson()['mediaStoreUri']),
-        ['content://media/external_primary/images/media/1',
-         'content://media/external_primary/downloads/2'],
+        saved.map((job) => job.state),
+        everyElement(TransferState.completed),
       );
+      expect(saved.map((job) => job.toJson()['mediaStoreUri']), [
+        'content://media/external_primary/images/media/1',
+        'content://media/external_primary/downloads/2',
+      ]);
       expect(source.downloads, 2);
       expect(
         await File('${storage.root}/Download/CamPort/DSC_0001.ARW').exists(),
@@ -572,64 +592,61 @@ void main() {
     },
   );
 
-  test(
-    'merged preview imports the whole group JPEG first and isolates a RAW failure',
-    () async {
-      final source = PartialSource()..rawFails = true;
-      final partial = AppRuntime(
-        supportDirectory: Directory('${root.path}/state-partial'),
-        cacheDirectory: Directory('${root.path}/cache-partial'),
-        importDirectory: Directory('${root.path}/imports-partial'),
-        background: RuntimeBackground(),
-        resolveAdapter: (_) async => source,
-      );
-      await partial.ready;
-      addTearDown(partial.close);
-      final raw = CameraFile(
-        id: '1:raw',
-        name: 'DSC_0001.ARW',
-        extension: 'ARW',
-        format: CameraFileFormat.raw,
-        byteLength: source.rawBytes.length,
-        thumbnailKey: 'raw-v1',
-      );
-      final jpeg = CameraFile(
-        id: '1:jpeg',
-        name: 'DSC_0001.JPG',
-        extension: 'JPG',
-        format: CameraFileFormat.jpeg,
-        byteLength: source.jpegBytes.length,
-        thumbnailKey: 'jpeg-v1',
-      );
-      final result = await partial.importForPreview('camera-1', [raw, jpeg]);
-      final path = result.pathFor('1:jpeg');
-      expect(path, isNotNull);
-      expect(await File(path!).readAsBytes(), source.jpegBytes);
-      expect(result.completed, isNot(contains('1:raw')));
-      expect(result.queued, contains('1:raw'));
+  test('merged preview imports the whole group JPEG first and isolates a RAW failure', () async {
+    final source = PartialSource()..rawFails = true;
+    final partial = AppRuntime(
+      supportDirectory: Directory('${root.path}/state-partial'),
+      cacheDirectory: Directory('${root.path}/cache-partial'),
+      importDirectory: Directory('${root.path}/imports-partial'),
+      background: RuntimeBackground(),
+      resolveAdapter: (_) async => source,
+    );
+    await partial.ready;
+    addTearDown(partial.close);
+    final raw = CameraFile(
+      id: '1:raw',
+      name: 'DSC_0001.ARW',
+      extension: 'ARW',
+      format: CameraFileFormat.raw,
+      byteLength: source.rawBytes.length,
+      thumbnailKey: 'raw-v1',
+    );
+    final jpeg = CameraFile(
+      id: '1:jpeg',
+      name: 'DSC_0001.JPG',
+      extension: 'JPG',
+      format: CameraFileFormat.jpeg,
+      byteLength: source.jpegBytes.length,
+      thumbnailKey: 'jpeg-v1',
+    );
+    final result = await partial.importForPreview('camera-1', [raw, jpeg]);
+    final path = result.pathFor('1:jpeg');
+    expect(path, isNotNull);
+    expect(await File(path!).readAsBytes(), source.jpegBytes);
+    expect(result.completed, isNot(contains('1:raw')));
+    expect(result.queued, contains('1:raw'));
 
-      for (
-        var i = 0;
-        i < 1000 &&
-            partial.queue.jobs.any(
-              (j) =>
-                  j.state != TransferState.completed &&
-                  j.state != TransferState.failed,
-            );
-        i++
-      ) {
-        await Future<void>.delayed(const Duration(milliseconds: 2));
-      }
-      final jobs = partial.queue.jobs;
-      final jpegJob = jobs.firstWhere((j) => j.fileName.endsWith('.JPG'));
-      final rawJob = jobs.firstWhere((j) => j.fileName.endsWith('.ARW'));
-      expect(jpegJob.state, TransferState.completed);
-      expect(rawJob.state, TransferState.failed);
-      expect(rawJob.lastError, contains('RAW 来源不可用'));
-      expect(await File(jpegJob.destinationPath).readAsBytes(), source.jpegBytes);
-      expect(source.downloads, ['1:jpeg', '1:raw']);
-    },
-  );
+    for (
+      var i = 0;
+      i < 1000 &&
+          partial.queue.jobs.any(
+            (j) =>
+                j.state != TransferState.completed &&
+                j.state != TransferState.failed,
+          );
+      i++
+    ) {
+      await Future<void>.delayed(const Duration(milliseconds: 2));
+    }
+    final jobs = partial.queue.jobs;
+    final jpegJob = jobs.firstWhere((j) => j.fileName.endsWith('.JPG'));
+    final rawJob = jobs.firstWhere((j) => j.fileName.endsWith('.ARW'));
+    expect(jpegJob.state, TransferState.completed);
+    expect(rawJob.state, TransferState.failed);
+    expect(rawJob.lastError, contains('RAW 来源不可用'));
+    expect(await File(jpegJob.destinationPath).readAsBytes(), source.jpegBytes);
+    expect(source.downloads, ['1:jpeg', '1:raw']);
+  });
 
   test('published bytes remain completed when the target reports an error after publication', () async {
     final target = InterruptedPublishDestination(

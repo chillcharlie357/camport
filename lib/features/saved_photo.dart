@@ -12,8 +12,8 @@ class SavedPhoto extends StatefulWidget {
     required this.errorBuilder,
     this.cacheWidth,
     super.key,
-  })  : bytes = null,
-        filename = null;
+  }) : bytes = null,
+       filename = null;
 
   const SavedPhoto.bytes(
     Uint8List this.bytes, {
@@ -45,8 +45,7 @@ class _SavedPhotoState extends State<SavedPhoto> {
     if (_identity(oldWidget) != _identity(widget)) _png = null;
   }
 
-  String? _identity(SavedPhoto widget) =>
-      widget.file?.path ?? widget.filename;
+  String? _identity(SavedPhoto widget) => widget.file?.path ?? widget.filename;
 
   @override
   Widget build(BuildContext context) {
@@ -70,8 +69,7 @@ class _SavedPhotoState extends State<SavedPhoto> {
     }
     return FutureBuilder<DisplayPng>(
       key: ValueKey(name),
-      future: _png ??=
-          _readPng(widget.bytes ?? widget.file!.readAsBytesSync()),
+      future: _png ??= _readPng(widget.bytes ?? widget.file!.readAsBytesSync()),
       builder: (context, snapshot) {
         if (snapshot.hasError) {
           return widget.errorBuilder(

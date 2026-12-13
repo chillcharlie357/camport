@@ -59,7 +59,10 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
     _memberId = widget.entry.representative.id;
     _entries = widget.controller.visibleEntries;
     _currentIndex = _indexOfMember();
-    _pageController = PageController(initialPage: _currentIndex, keepPage: false);
+    _pageController = PageController(
+      initialPage: _currentIndex,
+      keepPage: false,
+    );
     widget.controller.addListener(_syncEntries);
     if (_entries.isNotEmpty) _loadPreview(_currentFile);
   }
@@ -291,9 +294,8 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
   int _totalBytes(List<CameraFile> members) =>
       members.fold(0, (sum, file) => sum + file.byteLength);
 
-  bool _isSaving(List<CameraFile> members) => members.any(
-    (file) => _saveStates[file.id]?.status == _SaveStatus.saving,
-  );
+  bool _isSaving(List<CameraFile> members) =>
+      members.any((file) => _saveStates[file.id]?.status == _SaveStatus.saving);
 
   String _saveStatusLabel(CameraFile file) {
     final state = _saveStates[file.id];
@@ -420,9 +422,8 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
                   file.name,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                    color: AppTheme.text,
-                  ),
+                  style: Theme.of(context).textTheme.titleMedium
+                      ?.copyWith(color: AppTheme.text),
                 ),
                 const SizedBox(height: 4),
                 Text(
@@ -549,7 +550,8 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
         child: Text('没有符合筛选条件的文件', style: TextStyle(color: Colors.white)),
       );
     }
-    final wide = constraints.maxWidth > constraints.maxHeight &&
+    final wide =
+        constraints.maxWidth > constraints.maxHeight &&
         constraints.maxWidth >= 600;
     return Flex(
       direction: wide ? Axis.horizontal : Axis.vertical,
@@ -584,7 +586,11 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
           ),
         ],
       ),
-      body: SafeArea(top: false, bottom: false, child: LayoutBuilder(builder: _body)),
+      body: SafeArea(
+        top: false,
+        bottom: false,
+        child: LayoutBuilder(builder: _body),
+      ),
     );
   }
 }

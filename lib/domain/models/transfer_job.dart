@@ -58,7 +58,8 @@ final class TransferJob {
   final String? mediaStoreUri;
   final PublicationStatus? verification;
 
-  bool get isSharedStorage => targetKind == 'pictures' || targetKind == 'downloads';
+  bool get isSharedStorage =>
+      targetKind == 'pictures' || targetKind == 'downloads';
 
   /// Stable target selection, separate from the collision-adjusted file path.
   final String targetKind;
@@ -107,8 +108,12 @@ final class TransferJob {
     cameraFileId: cameraFileId,
     cameraId: cameraId,
     destinationPath: destinationPath ?? this.destinationPath,
-    mediaStoreUri: clearMediaStoreUri ? null : mediaStoreUri ?? this.mediaStoreUri,
-    verification: state == TransferState.queued ? null : verification ?? this.verification,
+    mediaStoreUri: clearMediaStoreUri
+        ? null
+        : mediaStoreUri ?? this.mediaStoreUri,
+    verification: state == TransferState.queued
+        ? null
+        : verification ?? this.verification,
     targetKind: targetKind,
     targetId: targetId,
     publishState: publishState ?? this.publishState,

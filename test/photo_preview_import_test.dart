@@ -128,39 +128,43 @@ void main() {
     expect(find.byKey(const ValueKey('saved-original-image')), findsOneWidget);
   });
 
-  testWidgets('saved shared-storage preview reads through the runtime callback', (
-    tester,
-  ) async {
-    final camera = ThumbnailListingAdapter();
-    camera.files
-      ..clear()
-      ..addAll([
-        photo('raw', 'PAIR.ARW', megabytes: 24),
-        photo('jpeg', 'PAIR.JPG', megabytes: 5),
-      ]);
-    final reads = <String>[];
-    await openGallery(
-      tester,
-      adapter: camera,
-      cameraName: '相机',
-      onImportForView: (_) async => PreviewImportResult(
-        completed: {'jpeg': '/storage/emulated/0/Pictures/CamPort/PAIR.JPG'},
-        queued: ['raw'],
-        failed: const {},
-      ),
-      onReadSavedPhoto: (path) async {
-        reads.add(path);
-        return portraitJpeg();
-      },
-    );
-    await tester.tap(find.byKey(const ValueKey('preview-raw')));
-    await tester.pumpAndSettle();
-    await tester.ensureVisible(find.text('查看并保存原图'));
-    await tester.tap(find.text('查看并保存原图'));
-    await tester.pumpAndSettle();
-    expect(find.byKey(const ValueKey('saved-original-image')), findsOneWidget);
-    expect(reads, ['/storage/emulated/0/Pictures/CamPort/PAIR.JPG']);
-  });
+  testWidgets(
+    'saved shared-storage preview reads through the runtime callback',
+    (tester) async {
+      final camera = ThumbnailListingAdapter();
+      camera.files
+        ..clear()
+        ..addAll([
+          photo('raw', 'PAIR.ARW', megabytes: 24),
+          photo('jpeg', 'PAIR.JPG', megabytes: 5),
+        ]);
+      final reads = <String>[];
+      await openGallery(
+        tester,
+        adapter: camera,
+        cameraName: '相机',
+        onImportForView: (_) async => PreviewImportResult(
+          completed: {'jpeg': '/storage/emulated/0/Pictures/CamPort/PAIR.JPG'},
+          queued: ['raw'],
+          failed: const {},
+        ),
+        onReadSavedPhoto: (path) async {
+          reads.add(path);
+          return portraitJpeg();
+        },
+      );
+      await tester.tap(find.byKey(const ValueKey('preview-raw')));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('查看并保存原图'));
+      await tester.tap(find.text('查看并保存原图'));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('saved-original-image')),
+        findsOneWidget,
+      );
+      expect(reads, ['/storage/emulated/0/Pictures/CamPort/PAIR.JPG']);
+    },
+  );
 
   testWidgets('merged card never masquerades a RAW failure as the saved JPEG', (
     tester,

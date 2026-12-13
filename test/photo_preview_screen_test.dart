@@ -105,7 +105,8 @@ void main() {
         tester,
         adapter: camera,
         cameraName: '相机',
-        onImport: (files, _) async => imported.addAll(files.map((file) => file.id)),
+        onImport: (files, _) async =>
+            imported.addAll(files.map((file) => file.id)),
       );
       preferences.setSelectedDate('2026-11-10');
       preferences.setTimeOrder(order);
@@ -217,33 +218,34 @@ void main() {
     expect(camera.originalRequests, 0);
   });
 
-  testWidgets('split names open at the tapped file and swipes stop at both ends', (
-    tester,
-  ) async {
-    final camera = ThumbnailListingAdapter();
-    camera.files
-      ..clear()
-      ..addAll([file('raw', 'PAIR.ARW'), file('jpeg', 'PAIR.JPG')]);
-    final preferences = await openGallery(tester, adapter: camera);
-    preferences.setMergeRawJpeg(false);
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('preview-jpeg')));
-    await tester.pumpAndSettle();
-    expect(find.bySemanticsLabel('PAIR.JPG 缩略图'), findsOneWidget);
-    expect(find.text('2 / 2'), findsOneWidget);
-    expect(find.byTooltip('下一张'), findsNothing);
-    await swipe(tester, -280);
-    expect(find.text('2 / 2'), findsOneWidget);
-    await swipe(tester, 280);
-    expect(find.bySemanticsLabel('PAIR.ARW 缩略图'), findsOneWidget);
-    expect(find.text('1 / 2'), findsOneWidget);
-    expect(find.byTooltip('上一张'), findsNothing);
-    await swipe(tester, 280);
-    expect(find.text('1 / 2'), findsOneWidget);
-    await swipe(tester, -280);
-    expect(find.bySemanticsLabel('PAIR.JPG 缩略图'), findsOneWidget);
-    expect(camera.originalRequests, 0);
-  });
+  testWidgets(
+    'split names open at the tapped file and swipes stop at both ends',
+    (tester) async {
+      final camera = ThumbnailListingAdapter();
+      camera.files
+        ..clear()
+        ..addAll([file('raw', 'PAIR.ARW'), file('jpeg', 'PAIR.JPG')]);
+      final preferences = await openGallery(tester, adapter: camera);
+      preferences.setMergeRawJpeg(false);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('preview-jpeg')));
+      await tester.pumpAndSettle();
+      expect(find.bySemanticsLabel('PAIR.JPG 缩略图'), findsOneWidget);
+      expect(find.text('2 / 2'), findsOneWidget);
+      expect(find.byTooltip('下一张'), findsNothing);
+      await swipe(tester, -280);
+      expect(find.text('2 / 2'), findsOneWidget);
+      await swipe(tester, 280);
+      expect(find.bySemanticsLabel('PAIR.ARW 缩略图'), findsOneWidget);
+      expect(find.text('1 / 2'), findsOneWidget);
+      expect(find.byTooltip('上一张'), findsNothing);
+      await swipe(tester, 280);
+      expect(find.text('1 / 2'), findsOneWidget);
+      await swipe(tester, -280);
+      expect(find.bySemanticsLabel('PAIR.JPG 缩略图'), findsOneWidget);
+      expect(camera.originalRequests, 0);
+    },
+  );
 
   testWidgets('opens the tapped card and steps by visible card with arrows', (
     tester,

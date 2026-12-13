@@ -194,10 +194,7 @@ class DirectionRecordingAdapter extends ListingAdapter {
   }) async {
     if (cursor != null) return lastPage.future;
     newestFirstCalls.add(newestFirst);
-    return CameraPage(
-      items: files,
-      nextCursor: morePages ? 'next' : null,
-    );
+    return CameraPage(items: files, nextCursor: morePages ? 'next' : null);
   }
 }
 

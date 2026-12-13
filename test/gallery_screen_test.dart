@@ -146,7 +146,9 @@ void main() {
     await tester.pump();
     final retry = adapter.page;
     adapter.page = Completer();
-    retry.complete(CameraPage(items: [dated('middle', 11)], nextCursor: 'page-3'));
+    retry.complete(
+      CameraPage(items: [dated('middle', 11)], nextCursor: 'page-3'),
+    );
     await tester.pumpAndSettle();
     expect(adapter.cursors, [null, 'page-2', 'page-2', 'page-3']);
     adapter.complete();

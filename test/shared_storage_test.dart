@@ -176,23 +176,25 @@ void main() {
     expect(await destination.existingNames(), contains('DSC_0002.JPG'));
   });
 
-  test('legacy job without checksum still verifies by name and length',
-      () async {
-    final backend = FakeSharedStorageBackend('${temp.path}/root');
-    final destination = SharedStorageImportDestination(
-      kind: SharedStorageImportDestination.pictures,
-      storageRoot: '/storage',
-      backend: backend,
-    );
-    final path = '/storage/Pictures/CamPort/DSC_0001.JPG';
-    File('${temp.path}/root/Pictures/CamPort/DSC_0001.JPG')
-      ..parent.createSync(recursive: true)
-      ..writeAsBytesSync([1, 2, 3, 4]);
-    final job = _job(destinationPath: path, totalBytes: 4, checksum: null);
+  test(
+    'legacy job without checksum still verifies by name and length',
+    () async {
+      final backend = FakeSharedStorageBackend('${temp.path}/root');
+      final destination = SharedStorageImportDestination(
+        kind: SharedStorageImportDestination.pictures,
+        storageRoot: '/storage',
+        backend: backend,
+      );
+      final path = '/storage/Pictures/CamPort/DSC_0001.JPG';
+      File('${temp.path}/root/Pictures/CamPort/DSC_0001.JPG')
+        ..parent.createSync(recursive: true)
+        ..writeAsBytesSync([1, 2, 3, 4]);
+      final job = _job(destinationPath: path, totalBytes: 4, checksum: null);
 
-    final check = await destination.verifyPublication(job);
-    expect(check.status, PublicationStatus.matched);
-  });
+      final check = await destination.verifyPublication(job);
+      expect(check.status, PublicationStatus.matched);
+    },
+  );
 
   test('content verification still requires a checksum', () async {
     final backend = FakeSharedStorageBackend('${temp.path}/root');
