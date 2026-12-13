@@ -97,6 +97,9 @@ class NamedTestDestination implements ImportDestination {
   @override
   String get identity => 'test-target-1';
   @override
+  Future<Set<String>> existingNames() =>
+      PrivateImportDestination(directory).existingNames();
+  @override
   bool publishReserved(File partial, TransferJob job) =>
       PrivateImportDestination(directory).publishReserved(partial, job);
   @override

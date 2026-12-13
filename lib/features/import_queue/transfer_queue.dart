@@ -154,8 +154,8 @@ final class TransferQueue extends ChangeNotifier {
           continue;
         }
         final id = _newId();
-        final path = await _available(
-          selected.directory.absolute.path,
+        final path = await _availableName(
+          selected,
           _safeName(file.name),
           occupied,
         );
@@ -467,8 +467,8 @@ final class TransferQueue extends ChangeNotifier {
               .where((j) => j.id != id)
               .map((j) => j.destinationPath.toLowerCase())
               .toSet();
-          final path = await _available(
-            File(next.destinationPath).parent.path,
+          final path = await _availableName(
+            _target(next),
             next.fileName,
             occupied,
           );
@@ -866,8 +866,8 @@ final class TransferQueue extends ChangeNotifier {
     return value;
   }
 
-  static Future<String> _available(
-    String directory,
+  static Future<String> _availableName(
+    ImportDestination target,
     String name,
     Set<String> occupied,
   ) async {
@@ -876,19 +876,14 @@ final class TransferQueue extends ChangeNotifier {
     final stem = dot > 0 ? name.substring(0, dot) : name;
     final extension = dot > 0 ? name.substring(dot) : '';
     // Case-fold even on case-sensitive hosts for portable queue destinations.
-    final existing = <String>{};
-    if (await Directory(directory).exists()) {
-      await for (final entry in Directory(directory).list(followLinks: false)) {
-        existing.add(_basename(entry.path).toLowerCase());
-      }
-    }
+    final existing = (await target.existingNames())
+        .map((value) => value.toLowerCase())
+        .toSet();
     for (var suffix = 0; ; suffix++) {
       final candidateName = suffix == 0 ? name : '$stem ($suffix)$extension';
-      final path = '$directory/$candidateName';
+      final path = '${target.directory.absolute.path}/$candidateName';
       if (!occupied.contains(path.toLowerCase()) &&
-          !existing.contains(candidateName.toLowerCase()) &&
-          await FileSystemEntity.type(path, followLinks: false) ==
-              FileSystemEntityType.notFound) {
+          !existing.contains(candidateName.toLowerCase())) {
         return path;
       }
     }

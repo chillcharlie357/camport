@@ -73,6 +73,10 @@ class InterruptedPublishDestination implements ImportDestination {
   String get identity => 'simulated-target-1';
 
   @override
+  Future<Set<String>> existingNames() =>
+      PrivateImportDestination(directory).existingNames();
+
+  @override
   Future<bool> publishReserved(File partial, TransferJob job) async {
     if (throwBeforePublishing) {
       throwBeforePublishing = false;

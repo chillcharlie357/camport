@@ -8,6 +8,7 @@ import 'package:flutter/widgets.dart';
 import 'package:path_provider/path_provider.dart';
 
 import '../data/local/thumbnail_disk_cache.dart';
+import '../data/local/shared_storage.dart';
 import '../data/adapters/camera_session_factory.dart';
 import '../data/sony/sony_qr.dart';
 import '../domain/models/camera_capabilities.dart';
@@ -32,22 +33,26 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
     required this.supportDirectory,
     required this.cacheDirectory,
     required this.importDirectory,
+    this.sharedStorageRoot,
     TransferBackground? background,
     CameraSessionRegistry? sessionRegistry,
+    SharedStorageBackend? sharedStorageBackend,
     Future<CameraAdapter> Function(TransferJob)? resolveAdapter,
     ImportDestination Function(TransferJob)? resolveDestination,
     this.connectionRetryDelay = const Duration(milliseconds: 600),
   }) : sessionRegistry =
            sessionRegistry ??
            CameraSessionRegistry([const SonyPtpSessionFactory()]),
-       background = background ?? TransferBackground() {
+       background = background ?? TransferBackground(),
+       sharedStorageBackend =
+           sharedStorageBackend ?? const MethodChannelSharedStorageBackend() {
     cache = ThumbnailDiskCache(
       directory: Directory('${cacheDirectory.path}/thumbnails-v1'),
     );
     queue = TransferQueue(
       directory: Directory('${supportDirectory.path}/queue-v1'),
       resolveAdapter: resolveAdapter ?? _resolveJob,
-      resolveDestination: resolveDestination,
+      resolveDestination: resolveDestination ?? _resolveDestination,
       onStart: (count) => this.background.start(pendingFiles: count),
       onStop: () => this.background.stop(),
       onProgress: _progress,
@@ -59,12 +64,20 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   static Future<AppRuntime> open() async {
+    String? sharedStorageRoot;
+    try {
+      sharedStorageRoot =
+          await const MethodChannelSharedStorageBackend().storageRoot();
+    } catch (_) {
+      // Non-Android or shared storage unavailable; fall back to private imports.
+    }
     final runtime = AppRuntime(
       supportDirectory: await getApplicationSupportDirectory(),
       cacheDirectory: await getApplicationCacheDirectory(),
       importDirectory: Directory(
         '${(await getApplicationDocumentsDirectory()).path}/CamPort Imports',
       ),
+      sharedStorageRoot: sharedStorageRoot,
     );
     try {
       await runtime.ready;
@@ -82,8 +95,10 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
   final Directory supportDirectory;
   final Directory cacheDirectory;
   final Directory importDirectory;
+  final String? sharedStorageRoot;
   final TransferBackground background;
   final CameraSessionRegistry sessionRegistry;
+  final SharedStorageBackend sharedStorageBackend;
   final Duration connectionRetryDelay;
   late final ThumbnailDiskCache cache;
   late final TransferQueue queue;
@@ -708,6 +723,28 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
   CameraAdapter galleryAdapter(String cameraId) =>
       _proxies.putIfAbsent(cameraId, () => _SessionAdapter(this, cameraId));
 
+  ImportDestination _resolveDestination(TransferJob job) {
+    final root = sharedStorageRoot;
+    if (root == null) {
+      throw StateError('共享存储不可用，无法访问保存目标：${job.targetKind}');
+    }
+    return SharedStorageImportDestination(
+      kind: job.targetKind,
+      storageRoot: root,
+      backend: sharedStorageBackend,
+    );
+  }
+
+  ImportDestination _defaultImportDestination() {
+    final root = sharedStorageRoot;
+    if (root == null) return PrivateImportDestination(importDirectory);
+    return SharedStorageImportDestination(
+      kind: SharedStorageImportDestination.pictures,
+      storageRoot: root,
+      backend: sharedStorageBackend,
+    );
+  }
+
   Future<void> importFiles(
     String cameraId,
     List<CameraFile> files, {
@@ -717,7 +754,7 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
     await queue.add(
       cameraId: cameraId,
       files: files,
-      target: target ?? PrivateImportDestination(importDirectory),
+      target: target ?? _defaultImportDestination(),
     );
     try {
       await resumeTransfers();

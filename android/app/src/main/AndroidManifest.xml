@@ -18,6 +18,11 @@
     <uses-permission
         android:name="android.permission.ACCESS_FINE_LOCATION"
         android:maxSdkVersion="32" />
+    <!-- Legacy direct writes to public Pictures/Download for Android 9 and
+         older. MediaStore (scoped storage) covers Android 10+. -->
+    <uses-permission
+        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="28" />
     <!-- Flutter 3.47.5 currently targets 36. Per Android's local-network guidance,
          do not declare ACCESS_LOCAL_NETWORK while targetSdk is 36 or lower.
          When upgrading targetSdk to 37+, add the following declaration; the

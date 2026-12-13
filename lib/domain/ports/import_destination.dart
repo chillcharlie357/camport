@@ -14,6 +14,11 @@ abstract interface class ImportDestination {
   String get identity;
   Directory get directory;
 
+  /// Existing final display names in the target, used for collision avoidance.
+  /// Shared-storage targets resolve this from MediaStore rather than listing a
+  /// filesystem directory that scoped storage may not expose directly.
+  Future<Set<String>> existingNames();
+
   /// False means the final name was occupied and the queue must choose another.
   FutureOr<bool> publishReserved(File partial, TransferJob job);
 
@@ -37,6 +42,16 @@ final class PrivateImportDestination implements ImportDestination {
 
   @override
   String get identity => directory.path;
+
+  @override
+  Future<Set<String>> existingNames() async {
+    final names = <String>{};
+    if (!await directory.exists()) return names;
+    await for (final entry in directory.list(followLinks: false)) {
+      names.add(entry.path.replaceAll('\\', '/').split('/').last);
+    }
+    return names;
+  }
 
   static String _marker(TransferJob job) =>
       'camport-reservation-v1\n${job.id}\n${job.checksum}\n';
