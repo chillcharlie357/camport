@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart';
 
 import '../../domain/models/transfer_job.dart';
@@ -183,7 +184,10 @@ final class SharedStorageImportDestination implements SharedImportDestination {
   @override
   Future<PublicationCheck> verifyPublication(TransferJob job) async {
     if (job.checksum == null) {
-      return const PublicationCheck(PublicationStatus.unknown);
+      return const PublicationCheck(
+        PublicationStatus.unknown,
+        reason: '缺少校验信息，无法核实共享存储',
+      );
     }
     try {
       final entry = await backend.find(
@@ -196,8 +200,51 @@ final class SharedStorageImportDestination implements SharedImportDestination {
         return const PublicationCheck(PublicationStatus.lengthMismatch);
       }
       return PublicationCheck(PublicationStatus.matched, mediaStoreUri: entry.mediaStoreUri);
-    } on Exception {
-      return const PublicationCheck(PublicationStatus.unknown);
+    } on Exception catch (error) {
+      return PublicationCheck(
+        PublicationStatus.unknown,
+        reason: _unavailableReason(error),
+      );
+    }
+  }
+
+  @override
+  Future<PublicationCheck> verifyContent(TransferJob job) async {
+    if (job.checksum == null) {
+      return const PublicationCheck(
+        PublicationStatus.unknown,
+        reason: '缺少校验信息，无法核实共享存储',
+      );
+    }
+    try {
+      final entry = await backend.find(
+        mediaStoreUri: job.mediaStoreUri,
+        displayName: _basename(job.destinationPath),
+        relativePath: _relativePath,
+      );
+      if (entry == null) {
+        return const PublicationCheck(PublicationStatus.missing);
+      }
+      if (entry.size != job.totalBytes) {
+        return const PublicationCheck(PublicationStatus.lengthMismatch);
+      }
+      final uri = entry.mediaStoreUri;
+      if (uri == null) {
+        return const PublicationCheck(
+          PublicationStatus.unknown,
+          reason: '无法读取共享存储内容进行校验',
+        );
+      }
+      final bytes = await backend.readPhoto(uri, job.totalBytes);
+      if (sha256.convert(bytes).toString() != job.checksum) {
+        return const PublicationCheck(PublicationStatus.contentMismatch);
+      }
+      return PublicationCheck(PublicationStatus.matched, mediaStoreUri: uri);
+    } on Exception catch (error) {
+      return PublicationCheck(
+        PublicationStatus.unknown,
+        reason: _unavailableReason(error),
+      );
     }
   }
 
@@ -209,6 +256,13 @@ final class SharedStorageImportDestination implements SharedImportDestination {
 
   static String _basename(String path) =>
       path.replaceAll('\\', '/').split('/').last;
+
+  static String _unavailableReason(Object error) {
+    if (error is PlatformException) {
+      return '无法访问共享存储（${error.code}）';
+    }
+    return '无法访问共享存储（$error）';
+  }
 
   static String _mimeType(String name) {
     final lower = name.toLowerCase();

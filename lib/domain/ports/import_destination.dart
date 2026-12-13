@@ -14,14 +14,23 @@ final class Publication {
 }
 
 final class PublicationCheck {
-  const PublicationCheck(this.status, {this.mediaStoreUri});
+  const PublicationCheck(this.status, {this.mediaStoreUri, this.reason});
 
   final PublicationStatus status;
   final String? mediaStoreUri;
+
+  /// Human-readable explanation for an unconfirmed or failed check. Empty for
+  /// a confirmed [PublicationStatus.matched] result.
+  final String? reason;
 }
 
 abstract interface class SharedImportDestination implements ImportDestination {
   Future<PublicationCheck> verifyPublication(TransferJob job);
+
+  /// Content-level verification used only to recover a previously failed job.
+  /// A confirmed match requires the persisted source SHA-256, not just a
+  /// matching name or length.
+  Future<PublicationCheck> verifyContent(TransferJob job);
 }
 
 /// Publication boundary. The queue owns verified temporary bytes and durable

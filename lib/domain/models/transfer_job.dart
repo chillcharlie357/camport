@@ -16,7 +16,13 @@ enum TransferState {
 
 enum PublishState { pending, verified, publishing, published }
 
-enum PublicationStatus { matched, missing, lengthMismatch, unknown }
+enum PublicationStatus {
+  matched,
+  missing,
+  lengthMismatch,
+  contentMismatch,
+  unknown,
+}
 
 /// Durable identity and local import state. [checksum] is a SHA-256 of the
 /// downloaded local bytes, not a checksum supplied or verified by the camera.
