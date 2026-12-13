@@ -1142,7 +1142,7 @@ class _SessionAdapter
   Future<CameraCapabilities> discoverCapabilities() async =>
       (await runtime._ensureCamera(cameraId)).discoverCapabilities();
   @override
-  Future<CameraPage<CameraFile>> listFiles({String? cursor}) async {
+  Future<CameraPage<CameraFile>> listFiles({String? cursor, bool newestFirst = false}) async {
     final generation = cursor == null
         ? ++_listingGeneration
         : _listingGeneration;
@@ -1151,7 +1151,10 @@ class _SessionAdapter
       throw StateError('相机会话已变化，请重新载入图库');
     }
     final epoch = runtime.connectionEpoch;
-    final page = await adapter.listFiles(cursor: cursor);
+    final page = await adapter.listFiles(
+      cursor: cursor,
+      newestFirst: newestFirst,
+    );
     if (epoch != runtime.connectionEpoch) throw StateError('相机会话已变化，请重试');
     if (generation != _listingGeneration) return page;
     if (cursor == null) _versions.clear();

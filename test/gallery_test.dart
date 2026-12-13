@@ -41,7 +41,7 @@ class ListingAdapter implements CameraAdapter {
   ListingAdapter(this.files);
   final List<CameraFile> files;
   @override
-  Future<CameraPage<CameraFile>> listFiles({String? cursor}) async =>
+  Future<CameraPage<CameraFile>> listFiles({String? cursor, bool newestFirst = false}) async =>
       CameraPage(items: files);
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);

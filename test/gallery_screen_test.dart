@@ -371,7 +371,7 @@ class ScreenDatedAdapter extends ListingAdapter {
   var page = Completer<CameraPage<CameraFile>>();
 
   @override
-  Future<CameraPage<CameraFile>> listFiles({String? cursor}) async {
+  Future<CameraPage<CameraFile>> listFiles({String? cursor, bool newestFirst = false}) async {
     cursors.add(cursor);
     return cursor == null
         ? CameraPage(
@@ -390,6 +390,6 @@ class DelayedFirstPageAdapter extends ListingAdapter {
   DelayedFirstPageAdapter() : super([]);
   final page = Completer<CameraPage<CameraFile>>();
   @override
-  Future<CameraPage<CameraFile>> listFiles({String? cursor}) => page.future;
+  Future<CameraPage<CameraFile>> listFiles({String? cursor, bool newestFirst = false}) => page.future;
   void complete() => page.complete(CameraPage(items: [dated('first', 12)]));
 }

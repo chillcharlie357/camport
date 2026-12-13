@@ -82,7 +82,13 @@ final class GalleryController extends ChangeNotifier {
 
   GalleryTimeOrder get timeOrder => preferences.timeOrder;
   void setTimeOrder(GalleryTimeOrder value) {
-    if (!_isDisposed) preferences.setTimeOrder(value);
+    if (_isDisposed || preferences.timeOrder == value) return;
+    preferences.setTimeOrder(value);
+    // Scan direction follows the sort order. When the enumeration is still
+    // incomplete, restart it in the new direction so the next pages match what
+    // the user asked for. Once the full set is loaded, re-sorting in place is
+    // enough (and avoids re-enumerating the whole card).
+    if (hasMore) loadFiles();
   }
 
   Object? get persistenceError => preferences.error;
@@ -257,7 +263,9 @@ final class GalleryController extends ChangeNotifier {
     _loadMoreError = null;
     notifyListeners();
     try {
-      final page = await _adapter.listFiles();
+      final page = await _adapter.listFiles(
+        newestFirst: timeOrder == GalleryTimeOrder.newestFirst,
+      );
       if (!_isCurrentRequest(requestGeneration)) return;
       _acceptPage(page.items, page.nextCursor);
       debugPrint(
@@ -307,7 +315,10 @@ final class GalleryController extends ChangeNotifier {
     _loadMoreError = null;
     notifyListeners();
     try {
-      final page = await _adapter.listFiles(cursor: cursor);
+      final page = await _adapter.listFiles(
+        cursor: cursor,
+        newestFirst: timeOrder == GalleryTimeOrder.newestFirst,
+      );
       if (!_isCurrentRequest(generation)) return;
       if (page.nextCursor == cursor) throw StateError('相机分页没有前进，请重新载入图库');
       _acceptPage(page.items, page.nextCursor);

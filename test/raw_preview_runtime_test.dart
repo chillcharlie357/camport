@@ -53,7 +53,7 @@ class _Session extends RuntimeSource
   final requested = Completer<void>();
   final response = Completer<RawPreview>();
   @override
-  Future<CameraPage<CameraFile>> listFiles({String? cursor}) async =>
+  Future<CameraPage<CameraFile>> listFiles({String? cursor, bool newestFirst = false}) async =>
       CameraPage(
         items: [
           CameraFile(

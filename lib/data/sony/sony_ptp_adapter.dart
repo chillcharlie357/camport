@@ -284,12 +284,12 @@ class SonyPtpCameraAdapter implements CameraSession, RawPreviewSource {
   }
 
   @override
-  Future<CameraPage<CameraFile>> listFiles({String? cursor}) async {
+  Future<CameraPage<CameraFile>> listFiles({String? cursor, bool newestFirst = false}) async {
     _requireConnected();
     final generation = _generation;
     var index = 0;
     if (cursor == null) {
-      final refs = <_ObjectRef>[];
+      var refs = <_ObjectRef>[];
       for (final id in _storages.keys.toList()) {
         final r = PtpReader(
           (await _call(0x1007, generation, parameters: [id, 0, 0])).data,
@@ -310,6 +310,9 @@ class SonyPtpCameraAdapter implements CameraSession, RawPreviewSource {
         }
       }
       _check(generation);
+      // Match the gallery sort order: newest-first scans the newest handles
+      // first, so recent photos and dates surface without a full-card scan.
+      if (newestFirst) refs = refs.reversed.toList();
       _handles = refs;
       _snapshot++;
     } else {

@@ -135,7 +135,7 @@ class FlowSession implements CameraSession {
         hasLiveView: false,
       );
   @override
-  Future<CameraPage<CameraFile>> listFiles({String? cursor}) async =>
+  Future<CameraPage<CameraFile>> listFiles({String? cursor, bool newestFirst = false}) async =>
       CameraPage(
         items: const [
           CameraFile(
