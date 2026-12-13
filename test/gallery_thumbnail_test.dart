@@ -12,6 +12,7 @@ import 'package:image/image.dart' as img;
 
 import 'gallery_screen_test.dart' show openFilters, openGallery;
 import 'gallery_test.dart' show ListingAdapter, file;
+import 'orientation_fixtures.dart';
 
 class RawPreviewAdapter extends ListingAdapter implements RawPreviewSource {
   RawPreviewAdapter({bool paired = false})
@@ -244,7 +245,7 @@ void main() {
       final imported = <String>[];
       final saved = File(
         '${Directory.systemTemp.path}/camport-view-${DateTime.now().microsecondsSinceEpoch}.jpg',
-      )..writeAsBytesSync(img.encodeJpg(img.Image(width: 4, height: 4)));
+      )..writeAsBytesSync(portraitJpeg());
       addTearDown(() => saved.deleteSync());
       await openGallery(
         tester,
@@ -265,6 +266,7 @@ void main() {
         find.byKey(const ValueKey('saved-original-image')),
         findsOneWidget,
       );
+      await expectPortrait(tester);
     },
   );
 }

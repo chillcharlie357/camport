@@ -1,15 +1,19 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
+import 'package:camport/data/local/thumbnail_disk_cache.dart';
 import 'package:camport/data/protocol/ptp_codec.dart';
 import 'package:camport/data/protocol/ptp_ip_transport.dart';
 import 'package:camport/data/sony/sony_ptp_adapter.dart';
 import 'package:camport/domain/models/camera_profile.dart';
 import 'package:camport/domain/ports/raw_preview_source.dart';
+import 'package:camport/features/gallery/thumbnail_repository.dart';
 
+import 'orientation_fixtures.dart';
 import 'ptp_ip_transport_test.dart' as tcp show Camera, packet, start, data;
 
 List<int> a16(List<int> v) => [
@@ -281,6 +285,18 @@ CameraProfile candidate({
   connectionKind: ConnectionKind.cameraAccessPoint,
   connectionConfiguration: {'host': host, 'port': '15740', ...extra},
 );
+
+void expectPreview(Uint8List jpeg, int width, int height, String corners) {
+  expect(img.decodeJpgExif(jpeg)?.imageIfd.orientation, isNull);
+  final image = img.decodeJpg(jpeg)!;
+  expect((image.width, image.height), (width, height));
+  final shades = [
+    for (final row in [height ~/ 4, 3 * height ~/ 4])
+      for (final column in [width ~/ 4, 3 * width ~/ 4])
+        (image.getPixel(column, row).r / 80).round(),
+  ];
+  expect(shades.join(), corners);
+}
 
 void main() {
   late CameraTransport wire;
@@ -602,6 +618,111 @@ void main() {
       expect(await adapter.loadThumbnail('00010001:00000001'), isNull);
     },
   );
+  test(
+    'JPEG decoder rotations and reflections survive transcoding once',
+    () async {
+      await adapter.connect(candidate());
+      wire.extension = 'ARW';
+      final raw = await adapter.describeFile('00010001:00000001');
+      wire.calls.clear();
+      for (final (tag, width, height, corners) in [
+        (null, 96, 64, '0123'),
+        (1, 96, 64, '0123'),
+        (2, 96, 64, '1032'),
+        (3, 96, 64, '3210'),
+        (4, 96, 64, '2301'),
+        (5, 64, 96, '0213'),
+        (6, 64, 96, '2031'),
+        (7, 64, 96, '3120'),
+        (8, 64, 96, '1302'),
+        (9, 96, 64, '0123'),
+      ]) {
+        wire.thumbnail = img.encodeJpg(
+          quadrants()..exif.imageIfd.orientation = tag,
+        );
+        expectPreview(
+          (await adapter.loadThumbnail(raw.id))!,
+          width,
+          height,
+          corners,
+        );
+      }
+      wire.thumbnail = img.encodeJpg(
+        quadrants(width: 1200, height: 750)..exif.imageIfd.orientation = 7,
+      );
+      expectPreview((await adapter.loadThumbnail(raw.id))!, 320, 512, '3120');
+      final preview = await adapter.loadRawPreview(raw);
+      expectPreview(preview!.bytes, 750, 1200, '3120');
+      expect(preview.quality, RawPreviewQuality.thumbnail);
+      expect(wire.calls.map((call) => call.op).toSet(), {0x100a});
+    },
+  );
+  test('unreliable PNG orientation leaves landscape pixels alone', () async {
+    await adapter.connect(candidate());
+    for (final sample in [
+      img.encodePng(quadrants()),
+      portraitPng(corruptChecksum: true),
+      portraitPng(orientation: img.IfdValueShort(9)),
+      portraitPng(orientation: img.IfdValueShort.list([6, 8])),
+    ]) {
+      wire.thumbnail = sample;
+      final thumbnail = await adapter.loadThumbnail('00010001:00000001');
+      expectPreview(thumbnail!, 96, 64, '0123');
+    }
+  });
+  test('replaces pre-orientation cache and reopens upright offline', () async {
+    await adapter.connect(candidate());
+    final file = await adapter.describeFile('00010001:00000001');
+    final legacy = jsonEncode([
+      'camera/card',
+      file.id,
+      file.thumbnailKey,
+      file.byteLength,
+      file.capturedAt?.toIso8601String(),
+    ]);
+    final cache = ThumbnailDiskCache(directory: temp);
+    await cache.write(legacy, img.encodeJpg(quadrants()));
+    final first = ThumbnailRepository(
+      adapter: adapter,
+      namespace: 'camera/card',
+      diskCache: cache,
+    );
+    wire.thumbnail = portraitPng();
+    wire.calls.clear();
+    final loaded = await first.loadForPreview(file);
+    first.dispose();
+    await cache.close();
+    expectPreview(loaded!, 64, 96, '2031');
+    expect(wire.calls.map((call) => call.op).toSet(), {0x100a});
+
+    wire.calls.clear();
+    wire.thumbnail = null;
+    final reopened = ThumbnailDiskCache(directory: temp);
+    addTearDown(reopened.close);
+    final next = ThumbnailRepository(
+      adapter: adapter,
+      namespace: 'camera/card',
+      diskCache: reopened,
+    );
+    addTearDown(next.dispose);
+    final cached = await next.loadForPreview(file);
+    expect(cached, loaded);
+    expectPreview(cached!, 64, 96, '2031');
+    expect(wire.calls, isEmpty);
+  });
+  test('PNG EXIF orients both thumbnail and larger RAW preview once', () async {
+    await adapter.connect(candidate());
+    wire.extension = 'ARW';
+    final raw = await adapter.describeFile('00010001:00000001');
+    wire.thumbnail = portraitPng(width: 768, height: 480);
+    wire.calls.clear();
+    final thumbnail = await adapter.loadThumbnail(raw.id);
+    final preview = await adapter.loadRawPreview(raw);
+    expectPreview(thumbnail!, 320, 512, '2031');
+    expectPreview(preview!.bytes, 480, 768, '2031');
+    expect(preview.quality, RawPreviewQuality.thumbnail);
+    expect(wire.calls.map((call) => call.op).toSet(), {0x100a});
+  });
   test(
     'large GetThumb stays a thumbnail without requesting the original',
     () async {

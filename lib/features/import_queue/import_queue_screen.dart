@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import '../../app/app_runtime.dart';
 import '../../app/app_theme.dart';
 import '../../domain/models/transfer_job.dart';
+import '../saved_photo.dart';
 
 String _stateLabel(TransferState state) => switch (state) {
   TransferState.queued => '待导入',
@@ -351,10 +352,9 @@ class _LocalPhotoScreen extends StatelessWidget {
         child: InteractiveViewer(
           minScale: 0.5,
           maxScale: 4,
-          child: Image.file(
+          child: SavedPhoto(
             file,
             cacheWidth: 2048,
-            fit: BoxFit.contain,
             errorBuilder: (context, error, stack) => const Padding(
               padding: EdgeInsets.all(24),
               child: Text('本机文件无法解码，请使用文件管理器打开原始文件。'),
