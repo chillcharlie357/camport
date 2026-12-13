@@ -57,6 +57,24 @@ flutter run -d macos
 
 Android、iOS 和 Windows 分别使用对应平台工具链构建。相机连接与导入需要真实相机或对应平台权限；示例图库不连接设备。
 
+### 多个 Git worktree 共用工具链
+
+在目标 worktree 根目录运行（macOS / Linux）。每个新 worktree 首次运行一次 `pub get`，让它生成自己的 `.dart_tool/` 和插件配置。
+
+```sh
+./tool/flutterw --version
+./tool/flutterw pub get --offline
+./tool/flutterw analyze --no-pub
+./tool/flutterw test --no-pub
+./tool/flutterw build apk --debug --no-pub
+```
+
+脚本按顺序查找 Flutter SDK，先用显式指定的 `FLUTTER_ROOT`，再找主工作区下的 `.worktrees/sony-camera-transfer/.tools/flutter`，最后查找 `PATH` 中的 `flutter`。例如 `FLUTTER_ROOT="$HOME/Dev Tools/flutter" ./tool/flutterw --version`。显式路径无效时会报错。
+
+默认共用 `~/.pub-cache` 和 `~/.gradle`，可用 `PUB_CACHE` 和 `GRADLE_USER_HOME` 覆盖。Android SDK 沿用 `ANDROID_HOME` 或 `ANDROID_SDK_ROOT`，未设置时依次查找 `~/Library/Android/sdk` 和 `~/Android/Sdk`。脚本只为当前命令设置环境，无需复制 `.tools/`、缓存或签名凭据。
+
+脚本关闭 Flutter 版本更新检查。若本机缺少依赖，联网运行一次 `./tool/flutterw pub get`。首次构建仍可能需要下载 Flutter 或 Gradle 构建依赖。
+
 ## 自动检查与发布
 
 指向 main 的 PR 执行格式、分析、测试和原生构建检查。PR 合并到 main 后，自动生成递增版本并发布签名 Android APK、macOS 压缩包和 Windows x64 运行包；iOS 只做无签名编译检查。

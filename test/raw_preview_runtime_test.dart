@@ -13,7 +13,8 @@ import 'package:camport/domain/ports/raw_preview_source.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
 
-import 'app_runtime_test.dart' show RuntimeBackground, RuntimeSource;
+import 'app_runtime_test.dart'
+    show InterruptedPublishDestination, RuntimeBackground, RuntimeSource;
 
 class _Network extends RuntimeBackground {
   @override
@@ -79,12 +80,16 @@ void main() {
     final root = await Directory.systemTemp.createTemp('raw-preview');
     addTearDown(() => root.delete(recursive: true));
     final camera = _Session();
+    final target = InterruptedPublishDestination(
+      Directory('${root.path}/simulated'),
+    )..throwAfterPublishing = false;
     final runtime = AppRuntime(
       supportDirectory: Directory('${root.path}/state'),
       cacheDirectory: Directory('${root.path}/cache'),
       importDirectory: Directory('${root.path}/imports'),
       sessionRegistry: CameraSessionRegistry([_Factory(camera)]),
       background: _Network(),
+      resolveDestination: (_) => target,
     );
     addTearDown(runtime.close);
     await runtime.ready;
@@ -113,7 +118,8 @@ void main() {
     expect(camera.downloads, 0);
     expect(runtime.importDirectory.listSync(), isEmpty);
 
-    await runtime.importFiles(profile.id, [current]);
+    expect(target.directory.existsSync(), isFalse);
+    await runtime.importFiles(profile.id, [current], target: target);
     for (
       var i = 0;
       i < 1000 && runtime.queue.jobs.single.state != TransferState.completed;
@@ -123,6 +129,7 @@ void main() {
     }
     final job = runtime.queue.jobs.single;
     expect(job.state, TransferState.completed);
+    expect(await target.isPublished(job), isTrue);
     expect(await File(job.destinationPath).readAsBytes(), camera.bytes);
     expect(camera.downloads, 1);
 

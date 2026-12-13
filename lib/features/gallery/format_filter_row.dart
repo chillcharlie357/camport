@@ -109,6 +109,8 @@ class GalleryDisplaySheet extends StatelessWidget {
                 ],
               ),
               const SizedBox(height: 8),
+              if (controller.hasMore || controller.isLoading)
+                Text(controller.scanStatus),
               const Text('文件格式'),
               const SizedBox(height: 8),
               for (final filter in controller.filters)
