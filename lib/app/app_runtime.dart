@@ -18,11 +18,13 @@ import '../domain/models/camera_profile.dart';
 import '../domain/models/transfer_job.dart';
 import '../domain/models/transfer_progress.dart';
 import '../domain/ports/camera_adapter.dart';
+import '../domain/ports/camera_credential_store.dart';
 import '../domain/ports/camera_session.dart';
 import '../domain/ports/import_destination.dart';
 import '../domain/ports/raw_preview_source.dart';
 import '../domain/ports/versioned_thumbnail_source.dart';
 import '../features/import_queue/transfer_queue.dart';
+import '../platform/camera_credential_store.dart';
 import '../platform/transfer_background.dart';
 
 enum CameraConnectionStage { joiningWifi, searching, connecting, ready }
@@ -36,6 +38,7 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
     this.sharedStorageRoot,
     TransferBackground? background,
     CameraSessionRegistry? sessionRegistry,
+    CameraCredentialStore? credentialStore,
     SharedStorageBackend? sharedStorageBackend,
     Future<CameraAdapter> Function(TransferJob)? resolveAdapter,
     ImportDestination Function(TransferJob)? resolveDestination,
@@ -44,6 +47,8 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
            sessionRegistry ??
            CameraSessionRegistry([const SonyPtpSessionFactory()]),
        background = background ?? TransferBackground(),
+       credentialStore =
+           credentialStore ?? const MethodChannelCameraCredentialStore(),
        sharedStorageBackend =
            sharedStorageBackend ?? const MethodChannelSharedStorageBackend() {
     cache = ThumbnailDiskCache(
@@ -98,6 +103,7 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
   final String? sharedStorageRoot;
   final TransferBackground background;
   final CameraSessionRegistry sessionRegistry;
+  final CameraCredentialStore credentialStore;
   final SharedStorageBackend sharedStorageBackend;
   final Duration connectionRetryDelay;
   late final ThumbnailDiskCache cache;
@@ -111,6 +117,7 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
   CameraSession? _opening;
   Future<CameraProfile>? _connecting;
   Future<void> _writes = Future.value();
+  Future<void> _credentialWrites = Future.value();
   String? _lastProfileId;
   String? _cameraWifiGateway;
   int _generation = 0;
@@ -123,12 +130,14 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
   Future<void>? _lifecyclePause;
   bool discovering = false;
   bool _joiningWifi = false;
+  bool _forgetting = false;
   CameraConnectionStage? connectionStage;
   CameraConnectionStage? failedConnectionStage;
   int connectionAttempt = 1;
   bool _reconnectOnResume = false;
   Object? error;
   String? networkMessage;
+  String? credentialWarning;
   List<CameraProfile> endpoints = const [];
   DateTime _lastProgress = DateTime.fromMillisecondsSinceEpoch(0);
 
@@ -278,9 +287,38 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
     return operation;
   }
 
+  bool _verified(CameraProfile profile) =>
+      profile.connectionConfiguration['identityVerified'] == 'true';
+
+  Future<CameraWifiCredential?> readCameraCredential(String profileId) async {
+    await _credentialWrites;
+    final profile = _profiles[profileId];
+    if (profile == null || !_verified(profile)) return null;
+    try {
+      final secret = await credentialStore.readSecret(profileId);
+      if (secret == null || _profiles[profileId] != profile) return null;
+      final data = jsonDecode(secret) as Map<String, dynamic>;
+      final credential = CameraWifiCredential(
+        ssid: data['ssid'] as String,
+        password: data['password'] as String,
+        security: data['security'] as String,
+      );
+      if (credential.ssid.trim().isEmpty ||
+          !const {'WPA', 'WEP', 'nopass'}.contains(credential.security) ||
+          (!credential.isOpen && credential.password.isEmpty)) {
+        return null;
+      }
+      return credential;
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// Forget a saved endpoint only when no unfinished transfer depends on it.
   Future<void> forgetProfile(String profileId) async {
-    if (connected && profile?.id == profileId ||
+    if (_forgetting ||
+        connectionStage != null ||
+        connected && profile?.id == profileId ||
         connecting ||
         queue.jobs.any(
           (job) =>
@@ -290,18 +328,23 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
         )) {
       throw StateError('该相机正在使用或仍有未完成的导入任务，请先完成或取消任务');
     }
-    final old = _profiles.remove(profileId);
+    final old = _profiles[profileId];
     if (old == null) return;
+    _forgetting = true;
     final previousLast = _lastProfileId;
-    if (_lastProfileId == profileId) _lastProfileId = null;
     try {
+      await _credentialWrites;
+      await credentialStore.deleteSecret(profileId);
+      _profiles.remove(profileId);
+      if (_lastProfileId == profileId) _lastProfileId = null;
       await _persist();
-      _notify();
     } catch (_) {
       _profiles[profileId] = old;
       _lastProfileId = previousLast;
+      throw StateError('未能清除相机记录或 Wi-Fi 凭据，请重试');
+    } finally {
+      _forgetting = false;
       _notify();
-      rethrow;
     }
   }
 
@@ -388,6 +431,7 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
     networkMessage = null;
     error = null;
     _notify();
+    const failure = CameraWifiUnavailableException('无法连接相机 Wi-Fi，请重新扫码或手动连接。');
     late final Map<String, Object?> result;
     try {
       result = await background.joinCameraWifi(
@@ -395,15 +439,23 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
         password: credential.password,
         security: credential.security,
       );
+      final message = result['message'] as String?;
+      if (message != null &&
+          (message.contains(RegExp(r'WIFI:|W\d+:')) ||
+              credential.password.isNotEmpty &&
+                  message.contains(credential.password))) {
+        throw failure;
+      }
     } catch (_) {
       if (generation == _generation) {
         try {
           await background.releaseNetwork();
-        } catch (cleanupError) {
-          debugPrint('CamPort runtime: QR route cleanup failed: $cleanupError');
+        } catch (_) {
+          debugPrint('CamPort runtime: QR route cleanup failed');
         }
       }
-      rethrow;
+      if (_closed || generation != _generation) throw StateError('连接已取消');
+      throw failure;
     } finally {
       if (generation == _generation) {
         _joiningWifi = false;
@@ -420,10 +472,10 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
     return result;
   }
 
-  /// Completes one scanned connection without storing the QR password.
   /// Only discovery and handshake are retried; system Wi-Fi approval is not.
   Future<CameraProfile> connectFromQr(CameraWifiCredential credential) async {
     if (_closed ||
+        _forgetting ||
         connectionStage != null ||
         connecting ||
         discovering ||
@@ -431,7 +483,11 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
       throw StateError('已有连接正在进行，请先取消');
     }
     if (queue.isRunning) throw StateError('正在导入原片，请先完成当前任务');
-    return _runConnection((flow) => _discoverFromQr(credential, flow));
+    credentialWarning = null;
+    return _runConnection(
+      (flow) => _discoverFromQr(credential, flow),
+      credential: credential,
+    );
   }
 
   void _checkFlow(int flow) {
@@ -481,10 +537,51 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
+  Future<void> _storeQrCredential(
+    CameraWifiCredential credential,
+    CameraProfile camera,
+    int flow,
+  ) async {
+    bool current() =>
+        !_closed &&
+        flow == _connectionFlowGeneration &&
+        connected &&
+        profile?.id == camera.id;
+    if (!current()) return;
+    if (!_verified(camera)) {
+      credentialWarning = '无法核实相机身份，下次可能需要重新扫码。';
+      return;
+    }
+    try {
+      final previous = await credentialStore.readSecret(camera.id);
+      if (!current()) return;
+      await credentialStore.saveSecret(
+        camera.id,
+        jsonEncode({
+          'ssid': credential.ssid,
+          'password': credential.password,
+          'security': credential.security,
+        }),
+      );
+      if (!current()) {
+        if (previous == null) {
+          await credentialStore.deleteSecret(camera.id);
+        } else {
+          await credentialStore.saveSecret(camera.id, previous);
+        }
+      }
+    } catch (_) {
+      if (current()) {
+        credentialWarning = '未能保存相机 Wi-Fi 凭据，下次可能需要重新扫码。';
+      }
+    }
+  }
+
   // QR and idle reconnect share the same handshake budget and cancellation.
   Future<CameraProfile> _runConnection(
-    FutureOr<CameraProfile> Function(int flow) resolveTarget,
-  ) async {
+    FutureOr<CameraProfile> Function(int flow) resolveTarget, {
+    CameraWifiCredential? credential,
+  }) async {
     final flow = ++_connectionFlowGeneration;
     _reconnectOnResume = false;
     failedConnectionStage = null;
@@ -493,10 +590,9 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
       final target = resolved is CameraProfile ? resolved : await resolved;
       for (var attempt = 1; ; attempt++) {
         _showStage(flow, CameraConnectionStage.connecting, attempt);
+        final CameraProfile result;
         try {
-          final result = await connectProfile(target);
-          _showStage(flow, CameraConnectionStage.ready, attempt);
-          return result;
+          result = await connectProfile(target);
         } on CameraWifiUnavailableException {
           rethrow;
         } on CameraStorageUnavailableException {
@@ -508,7 +604,17 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
           _checkFlow(flow);
           if (attempt == 2) rethrow;
           await Future<void>.delayed(connectionRetryDelay);
+          continue;
         }
+        _showStage(flow, CameraConnectionStage.ready, attempt);
+        if (credential != null) {
+          _credentialWrites = _credentialWrites.then(
+            (_) => _storeQrCredential(credential, result, flow),
+          );
+          await _credentialWrites;
+          _checkFlow(flow);
+        }
+        return result;
       }
     } catch (failure) {
       if (flow == _connectionFlowGeneration) {
@@ -532,6 +638,7 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
     required bool forTransfer,
   }) {
     if (_closed) return Future.error(StateError('应用会话已关闭'));
+    if (_forgetting) return Future.error(StateError('正在清除相机记录，请稍后重试'));
     if (queue.isRunning &&
         !forTransfer &&
         !(connected && profile?.id == target.id)) {
@@ -1120,6 +1227,7 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
       /* Disposable cache failure. */
     }
     await _writes;
+    await _credentialWrites;
     await background.dispose();
     super.dispose();
   }

@@ -8,10 +8,12 @@ import 'package:camport/domain/models/camera_profile.dart';
 import 'package:camport/domain/models/camera_capabilities.dart';
 import 'package:camport/domain/models/camera_file.dart';
 import 'package:camport/domain/models/camera_page.dart';
+import 'package:camport/domain/ports/camera_credential_store.dart';
 import 'package:camport/domain/ports/camera_session.dart';
 import 'package:camport/features/connection/connect_screen.dart';
 import 'package:camport/features/gallery/gallery_screen.dart';
 import 'package:camport/platform/transfer_background.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -34,6 +36,40 @@ const credential = CameraWifiCredential(
   password: 'password',
   security: 'WPA',
 );
+const updated = CameraWifiCredential(
+  ssid: 'DIRECT-camera-new',
+  password: 'next-password',
+  security: 'WPA',
+);
+
+class FlowCredentials implements CameraCredentialStore {
+  final _secrets = <String, String>{};
+  Object? saveFailure;
+  Object? deleteFailure;
+  Completer<void>? saving;
+  Completer<void>? resumeSave;
+
+  @override
+  Future<void> saveSecret(String profileId, String secret) async {
+    if (saveFailure case final failure?) throw failure;
+    final started = saving;
+    if (started != null) {
+      saving = null;
+      started.complete();
+      await resumeSave!.future;
+    }
+    _secrets[profileId] = secret;
+  }
+
+  @override
+  Future<String?> readSecret(String profileId) async => _secrets[profileId];
+
+  @override
+  Future<void> deleteSecret(String profileId) async {
+    if (deleteFailure case final failure?) throw failure;
+    _secrets.remove(profileId);
+  }
+}
 
 class FlowBackground extends TransferBackground {
   FlowBackground() : super(channel: const MethodChannel('test/qr-flow'));
@@ -76,6 +112,7 @@ class FlowBackground extends TransferBackground {
 }
 
 class FlowFactory implements CameraSessionFactory {
+  String cameraId = camera.id;
   bool transportLost = false;
   int searches = 0;
   int failuresBeforeFound = 0;
@@ -114,11 +151,14 @@ class FlowSession implements CameraSession {
     }
     factory.transportLost = false;
     _profile = CameraProfile(
-      id: target.id,
+      id: factory.cameraId,
       displayName: 'Sony ZV-E10',
       model: 'ZV-E10',
       connectionKind: target.connectionKind,
-      connectionConfiguration: target.connectionConfiguration,
+      connectionConfiguration: {
+        ...target.connectionConfiguration,
+        'identityVerified': 'true',
+      },
     );
     return _profile!;
   }
@@ -164,10 +204,10 @@ void main() {
   late Directory root;
   late FlowBackground background;
   late FlowFactory factory;
+  late FlowCredentials credentials;
   late AppRuntime runtime;
 
-  setUp(() async {
-    root = await Directory.systemTemp.createTemp('qr-flow-');
+  Future<void> openRuntime({bool usePlatformStore = false}) async {
     background = FlowBackground();
     factory = FlowFactory();
     runtime = AppRuntime(
@@ -175,14 +215,174 @@ void main() {
       cacheDirectory: Directory('${root.path}/cache'),
       importDirectory: Directory('${root.path}/imports'),
       background: background,
+      credentialStore: usePlatformStore ? null : credentials,
       sessionRegistry: CameraSessionRegistry([factory]),
       connectionRetryDelay: Duration.zero,
     );
     await runtime.ready;
+  }
+
+  setUp(() async {
+    root = await Directory.systemTemp.createTemp('qr-flow-');
+    credentials = FlowCredentials();
+    await openRuntime();
   });
   tearDown(() async {
     await runtime.close();
     await root.delete(recursive: true);
+  });
+
+  test('QR credentials survive restart under the negotiated camera ID', () async {
+    factory.cameraId = 'body-1';
+    await runtime.connectFromQr(credential);
+    await runtime.close();
+    await openRuntime();
+    expect(runtime.lastProfile?.id, 'body-1');
+    expect(await credentials.readSecret(camera.id), isNull);
+    final saved = await runtime.readCameraCredential('body-1');
+    expect(saved?.ssid, 'DIRECT-camera');
+    expect(saved?.password, 'password');
+    expect(saved?.security, 'WPA');
+  });
+
+  test('platform credentials round-trip after restart and clear on forget', () async {
+    const channel = MethodChannel('camport/camera_credentials');
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      final arguments = call.arguments as Map;
+      final id = arguments['profileId'] as String;
+      switch (call.method) {
+        case 'saveSecret':
+          await credentials.saveSecret(id, arguments['secret'] as String);
+        case 'readSecret':
+          return credentials.readSecret(id);
+        case 'deleteSecret':
+          await credentials.deleteSecret(id);
+        default:
+          throw MissingPluginException();
+      }
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    await runtime.close();
+    await openRuntime(usePlatformStore: true);
+    await runtime.connectFromQr(credential);
+    await runtime.close();
+    await openRuntime(usePlatformStore: true);
+    expect((await runtime.readCameraCredential(camera.id))?.ssid, credential.ssid);
+    await runtime.forgetProfile(camera.id);
+    expect(await credentials.readSecret(camera.id), isNull);
+    expect(runtime.savedProfiles, isEmpty);
+  });
+
+  test('failed credential deletion keeps the camera available for retry', () async {
+    await runtime.connectFromQr(credential);
+    await runtime.disconnect();
+    credentials.deleteFailure = StateError('exposed ${credential.password}');
+    await expectLater(
+      runtime.forgetProfile(camera.id),
+      throwsA(isA<StateError>().having(
+        (failure) => failure.toString(),
+        'message',
+        isNot(contains(credential.password)),
+      )),
+    );
+    await runtime.close();
+    await openRuntime();
+    expect(runtime.lastProfile?.id, camera.id);
+    expect(await runtime.readCameraCredential(camera.id), isNotNull);
+    credentials.deleteFailure = null;
+    await runtime.forgetProfile(camera.id);
+    expect(await credentials.readSecret(camera.id), isNull);
+    await runtime.close();
+    await openRuntime();
+    expect(runtime.savedProfiles, isEmpty);
+  });
+
+  testWidgets('forget shows a failed deletion and keeps the saved camera', (
+    tester,
+  ) async {
+    await tester.runAsync(() async {
+      await runtime.connectFromQr(credential);
+      await runtime.disconnect();
+    });
+    credentials.deleteFailure = StateError('unavailable');
+    await tester.pumpWidget(MaterialApp(home: ConnectScreen(runtime: runtime)));
+    await tester.tap(find.text('已保存的相机'));
+    await tester.pumpAndSettle();
+    final forget = find.byTooltip('忘记 Sony ZV-E10');
+    await tester.ensureVisible(forget);
+    await tester.tap(forget);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('忘记相机'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('未能清除'), findsOneWidget);
+    expect(find.text('Sony ZV-E10'), findsOneWidget);
+  });
+
+  testWidgets('save failure warns in the gallery without exposing QR data', (
+    tester,
+  ) async {
+    const raw = r'W1:S:7H;P:secret\:one\;two;C:ZV-E10;';
+    final scanned = CameraQrDecoder.decode(raw)!;
+    credentials.saveFailure = StateError('$raw ${scanned.password}');
+    final output = <String>[];
+    final previousPrint = debugPrint;
+    debugPrint = (message, {wrapWidth}) => output.add('$message');
+    try {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ConnectScreen(runtime: runtime, scanQr: (_) async => scanned),
+        ),
+      );
+      await tester.runAsync(() async {
+        await tester.tap(find.byKey(const Key('scan-connect')));
+        for (var poll = 0; poll < 100 && !runtime.connected; poll++) {
+          await Future<void>.delayed(const Duration(milliseconds: 5));
+        }
+        output.add(await File('${root.path}/state/runtime.json').readAsString());
+      });
+      await tester.pumpAndSettle();
+      expect(find.byType(GalleryScreen), findsOneWidget);
+      expect(find.textContaining('下次可能需要重新扫码'), findsOneWidget);
+      expect(runtime.error, isNull);
+      expect(output.join(), isNot(contains(scanned.password)));
+      expect(output.join(), isNot(contains(raw)));
+    } finally {
+      debugPrint = previousPrint;
+    }
+  });
+
+  test('cancelling a delayed credential update preserves the prior scan', () async {
+    await runtime.connectFromQr(credential);
+    final started = credentials.saving = Completer<void>();
+    final resume = credentials.resumeSave = Completer<void>();
+    final cancelled = expectLater(runtime.connectFromQr(updated), throwsStateError);
+    await started.future;
+    await runtime.cancelConnection();
+    resume.complete();
+    await cancelled;
+    final saved = await runtime.readCameraCredential(camera.id);
+    expect(saved?.password, credential.password);
+  });
+
+  test('Wi-Fi errors cannot echo the password or raw QR to callers', () async {
+    const raw = 'W1:S:7H;P:test-pass;C:ZV-E10;';
+    final scanned = CameraQrDecoder.decode(raw)!;
+    final joining = background.joining = Completer<Map<String, Object?>>();
+    final attempt = runtime.connectFromQr(scanned);
+    joining.completeError(PlatformException(code: 'join', message: raw));
+    await expectLater(attempt, throwsA(isA<CameraWifiUnavailableException>()));
+    expect(runtime.error.toString(), isNot(contains(scanned.password)));
+    background.joining = Completer<Map<String, Object?>>()
+      ..complete({'connected': false, 'message': raw});
+    await expectLater(
+      runtime.connectFromQr(scanned),
+      throwsA(isA<CameraWifiUnavailableException>()),
+    );
+    expect(runtime.networkMessage, isNot(contains(scanned.password)));
+    expect(runtime.error.toString(), isNot(contains(scanned.password)));
+    expect(await credentials.readSecret(camera.id), isNull);
   });
 
   test(

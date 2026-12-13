@@ -201,7 +201,11 @@ class _ConnectScreenState extends State<ConnectScreen> {
         _sessionError = null;
       });
       await runtime.connectFromQr(credential);
-      if (_current(operation)) _openGallery();
+      if (!_current(operation)) return;
+      _openGallery();
+      if (runtime.credentialWarning case final warning?) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(warning)));
+      }
     } catch (error) {
       if (_current(operation)) {
         setState(() {
@@ -317,7 +321,7 @@ class _ConnectScreenState extends State<ConnectScreen> {
       context: context,
       builder: (dialogContext) => AlertDialog(
         title: const Text('忘记这台相机？'),
-        content: Text('将删除 ${saved.displayName} 的本机连接记录；已导入的文件不会删除。'),
+        content: Text('将删除 ${saved.displayName} 的本机连接记录和 Wi-Fi 凭据。已导入的文件会保留。'),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(dialogContext, false),
@@ -334,7 +338,11 @@ class _ConnectScreenState extends State<ConnectScreen> {
     try {
       await runtime.forgetProfile(saved.id);
     } catch (error) {
-      if (mounted) setState(() => _sessionError = error.toString());
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(error.toString())),
+        );
+      }
     }
   }
 
