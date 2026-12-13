@@ -65,6 +65,7 @@ class _PagingSession implements CameraSession {
   final firstRequested = Completer<void>();
   final oldPage = Completer<CameraPage<CameraFile>>();
   int listings = 0;
+  final directions = <bool>[];
   int originalRequests = 0;
   bool _connected = false;
   CameraProfile? _profile;
@@ -98,6 +99,7 @@ class _PagingSession implements CameraSession {
     bool newestFirst = false,
   }) {
     listings++;
+    directions.add(newestFirst);
     if (listings == 1) {
       firstRequested.complete();
       return oldPage.future;
@@ -135,6 +137,7 @@ class _PagingSession implements CameraSession {
 class _GeneratedSession extends _PagingSession {
   _GeneratedSession(this.total);
   final int total;
+  final remainingPages = Completer<void>();
 
   @override
   Future<CameraPage<CameraFile>> listFiles({
@@ -142,6 +145,7 @@ class _GeneratedSession extends _PagingSession {
     bool newestFirst = false,
   }) async {
     final start = cursor == null ? 0 : int.parse(cursor);
+    if (start > 0) await remainingPages.future;
     final end = (start + 20).clamp(0, total);
     return CameraPage(
       items: List.generate(end - start, (offset) {
@@ -224,10 +228,10 @@ void main() {
         expect(gallery.visibleFiles.first.id, 'file-2');
         gallery.selectDate('unknown');
         expect(gallery.visibleFiles.single.id, 'file-0');
-        while (gallery.hasMore) {
-          await gallery.loadMoreFiles();
-          expect(gallery.loadMoreError, isNull);
-        }
+        session.remainingPages.complete();
+        await Future<void>.delayed(Duration.zero);
+        expect(gallery.loadMoreError, isNull);
+        expect(gallery.scanStatus, '全库结果 · 共 $total 个文件');
         expect(gallery.scannedCount, total);
         expect(gallery.dateFilters.map((d) => d.key), [
           null,
@@ -249,6 +253,35 @@ void main() {
       },
     );
   }
+
+  test('disconnect drops a pending page and a retry cannot reopen it', () async {
+    final session = _GeneratedSession(24);
+    final (runtime, gallery) = await open(session);
+    await Future<void>.delayed(Duration.zero);
+    expect(gallery.scannedCount, 20);
+    gallery.toggleSelection(gallery.visibleFiles.first);
+    await runtime.disconnect();
+    session.remainingPages.complete();
+    await Future<void>.delayed(Duration.zero);
+    expect(gallery.scanStatus, '扫描暂停 · 已扫描 20 个文件，结果未完整');
+    expect(gallery.selectedCount, 1);
+    await gallery.loadMoreFiles();
+    expect(runtime.connected, isFalse);
+    expect(gallery.scannedCount, 20);
+  });
+
+  test('changing order supersedes even a pending first page', () async {
+    final session = _PagingSession();
+    final (_, gallery) = await open(session);
+    await session.firstRequested.future;
+    gallery.setTimeOrder(GalleryTimeOrder.oldestFirst);
+    await Future<void>.delayed(Duration.zero);
+    session.oldPage.complete(CameraPage(items: [_photo('stale', null)]));
+    await Future<void>.delayed(Duration.zero);
+    expect(session.directions, [true, false]);
+    expect(gallery.visibleFiles.first.id, 'fresh');
+    expect(gallery.scanStatus, '全库结果 · 共 2 个文件');
+  });
 
   test('runtime gallery ignores a late page and only reads metadata and thumbnails', () async {
     final session = _PagingSession();

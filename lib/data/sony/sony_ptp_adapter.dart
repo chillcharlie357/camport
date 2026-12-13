@@ -40,7 +40,7 @@ class SonyPtpCameraAdapter implements CameraSession, RawPreviewSource {
   SonyPtpCameraAdapter({
     required Uint8List guid,
     PtpIpTransport? transport,
-    this.pageSize = 20,
+    this.pageSize = 100,
   }) : _guid = Uint8List.fromList(guid),
        // GetObject-only cameras may send an entire large original in one
        // PTP/IP packet. The transport still pulls at most 64 KiB at a time,
@@ -291,14 +291,22 @@ class SonyPtpCameraAdapter implements CameraSession, RawPreviewSource {
   }) async {
     _requireConnected();
     final generation = _generation;
+    final snapshot = cursor == null ? ++_snapshot : _snapshot;
+    void checkScan() {
+      _check(generation);
+      if (snapshot != _snapshot) throw StateError('图库分页已过期，请重新加载');
+    }
+
     var index = 0;
     if (cursor == null) {
+      _handles = null;
       var refs = <_ObjectRef>[];
       for (final id in _storages.keys.toList()) {
         final r = PtpReader(
           (await _call(0x1007, generation, parameters: [id, 0, 0])).data,
           maxArrayElements: 200000,
         );
+        checkScan();
         final handles = r.arrays32();
         if (r.remaining != 0 || handles.toSet().length != handles.length) {
           throw const FormatException('Invalid object handle list');
@@ -313,12 +321,10 @@ class SonyPtpCameraAdapter implements CameraSession, RawPreviewSource {
           throw const FormatException('Too many camera objects');
         }
       }
-      _check(generation);
       // Match the gallery sort order: newest-first scans the newest handles
       // first, so recent photos and dates surface without a full-card scan.
       if (newestFirst) refs = refs.reversed.toList();
       _handles = refs;
-      _snapshot++;
     } else {
       final parts = cursor.split(':');
       if (parts.length != 3 ||
@@ -336,22 +342,23 @@ class SonyPtpCameraAdapter implements CameraSession, RawPreviewSource {
     final refs = _handles!;
     final items = <CameraFile>[];
     final refreshed = <int>{};
-    while (index < refs.length && items.length < pageSize) {
+    final limit = cursor == null ? math.min(8, pageSize) : pageSize;
+    while (index < refs.length && items.length < limit) {
       final ref = refs[index++];
       if (refreshed.add(ref.storage)) {
         await _refreshStorage(ref.storage, generation);
+        checkScan();
       }
       final meta = await _describe(ref, generation);
-      _check(generation);
+      checkScan();
       if (!meta.association) {
         items.add(meta.file);
         _metadata[meta.file.id] = meta.file;
       }
     }
-    _check(generation);
     return CameraPage(
       items: items,
-      nextCursor: index < refs.length ? '$_epoch:$_snapshot:$index' : null,
+      nextCursor: index < refs.length ? '$_epoch:$snapshot:$index' : null,
     );
   }
 

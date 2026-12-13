@@ -11,7 +11,7 @@ import 'gallery_test.dart' show MemoryStore, ListingAdapter, file;
 class PagingAdapter extends ListingAdapter {
   PagingAdapter() : super([file('raw', 'DSC_1.ARW')]);
   final requests = <String?>[];
-  Completer<CameraPage<CameraFile>>? gate;
+  var gate = Completer<CameraPage<CameraFile>>();
   @override
   Future<CameraPage<CameraFile>> listFiles({
     String? cursor,
@@ -19,8 +19,7 @@ class PagingAdapter extends ListingAdapter {
   }) async {
     requests.add(cursor);
     if (cursor == null) return CameraPage(items: files, nextCursor: 'next');
-    return gate?.future ??
-        Future.value(CameraPage(items: [file('jpg', 'DSC_1.JPG')]));
+    return gate.future;
   }
 }
 
@@ -43,7 +42,8 @@ void main() {
       final controller = await open(adapter);
       expect(controller.hasMore, isTrue);
       controller.toggleEntrySelection(controller.visibleEntries.first);
-      await controller.loadMoreFiles();
+      adapter.gate.complete(CameraPage(items: [file('jpg', 'DSC_1.JPG')]));
+      await Future<void>.delayed(Duration.zero);
       expect(controller.hasMore, isFalse);
       expect(controller.visibleEntries, hasLength(1));
       expect(controller.visibleEntries.first.members, hasLength(2));
@@ -56,15 +56,20 @@ void main() {
   test(
     'overlapping page requests deduplicate; refresh ignores late old pages',
     () async {
-      final adapter = PagingAdapter()..gate = Completer();
+      final adapter = PagingAdapter();
       final controller = await open(adapter);
-      final old = controller.loadMoreFiles();
+      final old = adapter.gate;
       await controller.loadMoreFiles();
       expect(adapter.requests.where((c) => c == 'next'), hasLength(1));
+      adapter.gate = Completer();
       await controller.loadFiles();
-      adapter.gate!.complete(CameraPage(items: [file('stale', 'OLD.JPG')]));
-      await old;
+      old.complete(CameraPage(items: [file('stale', 'OLD.JPG')]));
+      await Future<void>.delayed(Duration.zero);
       expect(controller.visibleFiles.map((f) => f.id), ['raw']);
+      expect(controller.isLoadingMore, isTrue);
+      adapter.gate.complete(CameraPage(items: [file('fresh', 'NEW.JPG')]));
+      await Future<void>.delayed(Duration.zero);
+      expect(controller.visibleFiles.map((f) => f.id), ['raw', 'fresh']);
       expect(controller.isLoadingMore, isFalse);
     },
   );
@@ -87,7 +92,8 @@ void main() {
     controller.selectDate('unknown');
     expect(controller.visibleFiles.map((f) => f.id), ['unknown']);
     controller.selectDate(null);
-    await controller.loadMoreFiles();
+    adapter.lastPage.complete(CameraPage(items: [dated('older', 9)]));
+    await Future<void>.delayed(Duration.zero);
     expect(controller.hasMore, isFalse);
     expect(controller.scannedCount, 4);
     expect(controller.visibleFiles.map((f) => f.id), [
@@ -179,22 +185,25 @@ class DirectionRecordingAdapter extends ListingAdapter {
   DirectionRecordingAdapter() : super([file('jpg', 'DSC_1.JPG')]);
   final newestFirstCalls = <bool>[];
   bool morePages = true;
+  final lastPage = Completer<CameraPage<CameraFile>>();
 
   @override
   Future<CameraPage<CameraFile>> listFiles({
     String? cursor,
     bool newestFirst = false,
   }) async {
-    if (cursor == null) newestFirstCalls.add(newestFirst);
+    if (cursor != null) return lastPage.future;
+    newestFirstCalls.add(newestFirst);
     return CameraPage(
       items: files,
-      nextCursor: cursor == null && morePages ? 'next' : null,
+      nextCursor: morePages ? 'next' : null,
     );
   }
 }
 
 class DatedPagingAdapter extends ListingAdapter {
   DatedPagingAdapter() : super([]);
+  final lastPage = Completer<CameraPage<CameraFile>>();
 
   @override
   Future<CameraPage<CameraFile>> listFiles({
@@ -205,7 +214,7 @@ class DatedPagingAdapter extends ListingAdapter {
           items: [dated('new', 12), dated('unknown', null), dated('old', 10)],
           nextCursor: 'page-2',
         )
-      : CameraPage(items: [dated('older', 9)]);
+      : await lastPage.future;
 }
 
 CameraFile dated(String id, int? day) => CameraFile(

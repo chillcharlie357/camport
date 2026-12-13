@@ -103,6 +103,8 @@ class ThumbnailRepository extends ChangeNotifier {
   bool _notificationScheduled = false;
   bool _notifying = false;
 
+  bool isVisible(CameraFile file) => _visible.containsKey(_key(file));
+
   _ThumbnailKey _key(CameraFile file) =>
       (namespace, file.id, file.thumbnailKey, file.byteLength, file.capturedAt);
 

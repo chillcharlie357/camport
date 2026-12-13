@@ -124,6 +124,8 @@ class CameraTransport extends PtpIpTransport {
   bool emptyStandardStorage = false;
   int _storageReads = 0;
   List<int> handles = [1, 2, 3, 4, 5];
+  Completer<void>? metadataGate;
+  final metadataStarted = Completer<void>();
   final directories = <int>{};
   final errors = <int, int>{};
   String extension = 'JPG';
@@ -209,6 +211,12 @@ class CameraTransport extends PtpIpTransport {
       case 0x1007:
         return result(bytes: a32(handles));
       case 0x1008:
+        final gate = metadataGate;
+        if (gate != null) {
+          metadataGate = null;
+          metadataStarted.complete();
+          await gate.future;
+        }
         return result(
           bytes: object(
             parameters.first,
@@ -482,21 +490,43 @@ void main() {
       expect(adapter.connected, isFalse);
     },
   );
+  test('a Sony rescan supersedes a pending metadata page', () async {
+    wire.handles = List.generate(15, (index) => index + 1);
+    await adapter.connect(candidate());
+    final first = await adapter.listFiles();
+    final delayed = Completer<void>();
+    wire.metadataGate = delayed;
+    final stale = adapter.listFiles(cursor: first.nextCursor);
+    await wire.metadataStarted.future;
+    final fresh = await adapter.listFiles(newestFirst: true);
+    delayed.complete();
+    await expectLater(stale, throwsStateError);
+    final last = await adapter.listFiles(cursor: fresh.nextCursor);
+    expect(last.items.last.id, '00010001:00000001');
+    expect(last.nextCursor, isNull);
+  });
+
   test(
-    'lazy metadata pagination skips associations and invalidates old cursor',
+    'Sony returns eight files early then 100 per page, skipping directories',
     () async {
-      wire.handles = List.generate(25, (i) => i + 1);
+      wire.handles = List.generate(114, (index) => index + 1)..remove(90);
       wire.directories.add(1);
       await adapter.connect(candidate());
       expect(wire.calls.where((c) => c.op == 0x1008), isEmpty);
       final first = await adapter.listFiles();
-      expect(first.items, hasLength(20));
+      expect(first.items, hasLength(8));
       expect(first.items.first.id, '00010001:00000002');
       expect(first.items.first.directory, contains(adapter.profile!.id));
-      expect(wire.calls.where((c) => c.op == 0x1008), hasLength(21));
-      final last = await adapter.listFiles(cursor: first.nextCursor);
+      expect(wire.calls.where((c) => c.op == 0x1008), hasLength(9));
+      final regular = await adapter.listFiles(cursor: first.nextCursor);
+      expect(regular.items, hasLength(100));
+      final last = await adapter.listFiles(cursor: regular.nextCursor);
       expect(last.items, hasLength(4));
       expect(last.nextCursor, isNull);
+      expect(last.items.last.id, '00010001:00000072');
+      final newest = await adapter.listFiles(newestFirst: true);
+      expect(newest.items.first.id, '00010001:00000072');
+      expect(newest.items.last.id, '00010001:0000006b');
       await adapter.close();
       await adapter.connect(candidate());
       await expectLater(
