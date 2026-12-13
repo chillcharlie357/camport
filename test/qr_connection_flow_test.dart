@@ -76,6 +76,7 @@ class FlowBackground extends TransferBackground {
   FlowBackground() : super(channel: const MethodChannel('test/qr-flow'));
   Completer<Map<String, Object?>>? joining;
   Completer<Map<String, Object?>>? preparing;
+  int joins = 0;
   int releases = 0;
   final interruptions = StreamController<BackgroundTransferEvent>.broadcast();
 
@@ -88,13 +89,15 @@ class FlowBackground extends TransferBackground {
     required String password,
     required String security,
     bool hidden = false,
-  }) =>
-      joining?.future ??
-      Future.value({
-        'connected': true,
-        'message': '已连接相机 Wi-Fi',
-        'host': '192.168.122.1',
-      });
+  }) {
+    joins++;
+    return joining?.future ??
+        Future.value({
+          'connected': true,
+          'message': '已连接相机 Wi-Fi',
+          'host': '192.168.122.1',
+        });
+  }
 
   @override
   Future<Map<String, Object?>> prepareNetwork() async =>
@@ -309,10 +312,7 @@ void main() {
     });
     credentials.deleteFailure = StateError('unavailable');
     await tester.pumpWidget(MaterialApp(home: ConnectScreen(runtime: runtime)));
-    await tester.tap(find.text('已保存的相机'));
-    await tester.pumpAndSettle();
     final forget = find.byTooltip('忘记 Sony ZV-E10');
-    await tester.ensureVisible(forget);
     await tester.tap(forget);
     await tester.pumpAndSettle();
     await tester.tap(find.text('忘记相机'));
@@ -678,6 +678,158 @@ void main() {
         await Future<void>.delayed(const Duration(milliseconds: 1));
       }
       expect(runtime.profile?.displayName, 'Sony ZV-E10');
+    },
+  );
+
+  test(
+    'saved camera reconnects from its stored credential after restart',
+    () async {
+      factory.cameraId = 'body-1';
+      await runtime.connectFromQr(credential);
+      await runtime.close();
+      await openRuntime();
+      factory.cameraId = 'body-1';
+      final saved = runtime.savedProfiles.single;
+      expect(saved.id, 'body-1');
+
+      final result = await runtime.connectSaved(saved);
+
+      expect(result.id, 'body-1');
+      expect(runtime.connected, isTrue);
+      expect(runtime.profile?.id, 'body-1');
+      expect(background.joins, 1);
+      expect(factory.searches, 1);
+    },
+  );
+
+  testWidgets(
+    'tapping a saved camera rejoins the camera Wi-Fi and opens the gallery',
+    (tester) async {
+      GalleryPreferences.resetShared();
+      await tester.runAsync(() async {
+        await runtime.connectFromQr(credential);
+        await runtime.disconnect();
+      });
+      await tester.pumpWidget(MaterialApp(home: ConnectScreen(runtime: runtime)));
+      expect(find.text('已保存的相机'), findsOneWidget);
+      expect(find.text('Sony ZV-E10'), findsOneWidget);
+
+      final searchesBefore = factory.searches;
+      await tester.runAsync(() async {
+        await tester.tap(find.text('Sony ZV-E10'));
+        for (var i = 0; i < 100 && !runtime.connected; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 5));
+        }
+        expect(runtime.connected, isTrue);
+      });
+      await tester.pumpAndSettle();
+
+      expect(find.byType(GalleryScreen), findsOneWidget);
+      expect(runtime.profile?.id, camera.id);
+      expect(factory.searches, searchesBefore + 1);
+    },
+  );
+
+  test(
+    'saved reconnect rejects a different body of the same model',
+    () async {
+      factory.cameraId = 'body-1';
+      await runtime.connectFromQr(credential);
+      final saved = runtime.savedProfiles.single;
+      await runtime.disconnect();
+      factory.cameraId = 'body-2';
+
+      await expectLater(
+        runtime.connectSaved(saved),
+        throwsA(isA<CameraIdentityMismatchException>()),
+      );
+
+      expect(runtime.connected, isFalse);
+      expect(runtime.error, isA<CameraIdentityMismatchException>());
+      expect(runtime.savedProfiles.map((p) => p.id), ['body-1']);
+    },
+  );
+
+  test(
+    'saved reconnect surfaces a stale credential for rescan',
+    () async {
+      await runtime.connectFromQr(credential);
+      await runtime.disconnect();
+      final saved = runtime.savedProfiles.single;
+      await credentials.deleteSecret(saved.id);
+
+      await expectLater(
+        runtime.connectSaved(saved),
+        throwsA(isA<CameraCredentialUnavailableException>()),
+      );
+
+      expect(runtime.failedConnectionStage, CameraConnectionStage.joiningWifi);
+      expect(runtime.connected, isFalse);
+    },
+  );
+
+  test(
+    'saved reconnect reports a Wi-Fi join failure after a password change',
+    () async {
+      await runtime.connectFromQr(credential);
+      await runtime.disconnect();
+      final saved = runtime.savedProfiles.single;
+      background.joining = Completer<Map<String, Object?>>()
+        ..complete({'connected': false, 'message': '相机 Wi-Fi 密码已更改'});
+
+      await expectLater(
+        runtime.connectSaved(saved),
+        throwsA(isA<CameraWifiUnavailableException>()),
+      );
+
+      expect(runtime.failedConnectionStage, CameraConnectionStage.joiningWifi);
+      expect(runtime.connected, isFalse);
+    },
+  );
+
+  test(
+    'cancelling a saved reconnect ignores its late network response',
+    () async {
+      await runtime.connectFromQr(credential);
+      await runtime.disconnect();
+      final saved = runtime.savedProfiles.single;
+      background.joining = Completer<Map<String, Object?>>();
+      final attempt = runtime.connectSaved(saved);
+      await Future<void>.delayed(Duration.zero);
+      await runtime.cancelConnection();
+      final cancelled = expectLater(attempt, throwsStateError);
+      background.joining!.complete({
+        'connected': true,
+        'message': 'late network',
+        'host': '192.168.122.1',
+      });
+      await cancelled;
+
+      expect(runtime.connected, isFalse);
+      expect(runtime.profile, isNull);
+      expect(runtime.connectionStage, isNull);
+    },
+  );
+
+  test(
+    'a second saved reconnect cannot start while one is in progress',
+    () async {
+      await runtime.connectFromQr(credential);
+      await runtime.disconnect();
+      final saved = runtime.savedProfiles.single;
+      background.joining = Completer<Map<String, Object?>>();
+      final first = runtime.connectSaved(saved);
+      await Future<void>.delayed(Duration.zero);
+
+      await expectLater(runtime.connectSaved(saved), throwsStateError);
+
+      background.joining!.complete({
+        'connected': true,
+        'message': '已连接相机 Wi-Fi',
+        'host': '192.168.122.1',
+      });
+      await first;
+      expect(runtime.connected, isTrue);
     },
   );
 }

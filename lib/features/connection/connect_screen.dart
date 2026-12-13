@@ -40,7 +40,7 @@ class ConnectScreen extends StatefulWidget {
 
 enum _ConnectionStage { joiningWifi, searching, connecting }
 
-enum _ConnectionFailureKind { wifi, notFound, handshake, connection }
+enum _ConnectionFailureKind { wifi, notFound, handshake, connection, identity }
 
 class _ConnectScreenState extends State<ConnectScreen> {
   final _hostController = TextEditingController();
@@ -55,6 +55,7 @@ class _ConnectScreenState extends State<ConnectScreen> {
   _ConnectionStage? _stage;
   _ConnectionFailureKind? _failureKind;
   CameraProfile? _retryProfile;
+  bool _savedRetry = false;
 
   AppRuntime get runtime => widget.runtime;
 
@@ -123,6 +124,7 @@ class _ConnectScreenState extends State<ConnectScreen> {
       _stage = _ConnectionStage.searching;
       _failureKind = null;
       _retryProfile = null;
+      _savedRetry = false;
       _sessionError = null;
     });
     debugPrint('CamPort flow: discovery started source=wifi-search');
@@ -198,6 +200,7 @@ class _ConnectScreenState extends State<ConnectScreen> {
         _stage = _ConnectionStage.joiningWifi;
         _failureKind = null;
         _retryProfile = null;
+        _savedRetry = false;
         _sessionError = null;
       });
       await runtime.connectFromQr(credential);
@@ -252,6 +255,7 @@ class _ConnectScreenState extends State<ConnectScreen> {
       _stage = _ConnectionStage.connecting;
       _failureKind = null;
       _retryProfile = profile;
+      _savedRetry = false;
       _sessionError = null;
     });
     debugPrint(
@@ -287,14 +291,67 @@ class _ConnectScreenState extends State<ConnectScreen> {
     }
   }
 
+  Future<void> _connectSaved(CameraProfile saved) async {
+    if (_submitting ||
+        runtime.connecting ||
+        runtime.connectionStage != null ||
+        runtime.discovering ||
+        runtime.joiningWifi) {
+      return;
+    }
+    final operation = ++_operation;
+    setState(() {
+      _submitting = true;
+      _stage = null;
+      _failureKind = null;
+      _retryProfile = saved;
+      _savedRetry = true;
+      _sessionError = null;
+    });
+    debugPrint('CamPort flow: saved-camera reconnect started id=${saved.id}');
+    try {
+      await runtime.connectSaved(saved);
+      if (_current(operation)) _openGallery();
+    } catch (error) {
+      debugPrint('CamPort flow: saved-camera reconnect failed: $error');
+      if (_current(operation)) {
+        setState(() {
+          _stage = null;
+          _failureKind =
+              error is CameraCredentialUnavailableException ||
+                  error is CameraWifiUnavailableException ||
+                  runtime.failedConnectionStage ==
+                      CameraConnectionStage.joiningWifi
+              ? _ConnectionFailureKind.wifi
+              : error is CameraIdentityMismatchException
+              ? _ConnectionFailureKind.identity
+              : runtime.failedConnectionStage == CameraConnectionStage.searching
+              ? _ConnectionFailureKind.notFound
+              : _ConnectionFailureKind.connection;
+          _sessionError = error.toString();
+        });
+      }
+    } finally {
+      if (_current(operation)) {
+        setState(() {
+          _submitting = false;
+          if (runtime.connected) _stage = null;
+        });
+      }
+    }
+  }
+
   Future<void> _retryConnection() async {
     final retryProfile =
         runtime.failedConnectionStage == CameraConnectionStage.connecting &&
             _failureKind == null
         ? runtime.lastProfile
         : _retryProfile;
-    if (_failureKind == _ConnectionFailureKind.wifi) {
+    if (_failureKind == _ConnectionFailureKind.wifi ||
+        _failureKind == _ConnectionFailureKind.identity) {
       await _scanQr();
+    } else if (_savedRetry && _retryProfile != null) {
+      await _connectSaved(_retryProfile!);
     } else if (retryProfile != null) {
       await _connectProfile(retryProfile, discovered: true);
     } else {
@@ -478,7 +535,10 @@ class _ConnectScreenState extends State<ConnectScreen> {
                           kind: failureKind,
                           message: failureMessage,
                           submitting: _submitting,
-                          onRetry: routeFailure ? _scanQr : _retryConnection,
+                          onRetry: routeFailure ||
+                              failureKind == _ConnectionFailureKind.identity
+                              ? _scanQr
+                              : _retryConnection,
                           onScan: _scanQr,
                           onOpenWifiSettings:
                               runtime.background.openWifiSettings,
@@ -489,34 +549,14 @@ class _ConnectScreenState extends State<ConnectScreen> {
                           onScan: _scanQr,
                           onSearch: _search,
                         ),
-                      if (runtime.savedProfiles.isNotEmpty) ...[
+                      if (!runtime.connected &&
+                          runtime.savedProfiles.isNotEmpty) ...[
                         const SizedBox(height: 20),
-                        ExpansionTile(
-                          tilePadding: EdgeInsets.zero,
-                          title: const Text('已保存的相机'),
-                          children: [
-                            for (final saved in runtime.savedProfiles)
-                              ListTile(
-                                contentPadding: const EdgeInsets.symmetric(
-                                  horizontal: 8,
-                                ),
-                                title: Text(saved.displayName),
-                                subtitle: Text(
-                                  saved.connectionConfiguration['host'] ??
-                                      '地址未知',
-                                ),
-                                trailing: IconButton(
-                                  tooltip: '忘记 ${saved.displayName}',
-                                  onPressed: busy
-                                      ? null
-                                      : () => _forgetProfile(saved),
-                                  icon: const Icon(Icons.delete_outline),
-                                ),
-                                onTap: busy
-                                    ? null
-                                    : () => _connectProfile(saved),
-                              ),
-                          ],
+                        _SavedCamerasSection(
+                          profiles: runtime.savedProfiles,
+                          busy: busy,
+                          onConnect: _connectSaved,
+                          onForget: _forgetProfile,
                         ),
                       ],
                       const SizedBox(height: 20),
@@ -768,12 +808,14 @@ class _ConnectionFailureCard extends StatelessWidget {
       _ConnectionFailureKind.notFound => '还没有找到相机',
       _ConnectionFailureKind.handshake => '找到相机，连接未完成',
       _ConnectionFailureKind.connection => '相机连接失败',
+      _ConnectionFailureKind.identity => '相机身份不匹配',
     };
     final description = switch (kind) {
       _ConnectionFailureKind.wifi => '请允许系统连接相机网络，再重新扫码。',
       _ConnectionFailureKind.notFound => '相机 Wi-Fi 已连接，但相机没有响应搜索。',
       _ConnectionFailureKind.handshake => '请让相机保持在“发送到智能手机”连接状态后重试。',
       _ConnectionFailureKind.connection => '请确认相机仍处于连接状态，然后重试。',
+      _ConnectionFailureKind.identity => '已连接到另一台相机，为避免打开错误的图库，请重新扫码确认。',
     };
     return Card(
       child: Padding(
@@ -798,6 +840,8 @@ class _ConnectionFailureCard extends StatelessWidget {
                   submitting
                       ? '正在连接…'
                       : kind == _ConnectionFailureKind.wifi
+                      ? '重新扫码'
+                      : kind == _ConnectionFailureKind.identity
                       ? '重新扫码'
                       : kind == _ConnectionFailureKind.handshake ||
                             kind == _ConnectionFailureKind.connection
@@ -986,6 +1030,57 @@ class _DiscoverySection extends StatelessWidget {
             ),
         ],
       ],
+    );
+  }
+}
+
+class _SavedCamerasSection extends StatelessWidget {
+  const _SavedCamerasSection({
+    required this.profiles,
+    required this.busy,
+    required this.onConnect,
+    required this.onForget,
+  });
+
+  final List<CameraProfile> profiles;
+  final bool busy;
+  final ValueChanged<CameraProfile> onConnect;
+  final ValueChanged<CameraProfile> onForget;
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(8, 12, 8, 8),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+              child: Text(
+                '已保存的相机',
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+            ),
+            const SizedBox(height: 4),
+            for (final saved in profiles)
+              ListTile(
+                contentPadding: const EdgeInsets.symmetric(horizontal: 8),
+                leading: const Icon(Icons.photo_camera_outlined),
+                title: Text(saved.displayName),
+                subtitle: Text(
+                  saved.connectionConfiguration['host'] ?? '地址未知',
+                ),
+                trailing: IconButton(
+                  tooltip: '忘记 ${saved.displayName}',
+                  onPressed: busy ? null : () => onForget(saved),
+                  icon: const Icon(Icons.delete_outline),
+                ),
+                onTap: busy ? null : () => onConnect(saved),
+              ),
+          ],
+        ),
+      ),
     );
   }
 }

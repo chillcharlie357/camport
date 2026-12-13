@@ -490,6 +490,31 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
     );
   }
 
+  /// Reconnects a saved camera from its stored Wi-Fi credential without a
+  /// QR re-scan. The actual camera identity is verified before the gallery
+  /// opens or any saved transfer task resumes.
+  Future<CameraProfile> connectSaved(CameraProfile saved) async {
+    if (_closed ||
+        _forgetting ||
+        connectionStage != null ||
+        connecting ||
+        discovering ||
+        _joiningWifi) {
+      throw StateError('已有连接正在进行，请先取消');
+    }
+    if (queue.isRunning) throw StateError('正在导入原片，请先完成当前任务');
+    credentialWarning = null;
+    if (!_verified(saved)) {
+      // A saved manual record without a verified identity keeps its previous
+      // direct-connect behaviour; its host was chosen by the user.
+      return _runConnection((flow) => saved);
+    }
+    return _runConnection(
+      (flow) => _discoverFromSaved(saved, flow),
+      expectedIdentity: saved.id,
+    );
+  }
+
   void _checkFlow(int flow) {
     if (_closed || flow != _connectionFlowGeneration) {
       throw StateError('连接已取消');
@@ -532,6 +557,65 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
       }
       await Future<void>.delayed(connectionRetryDelay);
     }
+  }
+
+  Future<CameraProfile> _discoverFromSaved(
+    CameraProfile saved,
+    int flow,
+  ) async {
+    _showStage(flow, CameraConnectionStage.joiningWifi, 1);
+    final credential = await readCameraCredential(saved.id);
+    _checkFlow(flow);
+    if (credential == null) {
+      throw const CameraCredentialUnavailableException(
+        '已保存的相机凭据不可用，请重新扫码连接。',
+      );
+    }
+    final previous = _detachSession();
+    if (previous != null) {
+      await previous.close();
+      _checkFlow(flow);
+    }
+    final network = await joinCameraWifi(credential);
+    _checkFlow(flow);
+    if (network['connected'] != true) {
+      throw CameraWifiUnavailableException(
+        network['message'] as String? ?? '无法连接相机 Wi-Fi，请重新扫码。',
+      );
+    }
+    for (var attempt = 1; ; attempt++) {
+      _showStage(flow, CameraConnectionStage.searching, attempt);
+      await search();
+      _checkFlow(flow);
+      if (endpoints.isNotEmpty) {
+        return _matchSavedEndpoint(saved);
+      }
+      if (error is CameraWifiUnavailableException || attempt == 3) {
+        throw error ?? StateError('没有发现相机');
+      }
+      await Future<void>.delayed(connectionRetryDelay);
+    }
+  }
+
+  CameraProfile _matchSavedEndpoint(CameraProfile saved) {
+    if (endpoints.length == 1) return endpoints.single;
+    final savedUdn = saved.connectionConfiguration['udn']?.toLowerCase();
+    final savedHost = saved.connectionConfiguration['host'];
+    final savedPort = saved.connectionConfiguration['port'] ?? '15740';
+    CameraProfile? hostMatch;
+    for (final endpoint in endpoints) {
+      if (savedUdn != null &&
+          savedUdn.isNotEmpty &&
+          endpoint.id.toLowerCase() == savedUdn) {
+        return endpoint;
+      }
+      if (endpoint.connectionConfiguration['host'] == savedHost &&
+          (endpoint.connectionConfiguration['port'] ?? '15740') == savedPort) {
+        hostMatch ??= endpoint;
+      }
+    }
+    if (hostMatch != null) return hostMatch;
+    throw StateError('发现多台相机或无法核对相机身份，请重新扫码确认。');
   }
 
   Future<void> _storeQrCredential(
@@ -578,6 +662,7 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
   Future<CameraProfile> _runConnection(
     FutureOr<CameraProfile> Function(int flow) resolveTarget, {
     CameraWifiCredential? credential,
+    String? expectedIdentity,
   }) async {
     final flow = ++_connectionFlowGeneration;
     _reconnectOnResume = false;
@@ -589,11 +674,16 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
         _showStage(flow, CameraConnectionStage.connecting, attempt);
         final CameraProfile result;
         try {
-          result = await connectProfile(target);
+          result = await connectProfile(
+            target,
+            expectedIdentity: expectedIdentity,
+          );
         } on CameraWifiUnavailableException {
           rethrow;
         } on CameraStorageUnavailableException {
           // connectProfile has already retried storage initialization.
+          rethrow;
+        } on CameraIdentityMismatchException {
           rethrow;
         } on UnsupportedError {
           rethrow;
@@ -627,12 +717,19 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
-  Future<CameraProfile> connectProfile(CameraProfile target) =>
-      _connectProfile(target, forTransfer: false);
+  Future<CameraProfile> connectProfile(
+    CameraProfile target, {
+    String? expectedIdentity,
+  }) => _connectProfile(
+    target,
+    forTransfer: false,
+    expectedIdentity: expectedIdentity,
+  );
 
   Future<CameraProfile> _connectProfile(
     CameraProfile target, {
     required bool forTransfer,
+    String? expectedIdentity,
   }) {
     if (_closed) return Future.error(StateError('应用会话已关闭'));
     if (_forgetting) return Future.error(StateError('正在清除相机记录，请稍后重试'));
@@ -644,7 +741,11 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
     final existing = _connecting;
     if (existing != null) {
       return existing.then(
-        (_) => _connectProfile(target, forTransfer: forTransfer),
+        (_) => _connectProfile(
+          target,
+          forTransfer: forTransfer,
+          expectedIdentity: expectedIdentity,
+        ),
       );
     }
     if (connected && profile?.id == target.id) return Future.value(profile!);
@@ -672,6 +773,7 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
           connectTarget,
           generation,
           forTransfer: forTransfer,
+          expectedIdentity: expectedIdentity,
         ).catchError((Object failure, StackTrace stack) async {
           debugPrint(
             'CamPort runtime: connection failed camera=${connectTarget.model ?? connectTarget.displayName}: $failure',
@@ -695,16 +797,27 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
     CameraProfile target,
     int generation, {
     required bool forTransfer,
+    String? expectedIdentity,
   }) async {
     try {
-      return await _connect(target, generation, forTransfer: forTransfer);
+      return await _connect(
+        target,
+        generation,
+        forTransfer: forTransfer,
+        expectedIdentity: expectedIdentity,
+      );
     } on CameraStorageUnavailableException catch (error) {
       debugPrint(
         'CamPort runtime: camera session is ready but storage is empty; retrying once after 2s: $error',
       );
       await Future<void>.delayed(const Duration(seconds: 2));
       if (_closed || generation != _generation) throw StateError('连接已取消');
-      return _connect(target, generation, forTransfer: forTransfer);
+      return _connect(
+        target,
+        generation,
+        forTransfer: forTransfer,
+        expectedIdentity: expectedIdentity,
+      );
     }
   }
 
@@ -712,6 +825,7 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
     CameraProfile target,
     int generation, {
     required bool forTransfer,
+    String? expectedIdentity,
   }) async {
     error = null;
     final host = target.connectionConfiguration['host'] ?? 'unknown';
@@ -760,6 +874,11 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
       if (sessionRegistry.adapterId(result) !=
           sessionRegistry.adapterId(target)) {
         throw StateError('相机适配器标识发生变化，请重新连接');
+      }
+      if (expectedIdentity != null && result.id != expectedIdentity) {
+        throw const CameraIdentityMismatchException(
+          '连接的相机与所选记录不一致，请重新扫码确认。',
+        );
       }
       if (_closed || generation != _generation) throw StateError('连接已取消');
       previousProfile = _profiles[result.id];
@@ -1167,7 +1286,7 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<void> _reconnectLastCamera(CameraProfile saved) async {
     try {
-      await _runConnection((_) => saved);
+      await _runConnection((_) => saved, expectedIdentity: saved.id);
     } catch (_) {
       // The connection flow has already published the failure to the UI.
     }
