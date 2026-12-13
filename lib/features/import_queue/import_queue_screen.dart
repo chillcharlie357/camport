@@ -8,15 +8,21 @@ import '../../app/app_theme.dart';
 import '../../domain/models/transfer_job.dart';
 import '../saved_photo.dart';
 
-String _stateLabel(TransferState state) => switch (state) {
-  TransferState.queued => '待导入',
-  TransferState.connecting => '连接中',
-  TransferState.copying => '传输中',
-  TransferState.interrupted => '已暂停',
-  TransferState.completed => '已完成',
-  TransferState.cancelled => '已取消',
-  TransferState.failed => '失败',
-};
+String _stateLabel(TransferJob job) {
+  if (job.state == TransferState.completed &&
+      job.verification == PublicationStatus.unknown) {
+    return '待核实';
+  }
+  return switch (job.state) {
+    TransferState.queued => '待导入',
+    TransferState.connecting => '连接中',
+    TransferState.copying => '传输中',
+    TransferState.interrupted => '已暂停',
+    TransferState.completed => '已完成',
+    TransferState.cancelled => '已取消',
+    TransferState.failed => '失败',
+  };
+}
 
 /// Durable import queue viewer. Continue/pause drive [AppRuntime.resumeTransfers]
 /// and [AppRuntime.pauseTransfers]; retry and cancel mutate the durable queue
@@ -72,6 +78,15 @@ class _ImportQueueScreenState extends State<ImportQueueScreen> {
     try {
       setState(() => _actionError = null);
       await runtime.queue.cancel(job.id);
+    } catch (error) {
+      if (mounted) setState(() => _actionError = error.toString());
+    }
+  }
+
+  Future<void> _reverify(TransferJob job) async {
+    try {
+      setState(() => _actionError = null);
+      await runtime.queue.reverify(job.id);
     } catch (error) {
       if (mounted) setState(() => _actionError = error.toString());
     }
@@ -152,6 +167,7 @@ class _ImportQueueScreenState extends State<ImportQueueScreen> {
                             job: job,
                             onRetry: _retry,
                             onCancel: _cancel,
+                            onReverify: _reverify,
                             onOpen: _openDetail,
                           );
                         },
@@ -233,12 +249,14 @@ class _JobCard extends StatelessWidget {
     required this.job,
     required this.onRetry,
     required this.onCancel,
+    required this.onReverify,
     required this.onOpen,
   });
 
   final TransferJob job;
   final ValueChanged<TransferJob> onRetry;
   final ValueChanged<TransferJob> onCancel;
+  final ValueChanged<TransferJob> onReverify;
   final ValueChanged<TransferJob> onOpen;
 
   bool get _retryable =>
@@ -251,6 +269,11 @@ class _JobCard extends StatelessWidget {
       job.state == TransferState.connecting ||
       job.state == TransferState.copying ||
       job.state == TransferState.interrupted;
+
+  bool get _reverifiable =>
+      job.isSharedStorage &&
+      (job.state == TransferState.completed ||
+          job.state == TransferState.failed);
 
   @override
   Widget build(BuildContext context) {
@@ -277,9 +300,9 @@ class _JobCard extends StatelessWidget {
                   ),
                   const SizedBox(width: 8),
                   Text(
-                    _stateLabel(job.state),
+                    _stateLabel(job),
                     style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                      color: _stateColor(job.state),
+                      color: _stateColor(job),
                       fontWeight: FontWeight.w600,
                     ),
                   ),
@@ -311,11 +334,17 @@ class _JobCard extends StatelessWidget {
                     ?.copyWith(color: Theme.of(context).colorScheme.error),
               ),
             ],
-            if (_retryable || _cancellable) ...[
+            if (_reverifiable || _retryable || _cancellable) ...[
               const SizedBox(height: 8),
               Row(
                 mainAxisAlignment: MainAxisAlignment.end,
                 children: [
+                  if (_reverifiable)
+                    TextButton(
+                      key: Key('reverify-${job.id}'),
+                      onPressed: () => onReverify(job),
+                      child: const Text('重新核验'),
+                    ),
                   if (_retryable)
                     TextButton(
                       key: Key('retry-${job.id}'),
@@ -392,6 +421,17 @@ class _JobDetailScreen extends StatelessWidget {
     }
   }
 
+  Future<void> _reverify(BuildContext context) async {
+    try {
+      await runtime.queue.reverify(job.id);
+    } catch (error) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('无法重新核验：$error')));
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final canPreview =
@@ -416,7 +456,7 @@ class _JobDetailScreen extends StatelessWidget {
                   ),
                   const SizedBox(height: 8),
                   Text(
-                    '${_stateLabel(job.state)} · ${_formatBytes(job.totalBytes)}',
+                    '${_stateLabel(job)} · ${_formatBytes(job.totalBytes)}',
                   ),
                   if (canPreview) ...[
                     const SizedBox(height: 12),
@@ -424,6 +464,16 @@ class _JobDetailScreen extends StatelessWidget {
                       onPressed: () => _openLocal(context),
                       icon: const Icon(Icons.image_outlined),
                       label: const Text('查看本机照片'),
+                    ),
+                  ],
+                  if (job.isSharedStorage &&
+                      (job.state == TransferState.completed ||
+                          job.state == TransferState.failed)) ...[
+                    const SizedBox(height: 12),
+                    OutlinedButton.icon(
+                      onPressed: () => _reverify(context),
+                      icon: const Icon(Icons.verified_user_outlined),
+                      label: const Text('重新核验'),
                     ),
                   ],
                   const SizedBox(height: 20),
@@ -492,13 +542,19 @@ class _DetailRow extends StatelessWidget {
   }
 }
 
-Color _stateColor(TransferState state) => switch (state) {
-  TransferState.completed => const Color(0xFF2E7D32),
-  TransferState.failed => const Color(0xFFB3261E),
-  TransferState.cancelled => AppTheme.mutedText,
-  TransferState.copying => AppTheme.accent,
-  _ => AppTheme.text,
-};
+Color _stateColor(TransferJob job) {
+  if (job.state == TransferState.completed &&
+      job.verification == PublicationStatus.unknown) {
+    return const Color(0xFFB26A00);
+  }
+  return switch (job.state) {
+    TransferState.completed => const Color(0xFF2E7D32),
+    TransferState.failed => const Color(0xFFB3261E),
+    TransferState.cancelled => AppTheme.mutedText,
+    TransferState.copying => AppTheme.accent,
+    _ => AppTheme.text,
+  };
+}
 
 String _formatBytes(int bytes) {
   if (bytes < 1024) return '$bytes B';

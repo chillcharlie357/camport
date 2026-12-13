@@ -292,6 +292,24 @@ final class TransferQueue extends ChangeNotifier {
     });
   }
 
+  /// Re-checks a shared-storage job's local target only. Never downloads,
+  /// copies, deletes, or overwrites anything. A confirmed completed job stays
+  /// completed unless a concrete missing/length/content mismatch is found; a
+  /// failed historical job recovers to completed only on a content match.
+  Future<TransferJob> reverify(String jobId) async {
+    _checkOpen();
+    await ready;
+    return _exclusive(() async {
+      final job = _job(jobId);
+      if (!job.isSharedStorage) return job;
+      final reconciled = await _reconcile(job);
+      await _save(_with(reconciled));
+      _replace(reconciled);
+      _notify();
+      return reconciled;
+    });
+  }
+
   Future<void> close() => _closing ??= _close();
 
   Future<void> _close() async {
@@ -663,15 +681,13 @@ final class TransferQueue extends ChangeNotifier {
             ));
           }
           if (check.status == PublicationStatus.unknown) {
-            return _unconfirmed(job);
+            return _unconfirmed(job, check.reason);
           }
           if (job.state == TransferState.completed) {
             return job.copyWith(
               state: TransferState.failed,
               publishState: PublishState.pending,
-              lastError: check.status == PublicationStatus.missing
-                  ? '已导入的原片已找不到'
-                  : '本机文件大小与导入时不符',
+              lastError: _verificationFailureReason(check),
             );
           }
         } else if (await target.isPublished(job)) {
@@ -688,6 +704,24 @@ final class TransferQueue extends ChangeNotifier {
           );
         }
         target.releaseReservation(job);
+      }
+      if (job.isSharedStorage &&
+          job.state == TransferState.failed &&
+          job.publishState == PublishState.pending &&
+          job.checksum != null &&
+          target is SharedImportDestination) {
+        final check = await target.verifyContent(job);
+        job = job.copyWith(verification: check.status);
+        if (check.status == PublicationStatus.matched) {
+          return await _published(job.copyWith(
+            mediaStoreUri: check.mediaStoreUri,
+            clearMediaStoreUri: check.mediaStoreUri == null,
+          ));
+        }
+        return job.copyWith(
+          state: TransferState.failed,
+          lastError: _verificationFailureReason(check),
+        );
       }
       final partialLength = await _partialLength(job);
       if (job.publishState == PublishState.verified &&
@@ -717,7 +751,7 @@ final class TransferQueue extends ChangeNotifier {
       );
     } catch (error) {
       if (job.isSharedStorage && (job.state == TransferState.completed || job.commitPending)) {
-        return _unconfirmed(job);
+        return _unconfirmed(job, _describe(error));
       }
       // Retain uncertain publication intent until the target can be queried.
       return job.copyWith(
@@ -730,11 +764,22 @@ final class TransferQueue extends ChangeNotifier {
     }
   }
 
-  TransferJob _unconfirmed(TransferJob job) => job.copyWith(
+  TransferJob _unconfirmed(TransferJob job, [String? reason]) => job.copyWith(
     verification: PublicationStatus.unknown,
     state: job.commitPending ? TransferState.failed : job.state,
-    lastError: '暂时无法核实共享存储中的原片',
+    lastError: reason ?? '暂时无法核实共享存储中的原片',
   );
+
+  static String _verificationFailureReason(PublicationCheck check) =>
+      switch (check.status) {
+        PublicationStatus.missing => '已导入的原片已找不到',
+        PublicationStatus.lengthMismatch => '本机文件大小与导入时不符',
+        PublicationStatus.contentMismatch => '本机文件内容与导入时不一致',
+        PublicationStatus.unknown =>
+          check.reason ?? '暂时无法核实共享存储中的原片',
+        PublicationStatus.matched =>
+          throw StateError('A matched publication is not a failure'),
+      };
 
   Future<void> _load() async {
     await directory.create(recursive: true);
