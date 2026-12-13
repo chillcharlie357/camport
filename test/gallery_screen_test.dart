@@ -1,10 +1,12 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:camport/app/app_theme.dart';
 import 'package:camport/data/adapters/fixture_camera_adapter.dart';
 import 'package:camport/data/local/gallery_preferences.dart';
+import 'package:camport/domain/ports/import_destination.dart';
 import 'package:camport/features/gallery/gallery_screen.dart';
 import 'package:camport/domain/ports/camera_adapter.dart';
 import 'package:camport/domain/models/camera_page.dart';
@@ -20,7 +22,9 @@ Future<GalleryPreferences> openGallery(
   double textScale = 1,
   CameraAdapter? adapter,
   String? cameraName,
-  Future<void> Function(List<CameraFile>)? onImport,
+  Future<void> Function(List<CameraFile>, ImportDestination)? onImport,
+  ImportDestination Function(String kind)? resolveDestination,
+  bool hasSharedStorage = false,
 }) async {
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1;
@@ -43,6 +47,9 @@ Future<GalleryPreferences> openGallery(
         preferences: prefs,
         cameraName: cameraName,
         onImport: onImport,
+        resolveDestination:
+            resolveDestination ?? (_) => PrivateImportDestination(Directory.systemTemp),
+        hasSharedStorage: hasSharedStorage,
       ),
     ),
   );
@@ -320,6 +327,38 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('preview-raw-1')));
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('import dialog offers Downloads when shared storage is available', (
+    tester,
+  ) async {
+    final adapter = ListingAdapter([dated('photo', 12)]);
+    final chosen = <String>[];
+    final imported = <String>[];
+    await openGallery(
+      tester,
+      adapter: adapter,
+      cameraName: '相机',
+      hasSharedStorage: true,
+      resolveDestination: (kind) {
+        chosen.add(kind);
+        return PrivateImportDestination(Directory.systemTemp);
+      },
+      onImport: (files, _) async {
+        imported.addAll(files.map((file) => file.id));
+      },
+    );
+    await tester.tap(find.byKey(const ValueKey('preview-photo')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('导入此 JPEG 文件'));
+    await tester.pumpAndSettle();
+    expect(find.text('保存位置'), findsOneWidget);
+    await tester.tap(find.text('Downloads'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('加入导入队列'));
+    await tester.pumpAndSettle();
+    expect(chosen, ['downloads']);
+    expect(imported, hasLength(1));
   });
 }
 

@@ -745,6 +745,20 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
     );
   }
 
+  /// Destination for a chosen kind ('pictures' or 'downloads'). Falls back to
+  /// the private import directory when shared storage is unavailable.
+  ImportDestination importDestination(String kind) {
+    final root = sharedStorageRoot;
+    if (root == null) return PrivateImportDestination(importDirectory);
+    return SharedStorageImportDestination(
+      kind: kind,
+      storageRoot: root,
+      backend: sharedStorageBackend,
+    );
+  }
+
+  bool get hasSharedStorage => sharedStorageRoot != null;
+
   Future<void> importFiles(
     String cameraId,
     List<CameraFile> files, {

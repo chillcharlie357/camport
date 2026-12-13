@@ -183,7 +183,7 @@ void main() {
         tester,
         adapter: adapter,
         cameraName: '相机',
-        onImport: (_) async {},
+        onImport: (_, _) async {},
       );
       await tester.tap(find.byKey(const ValueKey('preview-raw')));
       await tester.pumpAndSettle();
@@ -218,7 +218,8 @@ void main() {
         tester,
         adapter: adapter,
         cameraName: '相机',
-        onImport: (files) async => imports.addAll(files.map((file) => file.id)),
+        onImport: (files, _) async =>
+            imports.addAll(files.map((file) => file.id)),
       );
       await tester.tap(find.byKey(const ValueKey('preview-raw')));
       await tester.pumpAndSettle();

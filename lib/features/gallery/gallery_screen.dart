@@ -2,9 +2,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 
 import '../../app/app_theme.dart';
+import '../../data/local/shared_storage.dart';
 import '../../data/local/gallery_preferences.dart';
 import '../../data/local/thumbnail_disk_cache.dart';
 import '../../domain/models/camera_file.dart';
+import '../../domain/ports/import_destination.dart';
 import '../../domain/ports/camera_adapter.dart';
 import '../../domain/ports/raw_preview_source.dart';
 import '../../domain/models/gallery_entry.dart';
@@ -29,6 +31,8 @@ class GalleryScreen extends StatefulWidget {
     this.isTransferring,
     this.isConnected,
     this.connectionEpoch,
+    this.resolveDestination,
+    this.hasSharedStorage = false,
     super.key,
   });
 
@@ -38,7 +42,9 @@ class GalleryScreen extends StatefulWidget {
   final String? cameraId;
   final ThumbnailDiskCache? diskCache;
   final String? cacheNamespace;
-  final Future<void> Function(List<CameraFile>)? onImport;
+  final Future<void> Function(List<CameraFile>, ImportDestination)? onImport;
+  final ImportDestination Function(String kind)? resolveDestination;
+  final bool hasSharedStorage;
   final VoidCallback? onOpenQueue;
   final Listenable? activity;
   final bool Function()? isTransferring;
@@ -172,29 +178,20 @@ class _GalleryScreenState extends State<GalleryScreen> {
       counts.update(file.format, (value) => value + 1, ifAbsent: () => 1);
     }
     try {
-      final confirmed = await showDialog<bool>(
+      final choice = await showDialog<_ImportChoice>(
         context: context,
-        builder: (dialogContext) => AlertDialog(
-          title: Text('导入 ${files.length} 个原始文件？'),
-          content: Text(
-            counts.entries
-                .map((item) => '${cameraFormatLabel(item.key)} ${item.value} 个')
-                .join(' · '),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(dialogContext).pop(false),
-              child: const Text('取消'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.of(dialogContext).pop(true),
-              child: const Text('加入导入队列'),
-            ),
-          ],
+        builder: (dialogContext) => _ImportDialog(
+          files: files,
+          counts: counts,
+          hasSharedStorage: widget.hasSharedStorage,
         ),
       );
-      if (!mounted || confirmed != true) return;
-      await action(files);
+      if (!mounted || choice == null) return;
+      final target = widget.resolveDestination?.call(choice.kind);
+      if (target == null) {
+        throw StateError('缺少保存目标，无法导入');
+      }
+      await action(files, target);
       if (!mounted) return;
       if (files.length == _controller.selectedCount &&
           files.every(_controller.isSelected)) {
@@ -509,6 +506,86 @@ class _GalleryScreenState extends State<GalleryScreen> {
           );
         }, childCount: entries.length),
       ),
+    );
+  }
+}
+
+class _ImportChoice {
+  const _ImportChoice(this.kind);
+  final String kind;
+}
+
+class _ImportDialog extends StatefulWidget {
+  const _ImportDialog({
+    required this.files,
+    required this.counts,
+    required this.hasSharedStorage,
+  });
+
+  final List<CameraFile> files;
+  final Map<CameraFileFormat, int> counts;
+  final bool hasSharedStorage;
+
+  @override
+  State<_ImportDialog> createState() => _ImportDialogState();
+}
+
+class _ImportDialogState extends State<_ImportDialog> {
+  String _kind = SharedStorageImportDestination.pictures;
+
+  @override
+  Widget build(BuildContext context) {
+    final summary = widget.counts.entries
+        .map((item) => '${cameraFormatLabel(item.key)} ${item.value} 个')
+        .join(' · ');
+    return AlertDialog(
+      title: Text('导入 ${widget.files.length} 个原始文件？'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(summary),
+          if (widget.hasSharedStorage) ...[
+            const SizedBox(height: 16),
+            Text('保存位置', style: Theme.of(context).textTheme.labelLarge),
+            const SizedBox(height: 8),
+            SegmentedButton<String>(
+              segments: const [
+                ButtonSegment(
+                  value: SharedStorageImportDestination.pictures,
+                  label: Text('Pictures'),
+                  icon: Icon(Icons.photo_library_outlined, size: 18),
+                ),
+                ButtonSegment(
+                  value: SharedStorageImportDestination.downloads,
+                  label: Text('Downloads'),
+                  icon: Icon(Icons.download_outlined, size: 18),
+                ),
+              ],
+              selected: {_kind},
+              onSelectionChanged: (selection) =>
+                  setState(() => _kind = selection.first),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              _kind == SharedStorageImportDestination.pictures
+                  ? 'Pictures/CamPort · 相册可显示支持的格式'
+                  : 'Downloads/CamPort · 文件管理器可找到，RAW 可能不在相册预览',
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+          ],
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.of(context).pop(_ImportChoice(_kind)),
+          child: const Text('加入导入队列'),
+        ),
+      ],
     );
   }
 }
