@@ -1,0 +1,217 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:camport/domain/models/camera_file.dart';
+import 'package:camport/features/gallery/preview_import_result.dart';
+
+import 'gallery_screen_test.dart' show openFilters, openGallery;
+import 'gallery_thumbnail_test.dart' show ThumbnailListingAdapter;
+import 'orientation_fixtures.dart' show portraitJpeg;
+
+CameraFile photo(String id, String name, {int megabytes = 1}) => CameraFile(
+  id: id,
+  name: name,
+  extension: name.split('.').last,
+  format: CameraFileFormat.fromFileName(name),
+  byteLength: megabytes * 1024 * 1024,
+  thumbnailKey: '$id-v1',
+);
+
+Future<void> swipe(WidgetTester tester, double distance) async {
+  await tester.dragFrom(const Offset(195, 300), Offset(distance, 0));
+  await tester.pumpAndSettle();
+}
+
+void main() {
+  testWidgets('merged card lists its members and total size before import', (
+    tester,
+  ) async {
+    final camera = ThumbnailListingAdapter();
+    camera.files
+      ..clear()
+      ..addAll([
+        photo('raw', 'PAIR.ARW', megabytes: 24),
+        photo('jpeg', 'PAIR.JPG', megabytes: 5),
+      ]);
+    await openGallery(
+      tester,
+      adapter: camera,
+      cameraName: '相机',
+      onImportForView: (_) async => PreviewImportResult.empty,
+    );
+    await tester.tap(find.byKey(const ValueKey('preview-raw')));
+    await tester.pumpAndSettle();
+    expect(find.text('将保存 2 个文件 · 合计 29.0 MB'), findsOneWidget);
+    expect(find.text('RAW · 24.0 MB'), findsOneWidget);
+    expect(find.text('JPEG · 5.0 MB'), findsOneWidget);
+    expect(find.widgetWithText(OutlinedButton, 'PAIR.ARW'), findsOneWidget);
+    expect(find.widgetWithText(OutlinedButton, 'PAIR.JPG'), findsOneWidget);
+    expect(camera.originalRequests, 0);
+  });
+
+  testWidgets('single-format filter imports only the visible member', (
+    tester,
+  ) async {
+    final camera = ThumbnailListingAdapter();
+    camera.files
+      ..clear()
+      ..addAll([
+        photo('raw', 'PAIR.ARW', megabytes: 24),
+        photo('jpeg', 'PAIR.JPG', megabytes: 5),
+      ]);
+    final imported = <String>[];
+    await openGallery(
+      tester,
+      adapter: camera,
+      cameraName: '相机',
+      onImportForView: (files) async {
+        imported.addAll(files.map((file) => file.id));
+        return PreviewImportResult.empty;
+      },
+    );
+    await openFilters(tester);
+    await tester.tap(find.text('JPEG'));
+    await tester.tap(find.byTooltip('关闭筛选'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('preview-jpeg')));
+    await tester.pumpAndSettle();
+    expect(find.text('将保存 1 个文件 · 合计 5.0 MB'), findsOneWidget);
+    await tester.ensureVisible(find.text('查看并保存原图'));
+    await tester.tap(find.text('查看并保存原图'));
+    await tester.pumpAndSettle();
+    expect(imported, ['jpeg']);
+  });
+
+  testWidgets('merged card shows each member its own save result', (
+    tester,
+  ) async {
+    final camera = ThumbnailListingAdapter();
+    camera.files
+      ..clear()
+      ..addAll([
+        photo('raw', 'PAIR.ARW', megabytes: 24),
+        photo('jpeg', 'PAIR.JPG', megabytes: 5),
+      ]);
+    final saved = File(
+      '${Directory.systemTemp.path}/camport-pair-${DateTime.now().microsecondsSinceEpoch}.jpg',
+    )..writeAsBytesSync(portraitJpeg());
+    addTearDown(() => saved.deleteSync());
+    await openGallery(
+      tester,
+      adapter: camera,
+      cameraName: '相机',
+      onImportForView: (_) async => PreviewImportResult(
+        completed: {'jpeg': saved.path},
+        queued: ['raw'],
+        failed: const {},
+      ),
+    );
+    await tester.tap(find.byKey(const ValueKey('preview-raw')));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('查看并保存原图'));
+    await tester.tap(find.text('查看并保存原图'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('saved-original-image')), findsOneWidget);
+    expect(find.text('已保存原片'), findsOneWidget);
+
+    await tester.tap(find.widgetWithText(OutlinedButton, 'PAIR.ARW'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('saved-original-image')), findsNothing);
+    expect(find.text('已加入导入队列 · 继续传输中'), findsOneWidget);
+    expect(find.text('RAW · 24.0 MB · 排队中'), findsOneWidget);
+
+    await tester.tap(find.widgetWithText(OutlinedButton, 'PAIR.JPG'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('saved-original-image')), findsOneWidget);
+  });
+
+  testWidgets('merged card never masquerades a RAW failure as the saved JPEG', (
+    tester,
+  ) async {
+    final camera = ThumbnailListingAdapter();
+    camera.files
+      ..clear()
+      ..addAll([
+        photo('raw', 'PAIR.ARW', megabytes: 24),
+        photo('jpeg', 'PAIR.JPG', megabytes: 5),
+      ]);
+    final saved = File(
+      '${Directory.systemTemp.path}/camport-fail-${DateTime.now().microsecondsSinceEpoch}.jpg',
+    )..writeAsBytesSync(portraitJpeg());
+    addTearDown(() => saved.deleteSync());
+    await openGallery(
+      tester,
+      adapter: camera,
+      cameraName: '相机',
+      onImportForView: (_) async => PreviewImportResult(
+        completed: {'jpeg': saved.path},
+        queued: const [],
+        failed: {'raw': 'RAW 来源不可用'},
+      ),
+    );
+    await tester.tap(find.byKey(const ValueKey('preview-raw')));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('查看并保存原图'));
+    await tester.tap(find.text('查看并保存原图'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('saved-original-image')), findsOneWidget);
+    expect(find.text('已保存原片'), findsOneWidget);
+
+    await tester.tap(find.widgetWithText(OutlinedButton, 'PAIR.ARW'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('saved-original-image')), findsNothing);
+    expect(find.text('导入失败：RAW 来源不可用'), findsOneWidget);
+    expect(find.text('RAW · 24.0 MB · 失败'), findsOneWidget);
+  });
+
+  testWidgets('late save result never overwrites the current card', (
+    tester,
+  ) async {
+    final camera = ThumbnailListingAdapter();
+    camera.files
+      ..clear()
+      ..addAll([
+        photo('a', 'A.JPG', megabytes: 2),
+        photo('b', 'B.JPG', megabytes: 3),
+      ]);
+    final gate = Completer<PreviewImportResult>();
+    final savedA = File(
+      '${Directory.systemTemp.path}/camport-a-${DateTime.now().microsecondsSinceEpoch}.jpg',
+    )..writeAsBytesSync(portraitJpeg());
+    addTearDown(() => savedA.deleteSync());
+    await openGallery(
+      tester,
+      adapter: camera,
+      cameraName: '相机',
+      onImportForView: (files) {
+        if (files.any((file) => file.id == 'a')) return gate.future;
+        return Future.value(PreviewImportResult.empty);
+      },
+    );
+    await tester.tap(find.byKey(const ValueKey('preview-a')));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('查看并保存原图'));
+    await tester.tap(find.text('查看并保存原图'));
+    await tester.pump();
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+
+    await swipe(tester, -280);
+    expect(find.text('2 / 2'), findsOneWidget);
+    gate.complete(
+      PreviewImportResult(
+        completed: {'a': savedA.path},
+        queued: const [],
+        failed: const {},
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('saved-original-image')), findsNothing);
+    expect(find.bySemanticsLabel('B.JPG 缩略图'), findsOneWidget);
+
+    await swipe(tester, 280);
+    expect(find.text('1 / 2'), findsOneWidget);
+    expect(find.byKey(const ValueKey('saved-original-image')), findsOneWidget);
+  });
+}

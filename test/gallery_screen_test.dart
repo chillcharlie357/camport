@@ -8,6 +8,7 @@ import 'package:camport/data/adapters/fixture_camera_adapter.dart';
 import 'package:camport/data/local/gallery_preferences.dart';
 import 'package:camport/domain/ports/import_destination.dart';
 import 'package:camport/features/gallery/gallery_screen.dart';
+import 'package:camport/features/gallery/preview_import_result.dart';
 import 'package:camport/domain/ports/camera_adapter.dart';
 import 'package:camport/domain/models/camera_page.dart';
 import 'package:camport/domain/models/camera_file.dart';
@@ -23,7 +24,7 @@ Future<GalleryPreferences> openGallery(
   CameraAdapter? adapter,
   String? cameraName,
   Future<void> Function(List<CameraFile>, ImportDestination)? onImport,
-  Future<String?> Function(List<CameraFile>)? onImportForView,
+  Future<PreviewImportResult> Function(List<CameraFile>)? onImportForView,
   ImportDestination Function(String kind)? resolveDestination,
   bool hasSharedStorage = false,
 }) async {

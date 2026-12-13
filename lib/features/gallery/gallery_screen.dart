@@ -15,6 +15,7 @@ import 'format_filter_row.dart';
 import 'gallery_controller.dart';
 import 'gallery_date_controls.dart';
 import 'photo_preview_screen.dart';
+import 'preview_import_result.dart';
 import 'thumbnail_repository.dart';
 
 class GalleryScreen extends StatefulWidget {
@@ -46,7 +47,7 @@ class GalleryScreen extends StatefulWidget {
   final Future<void> Function(List<CameraFile>, ImportDestination)? onImport;
   final ImportDestination Function(String kind)? resolveDestination;
   final bool hasSharedStorage;
-  final Future<String?> Function(List<CameraFile>)? onImportForView;
+  final Future<PreviewImportResult> Function(List<CameraFile>)? onImportForView;
   final VoidCallback? onOpenQueue;
   final Listenable? activity;
   final bool Function()? isTransferring;

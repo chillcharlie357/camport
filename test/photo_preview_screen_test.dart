@@ -1,5 +1,6 @@
 import 'package:camport/data/local/gallery_preferences.dart';
 import 'package:camport/domain/models/camera_file.dart';
+import 'package:camport/features/gallery/preview_import_result.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -24,7 +25,7 @@ void main() {
       cameraName: '相机',
       onImportForView: (files) async {
         imported.addAll(files.map((file) => file.id));
-        return null;
+        return PreviewImportResult.empty;
       },
     );
     expect(camera.requests, isNot(contains('10')));
@@ -57,7 +58,7 @@ void main() {
       tester,
       adapter: camera,
       cameraName: '相机',
-      onImportForView: (_) async => null,
+      onImportForView: (_) async => PreviewImportResult.empty,
     );
     await tester.tap(find.byKey(const ValueKey('preview-raw')));
     await tester.pumpAndSettle();
