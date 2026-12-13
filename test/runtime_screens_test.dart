@@ -295,6 +295,14 @@ void main() {
             !runtime.queue.isRunning,
       );
       expect(find.textContaining('测试来源暂不可用'), findsOneWidget);
+      await tester.tap(find.text('DSC_0001.ARW'));
+      await tester.pumpAndSettle();
+      expect(find.text('应用私有目录'), findsOneWidget);
+      expect(find.text('未发布'), findsOneWidget);
+      expect(find.text('最近错误'), findsOneWidget);
+      expect(find.textContaining('测试来源暂不可用'), findsOneWidget);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
       source.mode = SourceMode.complete;
       await tester.runAsync(
         () => runtime.queue.retry(runtime.queue.jobs.first.id),
@@ -313,6 +321,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('本机 SHA-256'), findsOneWidget);
       expect(find.text(job.checksum!), findsOneWidget);
+      expect(find.text('已发布'), findsOneWidget);
       expect(find.text(job.destinationPath), findsOneWidget);
       expect(
         await tester.runAsync(() => File(job.destinationPath).readAsBytes()),
