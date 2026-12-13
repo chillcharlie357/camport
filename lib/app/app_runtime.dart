@@ -24,6 +24,7 @@ import '../domain/ports/import_destination.dart';
 import '../domain/ports/raw_preview_source.dart';
 import '../domain/ports/versioned_thumbnail_source.dart';
 import '../features/import_queue/transfer_queue.dart';
+import '../features/gallery/preview_import_result.dart';
 import '../platform/camera_credential_store.dart';
 import '../platform/transfer_background.dart';
 
@@ -941,15 +942,15 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
-  /// Imports the given files (viewable JPEG/PNG first) and returns the local
-  /// path of the first viewable original once it completes. The remaining
-  /// members stay in the queue. Returns null when nothing completed.
-  Future<String?> importForPreview(
+  /// Imports the given files (viewable JPEG/PNG first) and resolves once the
+  /// first viewable original reaches a terminal state. The remaining members
+  /// stay in the queue and are reported as still queued.
+  Future<PreviewImportResult> importForPreview(
     String cameraId,
     List<CameraFile> files, {
     ImportDestination? target,
   }) async {
-    if (files.isEmpty) return null;
+    if (files.isEmpty) return PreviewImportResult.empty;
     final resolved = target ?? _defaultImportDestination();
     final added = <TransferJob>[];
     // _importBatches orders viewable files first, so the first viewable job
@@ -963,30 +964,48 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
         ),
       );
     }
-    if (added.isEmpty) return null;
+    if (added.isEmpty) return PreviewImportResult.empty;
     try {
       await resumeTransfers();
     } catch (failure) {
       error = failure;
       _notify();
     }
-    TransferJob viewable;
     for (final job in added) {
       if (_isViewable(job.fileName)) {
-        viewable = job;
-        final done = await _awaitJob(viewable.id);
-        if (done.state == TransferState.completed) {
-          return done.destinationPath;
-        }
-        return null;
+        await _awaitJob(job.id);
+        return _previewResult(added);
       }
     }
-    // No viewable member; return the first completed job's path if any.
-    for (final job in added) {
-      final done = await _awaitJob(job.id);
-      if (done.state == TransferState.completed) return done.destinationPath;
+    // No viewable member; resolve once the first transfer settles.
+    await _awaitJob(added.first.id);
+    return _previewResult(added);
+  }
+
+  PreviewImportResult _previewResult(List<TransferJob> added) {
+    final completed = <String, String>{};
+    final queued = <String>[];
+    final failed = <String, String>{};
+    for (final snapshot in added) {
+      final job = _jobById(snapshot.id) ?? snapshot;
+      switch (job.state) {
+        case TransferState.completed:
+          completed[job.cameraFileId] = job.destinationPath;
+        case TransferState.failed:
+        case TransferState.cancelled:
+          failed[job.cameraFileId] = job.lastError ?? '导入失败';
+        case TransferState.queued:
+        case TransferState.connecting:
+        case TransferState.copying:
+        case TransferState.interrupted:
+          queued.add(job.cameraFileId);
+      }
     }
-    return null;
+    return PreviewImportResult(
+      completed: Map.unmodifiable(completed),
+      queued: List.unmodifiable(queued),
+      failed: Map.unmodifiable(failed),
+    );
   }
 
   /// Android MediaStore forbids non-image files (RAW, MP4, …) in the
@@ -996,14 +1015,14 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
     ImportDestination target,
     List<CameraFile> files,
   ) {
-    if (target is! SharedStorageImportDestination ||
-        target.kind != SharedStorageImportDestination.pictures) {
-      return [(files, target)];
-    }
     final viewable = <CameraFile>[];
     final others = <CameraFile>[];
     for (final file in files) {
       (_isViewable(file.name) ? viewable : others).add(file);
+    }
+    if (target is! SharedStorageImportDestination ||
+        target.kind != SharedStorageImportDestination.pictures) {
+      return [([...viewable, ...others], target)];
     }
     return [
       if (viewable.isNotEmpty) (viewable, target),

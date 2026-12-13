@@ -59,6 +59,33 @@ class RuntimeSource implements CameraAdapter {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
+class PartialSource implements CameraAdapter {
+  final jpegBytes = List<int>.generate(2048, (i) => i % 251);
+  final rawBytes = List<int>.generate(4096, (i) => (i * 7) % 253);
+  bool rawFails = false;
+  final downloads = <String>[];
+
+  @override
+  Stream<TransferProgress> downloadOriginal(
+    String id,
+    String destination,
+  ) async* {
+    downloads.add(id);
+    if (id.contains('raw') && rawFails) {
+      throw StateError('RAW 来源不可用');
+    }
+    final bytes = id.contains('raw') ? rawBytes : jpegBytes;
+    await File(destination).writeAsBytes(bytes, flush: true);
+    yield TransferProgress(
+      bytesTransferred: bytes.length,
+      totalBytes: bytes.length,
+    );
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 class InterruptedPublishDestination implements ImportDestination {
   InterruptedPublishDestination(this.directory);
 
@@ -300,10 +327,12 @@ void main() {
         byteLength: 4096,
         thumbnailKey: 'jpeg-v1',
       );
-      final path = await runtime.importForPreview('camera-1', [raw, jpeg]);
+      final result = await runtime.importForPreview('camera-1', [raw, jpeg]);
+      final path = result.pathFor('1:jpeg');
       expect(path, isNotNull);
       expect(path, endsWith('.JPG'));
       expect(await File(path!).readAsBytes(), source.bytes);
+      expect(result.completed, isNot(contains('1:raw')));
       for (
         var i = 0;
         i < 1000 &&
@@ -412,8 +441,9 @@ void main() {
       format: CameraFileFormat.jpeg,
       byteLength: 4096,
     );
-    final path = await runtime.importForPreview('camera-1', [jpeg]);
-    final moved = await File(path!).rename('${storage.root}/renamed.jpg');
+    final result = await runtime.importForPreview('camera-1', [jpeg]);
+    final path = result.pathFor('jpeg')!;
+    final moved = await File(path).rename('${storage.root}/renamed.jpg');
     storage.entries[storage.entries.keys.single] = moved.path;
     await File(path).writeAsBytes([7]);
     await reopen(null, storage: storage, offline: true);
@@ -515,7 +545,8 @@ void main() {
       );
       await shared.ready;
       addTearDown(shared.close);
-      final path = await shared.importForPreview('camera-1', [file, jpeg]);
+      final result = await shared.importForPreview('camera-1', [file, jpeg]);
+      final path = result.pathFor('1:jpeg2');
       expect(path, isNotNull);
       expect(path, contains('/Pictures/CamPort/'));
       expect(path, endsWith('.JPG'));
@@ -538,6 +569,65 @@ void main() {
             .destinationPath,
         contains('/Download/CamPort/'),
       );
+    },
+  );
+
+  test(
+    'merged preview imports the whole group JPEG first and isolates a RAW failure',
+    () async {
+      final source = PartialSource()..rawFails = true;
+      final partial = AppRuntime(
+        supportDirectory: Directory('${root.path}/state-partial'),
+        cacheDirectory: Directory('${root.path}/cache-partial'),
+        importDirectory: Directory('${root.path}/imports-partial'),
+        background: RuntimeBackground(),
+        resolveAdapter: (_) async => source,
+      );
+      await partial.ready;
+      addTearDown(partial.close);
+      final raw = CameraFile(
+        id: '1:raw',
+        name: 'DSC_0001.ARW',
+        extension: 'ARW',
+        format: CameraFileFormat.raw,
+        byteLength: source.rawBytes.length,
+        thumbnailKey: 'raw-v1',
+      );
+      final jpeg = CameraFile(
+        id: '1:jpeg',
+        name: 'DSC_0001.JPG',
+        extension: 'JPG',
+        format: CameraFileFormat.jpeg,
+        byteLength: source.jpegBytes.length,
+        thumbnailKey: 'jpeg-v1',
+      );
+      final result = await partial.importForPreview('camera-1', [raw, jpeg]);
+      final path = result.pathFor('1:jpeg');
+      expect(path, isNotNull);
+      expect(await File(path!).readAsBytes(), source.jpegBytes);
+      expect(result.completed, isNot(contains('1:raw')));
+      expect(result.queued, contains('1:raw'));
+
+      for (
+        var i = 0;
+        i < 1000 &&
+            partial.queue.jobs.any(
+              (j) =>
+                  j.state != TransferState.completed &&
+                  j.state != TransferState.failed,
+            );
+        i++
+      ) {
+        await Future<void>.delayed(const Duration(milliseconds: 2));
+      }
+      final jobs = partial.queue.jobs;
+      final jpegJob = jobs.firstWhere((j) => j.fileName.endsWith('.JPG'));
+      final rawJob = jobs.firstWhere((j) => j.fileName.endsWith('.ARW'));
+      expect(jpegJob.state, TransferState.completed);
+      expect(rawJob.state, TransferState.failed);
+      expect(rawJob.lastError, contains('RAW 来源不可用'));
+      expect(await File(jpegJob.destinationPath).readAsBytes(), source.jpegBytes);
+      expect(source.downloads, ['1:jpeg', '1:raw']);
     },
   );
 

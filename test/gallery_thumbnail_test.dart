@@ -9,6 +9,7 @@ import 'package:camport/domain/models/camera_file.dart';
 import 'package:camport/domain/models/camera_page.dart';
 import 'package:camport/domain/models/transfer_progress.dart';
 import 'package:camport/domain/ports/raw_preview_source.dart';
+import 'package:camport/features/gallery/preview_import_result.dart';
 import 'package:image/image.dart' as img;
 
 import 'gallery_screen_test.dart' show openFilters, openGallery;
@@ -280,7 +281,7 @@ void main() {
         tester,
         adapter: adapter,
         cameraName: '相机',
-        onImportForView: (_) async => null,
+        onImportForView: (_) async => PreviewImportResult.empty,
       );
       await tester.tap(find.byKey(const ValueKey('preview-raw')));
       await tester.pumpAndSettle();
@@ -317,7 +318,7 @@ void main() {
         cameraName: '相机',
         onImportForView: (files) async {
           imports.addAll(files.map((file) => file.id));
-          return null;
+          return PreviewImportResult.empty;
         },
       );
       await tester.tap(find.byKey(const ValueKey('preview-raw')));
@@ -348,7 +349,11 @@ void main() {
         cameraName: '相机',
         onImportForView: (files) async {
           imported.addAll(files.map((file) => file.id));
-          return saved.path;
+          return PreviewImportResult(
+            completed: {'jpeg': saved.path},
+            queued: ['raw'],
+            failed: const {},
+          );
         },
       );
       await tester.tap(find.byKey(const ValueKey('preview-raw')));

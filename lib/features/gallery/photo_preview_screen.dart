@@ -10,6 +10,7 @@ import '../saved_photo.dart';
 import 'camera_thumbnail.dart';
 import 'format_filter_row.dart';
 import 'gallery_controller.dart';
+import 'preview_import_result.dart';
 import 'thumbnail_repository.dart';
 
 class PhotoPreviewScreen extends StatefulWidget {
@@ -27,7 +28,7 @@ class PhotoPreviewScreen extends StatefulWidget {
   final ThumbnailRepository thumbnails;
   final RawPreviewSource? rawPreviews;
   final bool isDemo;
-  final Future<String?> Function(List<CameraFile>)? onImport;
+  final Future<PreviewImportResult> Function(List<CameraFile>)? onImport;
 
   @override
   State<PhotoPreviewScreen> createState() => _PhotoPreviewScreenState();
@@ -46,9 +47,7 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
   RawPreview? _rawPreview;
   bool _rawPreviewLoading = false;
   int _previewGeneration = 0;
-  String? _savedPath;
-  String? _saveError;
-  bool _saving = false;
+  final Map<String, _MemberSaveState> _saveStates = {};
 
   @override
   void initState() {
@@ -121,9 +120,6 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
     final generation = ++_previewGeneration;
     setState(() {
       _memberId = file.id;
-      _savedPath = null;
-      _saveError = null;
-      _saving = false;
       _rawPreview = null;
       _rawPreviewLoading =
           file.format == CameraFileFormat.raw && widget.rawPreviews != null;
@@ -167,8 +163,11 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
   }
 
   Widget _image(CameraFile file) {
-    final saved = _savedPath;
-    if (saved != null) {
+    final state = _saveStates[file.id];
+    final saved = state?.path;
+    if (_isViewable(file) &&
+        state?.status == _SaveStatus.saved &&
+        saved != null) {
       return SavedPhoto.file(
         File(saved),
         key: const ValueKey('saved-original-image'),
@@ -206,33 +205,61 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
     );
   }
 
-  bool _hasViewableMember(List<CameraFile> members) => members.any(
-    (file) =>
-        file.format == CameraFileFormat.jpeg ||
-        file.format == CameraFileFormat.png,
-  );
+  bool _isViewable(CameraFile file) =>
+      file.format == CameraFileFormat.jpeg ||
+      file.format == CameraFileFormat.png;
+
+  bool _hasViewableMember(List<CameraFile> members) => members.any(_isViewable);
 
   Future<void> _saveOriginal(List<CameraFile> members) async {
-    if (_saving) return;
-    final generation = _previewGeneration;
-    setState(() {
-      _saving = true;
-      _saveError = null;
-    });
+    if (members.any(
+      (file) => _saveStates[file.id]?.status == _SaveStatus.saving,
+    )) {
+      return;
+    }
+    for (final file in members) {
+      (_saveStates[file.id] ??= _MemberSaveState())
+        ..status = _SaveStatus.saving
+        ..error = null;
+    }
+    setState(() {});
     try {
-      final path = await widget.onImport!(members);
-      if (!mounted || generation != _previewGeneration) return;
-      setState(() {
-        _saving = false;
-        // Only viewable formats render as a full-resolution image.
-        if (_hasViewableMember(members) && path != null) _savedPath = path;
-      });
+      final result = await widget.onImport!(members);
+      if (!mounted) return;
+      _applyImportResult(members, result);
     } catch (error) {
-      if (!mounted || generation != _previewGeneration) return;
-      setState(() {
-        _saving = false;
-        _saveError = '$error';
-      });
+      if (!mounted) return;
+      for (final file in members) {
+        (_saveStates[file.id] ??= _MemberSaveState())
+          ..status = _SaveStatus.failed
+          ..path = null
+          ..error = '$error';
+      }
+    }
+    setState(() {});
+  }
+
+  void _applyImportResult(
+    List<CameraFile> members,
+    PreviewImportResult result,
+  ) {
+    for (final file in members) {
+      final state = _saveStates[file.id] ??= _MemberSaveState();
+      if (result.completed.containsKey(file.id)) {
+        state
+          ..status = _SaveStatus.saved
+          ..path = result.completed[file.id]
+          ..error = null;
+      } else if (result.failed.containsKey(file.id)) {
+        state
+          ..status = _SaveStatus.failed
+          ..path = null
+          ..error = result.failed[file.id];
+      } else {
+        state
+          ..status = _SaveStatus.queued
+          ..error = null;
+      }
     }
   }
 
@@ -252,6 +279,40 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
     }
     if (thumbnail.status != ThumbnailStatus.ready) return '正在加载缩略图';
     return '缩略图预览 · 画质有限';
+  }
+
+  String _sizeLabel(int byteLength) =>
+      '${(byteLength / (1024 * 1024)).toStringAsFixed(1)} MB';
+
+  int _totalBytes(List<CameraFile> members) =>
+      members.fold(0, (sum, file) => sum + file.byteLength);
+
+  bool _isSaving(List<CameraFile> members) => members.any(
+    (file) => _saveStates[file.id]?.status == _SaveStatus.saving,
+  );
+
+  String _saveStatusLabel(CameraFile file) {
+    final state = _saveStates[file.id];
+    if (state == null || state.status == _SaveStatus.idle) return '';
+    return switch (state.status) {
+      _SaveStatus.saving => '正在传输原片…',
+      _SaveStatus.saved => '已保存原片',
+      _SaveStatus.queued => '已加入导入队列 · 继续传输中',
+      _SaveStatus.failed => '导入失败：${state.error ?? '未知错误'}',
+      _SaveStatus.idle => '',
+    };
+  }
+
+  String _memberStatusSuffix(CameraFile file) {
+    final state = _saveStates[file.id];
+    if (state == null || state.status == _SaveStatus.idle) return '';
+    return switch (state.status) {
+      _SaveStatus.saving => ' · 传输中',
+      _SaveStatus.saved => ' · 已保存',
+      _SaveStatus.queued => ' · 排队中',
+      _SaveStatus.failed => ' · 失败',
+      _SaveStatus.idle => '',
+    };
   }
 
   Widget _page(int index) {
@@ -361,11 +422,18 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  '${cameraDateKey(file) ?? '未知日期'} · ${cameraFormatLabel(file.format)} · ${(file.byteLength / (1024 * 1024)).toStringAsFixed(1)} MB',
+                  '${cameraDateKey(file) ?? '未知日期'} · ${cameraFormatLabel(file.format)} · ${_sizeLabel(file.byteLength)}',
                   style: Theme.of(context).textTheme.bodySmall,
                 ),
                 const SizedBox(height: 8),
                 Text(_qualityLabel(file)),
+                if (_saveStatusLabel(file).isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    _saveStatusLabel(file),
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ],
                 if (members.length > 1) ...[
                   const SizedBox(height: 12),
                   Wrap(
@@ -376,6 +444,7 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
                         OutlinedButton(
                           style: OutlinedButton.styleFrom(
                             minimumSize: const Size(48, 48),
+                            alignment: Alignment.centerLeft,
                             disabledForegroundColor: AppTheme.accent,
                             backgroundColor: member.id == file.id
                                 ? AppTheme.raisedSurface
@@ -389,9 +458,19 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
                           onPressed: member.id == file.id
                               ? null
                               : () => _loadPreview(member),
-                          child: Text(
-                            member.name,
-                            overflow: TextOverflow.ellipsis,
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                member.name,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              Text(
+                                '${cameraFormatLabel(member.format)} · ${_sizeLabel(member.byteLength)}${_memberStatusSuffix(member)}',
+                                style: Theme.of(context).textTheme.bodySmall,
+                              ),
+                            ],
                           ),
                         ),
                     ],
@@ -407,11 +486,16 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
                   ),
                 if (widget.onImport != null) ...[
                   const SizedBox(height: 12),
+                  Text(
+                    '将保存 ${members.length} 个文件 · 合计 ${_sizeLabel(_totalBytes(members))}',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                  const SizedBox(height: 8),
                   FilledButton.icon(
-                    onPressed: _saving
+                    onPressed: _isSaving(members)
                         ? null
                         : () => _saveOriginal(members),
-                    icon: _saving
+                    icon: _isSaving(members)
                         ? const SizedBox(
                             width: 18,
                             height: 18,
@@ -419,7 +503,7 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
                           )
                         : const Icon(Icons.file_download_outlined),
                     label: Text(
-                      _saving
+                      _isSaving(members)
                           ? '正在传输原片…'
                           : _hasViewableMember(members)
                           ? '查看并保存原图'
@@ -432,16 +516,6 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
                       child: Text(
                         '将保存 ${members.length} 个文件，先完成可查看的 JPEG/PNG，RAW 继续在队列传输。',
                         style: Theme.of(context).textTheme.bodySmall,
-                      ),
-                    ),
-                  if (_saveError != null)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 8),
-                      child: Text(
-                        '保存失败：$_saveError',
-                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                          color: Theme.of(context).colorScheme.error,
-                        ),
                       ),
                     ),
                 ],
@@ -502,4 +576,12 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
       body: SafeArea(top: false, bottom: false, child: LayoutBuilder(builder: _body)),
     );
   }
+}
+
+enum _SaveStatus { idle, saving, queued, saved, failed }
+
+final class _MemberSaveState {
+  _SaveStatus status = _SaveStatus.idle;
+  String? path;
+  String? error;
 }
