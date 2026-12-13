@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'camera_file.dart';
 import 'gallery_entry.dart' as gallery;
@@ -13,6 +14,8 @@ enum TransferState {
   failed,
 }
 
+enum PublishState { pending, verified, publishing, published }
+
 /// Durable identity and local import state. [checksum] is a SHA-256 of the
 /// downloaded local bytes, not a checksum supplied or verified by the camera.
 final class TransferJob {
@@ -20,6 +23,9 @@ final class TransferJob {
     required this.id,
     required this.cameraFileId,
     required this.destinationPath,
+    this.targetKind = 'appPrivate',
+    this.targetId = '',
+    this.publishState = PublishState.pending,
     required this.state,
     required this.bytesTransferred,
     required this.totalBytes,
@@ -34,12 +40,16 @@ final class TransferJob {
     this.photoIdentity,
     this.checksum,
     this.temporaryPath,
-    this.commitPending = false,
   });
 
   final String id;
   final String cameraFileId;
   final String destinationPath;
+
+  /// Stable target selection, separate from the collision-adjusted file path.
+  final String targetKind;
+  final String targetId;
+  final PublishState publishState;
   final TransferState state;
   final int bytesTransferred;
   final int totalBytes;
@@ -60,19 +70,19 @@ final class TransferJob {
   final String? checksum;
   final String? temporaryPath;
 
-  /// Persisted before the atomic file rename, cleared after completion is saved.
-  final bool commitPending;
+  /// Compatibility with queue-v1 snapshots written before publication states.
+  bool get commitPending => publishState == PublishState.publishing;
 
   TransferJob copyWith({
     TransferState? state,
     int? bytesTransferred,
     int? attemptCount,
     String? destinationPath,
+    PublishState? publishState,
     String? fileName,
     String? checksum,
     bool clearChecksum = false,
     String? temporaryPath,
-    bool? commitPending,
     String? lastError,
     bool clearError = false,
   }) => TransferJob(
@@ -80,6 +90,9 @@ final class TransferJob {
     cameraFileId: cameraFileId,
     cameraId: cameraId,
     destinationPath: destinationPath ?? this.destinationPath,
+    targetKind: targetKind,
+    targetId: targetId,
+    publishState: publishState ?? this.publishState,
     fileName: fileName ?? this.fileName,
     state: state ?? this.state,
     bytesTransferred: bytesTransferred ?? this.bytesTransferred,
@@ -92,7 +105,6 @@ final class TransferJob {
     photoIdentity: photoIdentity,
     checksum: clearChecksum ? null : checksum ?? this.checksum,
     temporaryPath: temporaryPath ?? this.temporaryPath,
-    commitPending: commitPending ?? this.commitPending,
     lastError: clearError ? null : lastError ?? this.lastError,
   );
 
@@ -102,6 +114,9 @@ final class TransferJob {
     'cameraId': cameraId,
     'fileName': fileName,
     'destinationPath': destinationPath,
+    'targetKind': targetKind,
+    'targetId': targetId,
+    'publishState': publishState.name,
     'state': state.name,
     'bytesTransferred': bytesTransferred,
     'totalBytes': totalBytes,
@@ -122,6 +137,17 @@ final class TransferJob {
       id: json['id'] as String,
       cameraFileId: json['cameraFileId'] as String,
       destinationPath: json['destinationPath'] as String,
+      targetKind: json['targetKind'] as String? ?? 'appPrivate',
+      targetId:
+          json['targetId'] as String? ??
+          File(json['destinationPath'] as String).parent.path,
+      publishState: json['commitPending'] == true
+          ? PublishState.publishing
+          : json['publishState'] != null
+          ? PublishState.values.byName(json['publishState'] as String)
+          : json['state'] == 'completed'
+          ? PublishState.published
+          : PublishState.pending,
       state: TransferState.values.byName(json['state'] as String),
       bytesTransferred: json['bytesTransferred'] as int,
       totalBytes: json['totalBytes'] as int,
@@ -138,7 +164,6 @@ final class TransferJob {
           : DateTime.parse(json['sourceCapturedAt'] as String),
       checksum: json['checksum'] as String?,
       temporaryPath: json['temporaryPath'] as String?,
-      commitPending: json['commitPending'] as bool? ?? false,
     );
     if (result.photoIdentity != null) {
       if (result.photoIdentity!.length > 4096) {
@@ -180,6 +205,10 @@ final class TransferJob {
       }
     }
     if (result.id.isEmpty ||
+        result.targetKind.isEmpty ||
+        result.targetId.isEmpty ||
+        (result.state == TransferState.completed &&
+            result.publishState != PublishState.published) ||
         result.totalBytes < 0 ||
         result.bytesTransferred < 0 ||
         result.attemptCount < 0 ||
