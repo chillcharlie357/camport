@@ -103,6 +103,8 @@ class ThumbnailRepository extends ChangeNotifier {
   bool _notificationScheduled = false;
   bool _notifying = false;
 
+  bool isVisible(CameraFile file) => _visible.containsKey(_key(file));
+
   _ThumbnailKey _key(CameraFile file) =>
       (namespace, file.id, file.thumbnailKey, file.byteLength, file.capturedAt);
 
@@ -174,8 +176,14 @@ class ThumbnailRepository extends ChangeNotifier {
     _pump();
   }
 
-  String _diskKey(_ThumbnailKey key) =>
-      jsonEncode([key.$1, key.$2, key.$3, key.$4, key.$5?.toIso8601String()]);
+  String _diskKey(_ThumbnailKey key) => jsonEncode([
+    'thumbnail-v2',
+    key.$1,
+    key.$2,
+    key.$3,
+    key.$4,
+    key.$5?.toIso8601String(),
+  ]);
 
   Future<void> _removeDisk(_ThumbnailKey key) async {
     try {

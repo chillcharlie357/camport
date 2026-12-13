@@ -100,8 +100,7 @@ class TransferBackground {
   /// support app-driven connection (Android). Other platforms report a clear
   /// message pointing the user to manual Wi-Fi setup.
   ///
-  /// [security] is `WPA`, `WEP`, or `nopass`. The password is passed to the
-  /// platform once and never stored or logged by the Dart layer.
+  /// [security] is `WPA`, `WEP`, or `nopass`.
   Future<Map<String, Object?>> joinCameraWifi({
     required String ssid,
     required String password,
@@ -109,10 +108,10 @@ class TransferBackground {
     bool hidden = false,
   }) async {
     if (ssid.trim().isEmpty) {
-      throw ArgumentError.value(ssid, 'ssid', 'Must not be empty');
+      throw ArgumentError('SSID must not be empty');
     }
     if (security != 'nopass' && password.isEmpty) {
-      throw ArgumentError.value(password, 'password', 'Must not be empty');
+      throw ArgumentError('Password must not be empty');
     }
     final result = await _invoke<Object?>('joinCameraWifi', {
       'ssid': ssid,

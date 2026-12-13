@@ -1,9 +1,12 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 
 import '../../domain/models/camera_file.dart';
 import '../../domain/models/gallery_entry.dart';
 import '../../data/local/gallery_preferences.dart';
 import '../../domain/ports/camera_adapter.dart';
+import '../../data/dev_log.dart';
 
 final class GalleryFormatFilter {
   const GalleryFormatFilter({required this.format, required this.count});
@@ -88,8 +91,11 @@ final class GalleryController extends ChangeNotifier {
     // incomplete, restart it in the new direction so the next pages match what
     // the user asked for. Once the full set is loaded, re-sorting in place is
     // enough (and avoids re-enumerating the whole card).
-    if (hasMore) loadFiles();
+    if (isLoading || hasMore) loadFiles();
   }
+
+  int get pageSize => preferences.pageSize;
+  void setPageSize(int value) => preferences.setPageSize(value);
 
   Object? get persistenceError => preferences.error;
 
@@ -161,6 +167,25 @@ final class GalleryController extends ChangeNotifier {
   Object? _loadError;
   int _requestGeneration = 0;
   bool _isDisposed = false;
+  final _scanClock = Stopwatch();
+  bool _hasDate = false;
+  bool _hasImage = false;
+
+  void _recordTime(String event) {
+    assert(
+      devLog(
+        () =>
+            'CamPort scan: $event files=$scannedCount '
+            'elapsed=${_scanClock.elapsedMilliseconds}ms scan=$_requestGeneration',
+      ),
+    );
+  }
+
+  void recordVisibleImage(CameraFile file) {
+    if (_isDisposed || _hasImage || !identical(_byId[file.id], file)) return;
+    _hasImage = true;
+    _recordTime('firstImage');
+  }
 
   List<CameraFile>? _visibleFiles;
   List<CameraFile> get visibleFiles => _visibleFiles ??= _filterAndSort();
@@ -210,9 +235,9 @@ final class GalleryController extends ChangeNotifier {
   int get scannedCount => _files.length;
 
   String get scanStatus {
-    if (loadError != null) return '相机文件载入失败';
-    if (!isLoading && !hasMore) return '全库结果 · 共 $scannedCount 个文件';
-    final state = loadMoreError == null ? '扫描中' : '扫描暂停';
+    final paused = loadError != null || loadMoreError != null;
+    if (!paused && !isLoading && !hasMore) return '全库结果 · 共 $scannedCount 个文件';
+    final state = paused ? '扫描暂停' : '扫描中';
     return '$state · 已扫描 $scannedCount 个文件，结果未完整';
   }
 
@@ -247,11 +272,25 @@ final class GalleryController extends ChangeNotifier {
   int get selectedCount => _selectedIds.length;
   bool isSelected(CameraFile file) => _selectedIds.contains(file.id);
 
+  void interruptScan() {
+    if (_isDisposed || (!isLoading && !hasMore)) return;
+    _requestGeneration++;
+    _isLoading = false;
+    _isLoadingMore = false;
+    _nextCursor = null;
+    _loadMoreError = StateError('相机连接中断');
+    notifyListeners();
+  }
+
   Future<void> loadFiles() async {
     if (_isDisposed) return;
 
-    final stopwatch = Stopwatch()..start();
-    debugPrint('CamPort gallery: first page load started');
+    _scanClock
+      ..reset()
+      ..start();
+    _hasDate = false;
+    _hasImage = false;
+    assert(devLog(() => 'CamPort gallery: first page load started'));
     final requestGeneration = ++_requestGeneration;
     _isLoading = true;
     _loadError = null;
@@ -263,24 +302,35 @@ final class GalleryController extends ChangeNotifier {
     _loadMoreError = null;
     notifyListeners();
     try {
+      await preferences.ready;
+      if (!_isCurrentRequest(requestGeneration)) return;
       final page = await _adapter.listFiles(
         newestFirst: timeOrder == GalleryTimeOrder.newestFirst,
       );
       if (!_isCurrentRequest(requestGeneration)) return;
       _acceptPage(page.items, page.nextCursor);
-      debugPrint(
-        'CamPort gallery: first page loaded files=${page.items.length} hasMore=${page.nextCursor != null} elapsed=${stopwatch.elapsedMilliseconds}ms',
+      assert(
+        devLog(
+          () =>
+              'CamPort gallery: first page loaded files=${page.items.length} hasMore=${page.nextCursor != null} elapsed=${_scanClock.elapsedMilliseconds}ms',
+        ),
       );
     } catch (error) {
       if (!_isCurrentRequest(requestGeneration)) return;
       _loadError = error;
-      debugPrint(
-        'CamPort gallery: first page failed after ${stopwatch.elapsedMilliseconds}ms: $error',
+      assert(
+        devLog(
+          () =>
+              'CamPort gallery: first page failed after ${_scanClock.elapsedMilliseconds}ms: $error',
+        ),
       );
     } finally {
       if (_isCurrentRequest(requestGeneration)) {
         _isLoading = false;
         notifyListeners();
+        if (_isCurrentRequest(requestGeneration) && hasMore) {
+          unawaited(loadMoreFiles());
+        }
       }
     }
   }
@@ -301,27 +351,35 @@ final class GalleryController extends ChangeNotifier {
         _selectedSnapshots[file.id] = file;
       }
     }
+    if (!_hasDate && items.any((file) => file.capturedAt != null)) {
+      _hasDate = true;
+      _recordTime('firstDate');
+    }
     if (!hasMore) {
+      _recordTime('complete');
       _selectedIds.retainAll(_byId.keys);
       _selectedSnapshots.removeWhere((id, _) => !_selectedIds.contains(id));
     }
   }
 
   Future<void> loadMoreFiles() async {
-    final cursor = _nextCursor;
-    if (_isDisposed || _isLoading || _isLoadingMore || cursor == null) return;
+    if (_isDisposed || _isLoading || _isLoadingMore || !hasMore) return;
     final generation = _requestGeneration;
     _isLoadingMore = true;
     _loadMoreError = null;
     notifyListeners();
     try {
-      final page = await _adapter.listFiles(
-        cursor: cursor,
-        newestFirst: timeOrder == GalleryTimeOrder.newestFirst,
-      );
-      if (!_isCurrentRequest(generation)) return;
-      if (page.nextCursor == cursor) throw StateError('相机分页没有前进，请重新载入图库');
-      _acceptPage(page.items, page.nextCursor);
+      while (_isCurrentRequest(generation) && hasMore) {
+        final cursor = _nextCursor;
+        final page = await _adapter.listFiles(
+          cursor: cursor,
+          newestFirst: timeOrder == GalleryTimeOrder.newestFirst,
+        );
+        if (!_isCurrentRequest(generation)) return;
+        if (page.nextCursor == cursor) throw StateError('相机分页没有前进，请重新载入图库');
+        _acceptPage(page.items, page.nextCursor);
+        if (hasMore) notifyListeners();
+      }
     } catch (error) {
       if (_isCurrentRequest(generation)) _loadMoreError = error;
     } finally {

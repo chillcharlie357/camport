@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -8,6 +9,7 @@ import 'package:camport/data/adapters/fixture_camera_adapter.dart';
 import 'package:camport/data/local/gallery_preferences.dart';
 import 'package:camport/domain/ports/import_destination.dart';
 import 'package:camport/features/gallery/gallery_screen.dart';
+import 'package:camport/features/gallery/preview_import_result.dart';
 import 'package:camport/domain/ports/camera_adapter.dart';
 import 'package:camport/domain/models/camera_page.dart';
 import 'package:camport/domain/models/camera_file.dart';
@@ -23,7 +25,8 @@ Future<GalleryPreferences> openGallery(
   CameraAdapter? adapter,
   String? cameraName,
   Future<void> Function(List<CameraFile>, ImportDestination)? onImport,
-  Future<String?> Function(List<CameraFile>)? onImportForView,
+  Future<PreviewImportResult> Function(List<CameraFile>)? onImportForView,
+  Future<Uint8List> Function(String path)? onReadSavedPhoto,
   ImportDestination Function(String kind)? resolveDestination,
   bool hasSharedStorage = false,
 }) async {
@@ -49,6 +52,7 @@ Future<GalleryPreferences> openGallery(
         cameraName: cameraName,
         onImport: onImport,
         onImportForView: onImportForView,
+        onReadSavedPhoto: onReadSavedPhoto,
         resolveDestination:
             resolveDestination ??
             (_) => PrivateImportDestination(Directory.systemTemp),
@@ -68,6 +72,46 @@ Future<void> openFilters(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets('a new session restarts scanning even inside preview', (
+    tester,
+  ) async {
+    final adapter = ScreenDatedAdapter();
+    final epoch = ValueNotifier(1);
+    final prefs = GalleryPreferences(store: MemoryStore());
+    addTearDown(epoch.dispose);
+    addTearDown(prefs.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: GalleryScreen(
+          adapter: adapter,
+          activity: epoch,
+          isConnected: () => epoch.value != 2,
+          connectionEpoch: () => epoch.value,
+          preferences: prefs,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('preview-new')));
+    await tester.pumpAndSettle();
+    final old = adapter.page;
+    epoch.value = 2;
+    await tester.pumpAndSettle();
+    old.complete(CameraPage(items: [dated('stale', 14)], nextCursor: 'old'));
+    await tester.pumpAndSettle();
+    expect(adapter.cursors, [null, 'page-2']);
+    adapter.page = Completer();
+    epoch.value = 3;
+    await tester.pumpAndSettle();
+    expect(adapter.cursors, [null, 'page-2', null, 'page-2']);
+    adapter.complete();
+    await tester.pumpAndSettle();
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.text('全库结果 · 共 4 个文件'), findsOneWidget);
+    expect(find.byKey(const ValueKey('preview-stale')), findsNothing);
+  });
+
   testWidgets(
     'leaving the gallery cancels the scan even if a page arrives late',
     (tester) async {
@@ -89,16 +133,28 @@ void main() {
   ) async {
     final adapter = ScreenDatedAdapter();
     await openGallery(tester, adapter: adapter);
+    await tester.tap(find.byKey(const ValueKey('select-new')));
+    await tester.pumpAndSettle();
     adapter.page.completeError(StateError('connection lost'));
     await tester.pumpAndSettle();
     expect(find.text('扫描暂停 · 已扫描 3 个文件，结果未完整'), findsOneWidget);
     expect(find.byKey(const ValueKey('preview-new')), findsOneWidget);
+    expect(find.text('已选 1 个文件'), findsOneWidget);
+    expect(adapter.cursors, [null, 'page-2']);
     adapter.page = Completer();
     await tester.tap(find.text('重试'));
     await tester.pump();
+    final retry = adapter.page;
+    adapter.page = Completer();
+    retry.complete(
+      CameraPage(items: [dated('middle', 11)], nextCursor: 'page-3'),
+    );
+    await tester.pumpAndSettle();
+    expect(adapter.cursors, [null, 'page-2', 'page-2', 'page-3']);
     adapter.complete();
     await tester.pumpAndSettle();
-    expect(find.text('全库结果 · 共 4 个文件'), findsOneWidget);
+    expect(find.text('全库结果 · 共 5 个文件'), findsOneWidget);
+    expect(find.text('已选 1 个文件'), findsOneWidget);
   });
 
   testWidgets(

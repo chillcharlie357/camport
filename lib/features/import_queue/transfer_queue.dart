@@ -292,6 +292,24 @@ final class TransferQueue extends ChangeNotifier {
     });
   }
 
+  /// Re-checks a shared-storage job's local target only. Never downloads,
+  /// copies, deletes, or overwrites anything. A confirmed completed job stays
+  /// completed unless a concrete missing/length/content mismatch is found; a
+  /// failed historical job recovers to completed only on a content match.
+  Future<TransferJob> reverify(String jobId) async {
+    _checkOpen();
+    await ready;
+    return _exclusive(() async {
+      final job = _job(jobId);
+      if (!job.isSharedStorage) return job;
+      final reconciled = await _reconcile(job);
+      await _save(_with(reconciled));
+      _replace(reconciled);
+      _notify();
+      return reconciled;
+    });
+  }
+
   Future<void> close() => _closing ??= _close();
 
   Future<void> _close() async {
@@ -475,6 +493,7 @@ final class TransferQueue extends ChangeNotifier {
           );
           next = next.copyWith(
             publishState: PublishState.publishing,
+            clearMediaStoreUri: true,
             destinationPath: path,
             fileName: _basename(path),
           );
@@ -482,8 +501,12 @@ final class TransferQueue extends ChangeNotifier {
           _replace(next);
           _notify();
           active.check();
-          if (!await _target(next).publishReserved(partial, next)) continue;
-          next = await _published(next);
+          final publication = await _target(next)
+              .publishReserved(partial, next);
+          if (publication == null) continue;
+          next = await _published(
+            next.copyWith(mediaStoreUri: publication.mediaStoreUri),
+          );
           await _save(_with(next));
           _replace(next);
           _notify();
@@ -637,6 +660,7 @@ final class TransferQueue extends ChangeNotifier {
     }
     return job.copyWith(
       state: TransferState.completed,
+      verification: job.isSharedStorage ? PublicationStatus.matched : null,
       bytesTransferred: job.totalBytes,
       publishState: PublishState.published,
       clearError: true,
@@ -648,7 +672,30 @@ final class TransferQueue extends ChangeNotifier {
     try {
       final target = _target(job);
       if (job.state == TransferState.completed || job.commitPending) {
-        if (await target.isPublished(job)) return await _published(job);
+        if (target is SharedImportDestination) {
+          final check = await target.verifyPublication(job);
+          job = job.copyWith(verification: check.status);
+          if (check.status == PublicationStatus.matched) {
+            return await _published(
+              job.copyWith(
+                mediaStoreUri: check.mediaStoreUri,
+                clearMediaStoreUri: check.mediaStoreUri == null,
+              ),
+            );
+          }
+          if (check.status == PublicationStatus.unknown) {
+            return _unconfirmed(job, check.reason);
+          }
+          if (job.state == TransferState.completed) {
+            return job.copyWith(
+              state: TransferState.failed,
+              publishState: PublishState.pending,
+              lastError: _verificationFailureReason(check),
+            );
+          }
+        } else if (await target.isPublished(job)) {
+          return await _published(job);
+        }
         if (job.state == TransferState.completed ||
             !await File(job.temporaryPath!).exists()) {
           return job.copyWith(
@@ -660,6 +707,26 @@ final class TransferQueue extends ChangeNotifier {
           );
         }
         target.releaseReservation(job);
+      }
+      if (job.isSharedStorage &&
+          job.state == TransferState.failed &&
+          job.publishState == PublishState.pending &&
+          job.checksum != null &&
+          target is SharedImportDestination) {
+        final check = await target.verifyContent(job);
+        job = job.copyWith(verification: check.status);
+        if (check.status == PublicationStatus.matched) {
+          return await _published(
+            job.copyWith(
+              mediaStoreUri: check.mediaStoreUri,
+              clearMediaStoreUri: check.mediaStoreUri == null,
+            ),
+          );
+        }
+        return job.copyWith(
+          state: TransferState.failed,
+          lastError: _verificationFailureReason(check),
+        );
       }
       final partialLength = await _partialLength(job);
       if (job.publishState == PublishState.verified &&
@@ -688,6 +755,10 @@ final class TransferQueue extends ChangeNotifier {
             : null,
       );
     } catch (error) {
+      if (job.isSharedStorage &&
+          (job.state == TransferState.completed || job.commitPending)) {
+        return _unconfirmed(job, _describe(error));
+      }
       // Retain uncertain publication intent until the target can be queried.
       return job.copyWith(
         state: TransferState.failed,
@@ -698,6 +769,23 @@ final class TransferQueue extends ChangeNotifier {
       );
     }
   }
+
+  TransferJob _unconfirmed(TransferJob job, [String? reason]) => job.copyWith(
+    verification: PublicationStatus.unknown,
+    state: job.commitPending ? TransferState.failed : job.state,
+    lastError: reason ?? '暂时无法核实共享存储中的原片',
+  );
+
+  static String _verificationFailureReason(PublicationCheck check) =>
+      switch (check.status) {
+        PublicationStatus.missing => '已导入的原片已找不到',
+        PublicationStatus.lengthMismatch => '本机文件大小与导入时不符',
+        PublicationStatus.contentMismatch => '本机文件内容与导入时不一致',
+        PublicationStatus.unknown => check.reason ?? '暂时无法核实共享存储中的原片',
+        PublicationStatus.matched => throw StateError(
+          'A matched publication is not a failure',
+        ),
+      };
 
   Future<void> _load() async {
     await directory.create(recursive: true);

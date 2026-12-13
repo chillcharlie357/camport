@@ -17,7 +17,7 @@ class QrScanScreen extends StatefulWidget {
 
 class _QrScanScreenState extends State<QrScanScreen> {
   final MobileScannerController _controller = MobileScannerController();
-  String? _handled;
+  bool _handled = false;
 
   @override
   void dispose() {
@@ -29,27 +29,20 @@ class _QrScanScreenState extends State<QrScanScreen> {
     for (final barcode in capture.barcodes) {
       final raw = barcode.rawValue;
       if (raw == null || raw.isEmpty) continue;
-      if (_handled == raw) continue;
-      _handled = raw;
-      debugPrint(
-        'CamPort QR raw(redacted): ${raw.replaceAll(RegExp(r'P:[^;:\\s]*'), 'P:***')}',
-      );
-
+      if (_handled) return;
       final credential = CameraQrDecoder.decode(raw);
       if (credential == null) {
-        debugPrint('CamPort QR decode: null (len=${raw.length})');
+        _handled = true;
         ScaffoldMessenger.of(context)
             .showSnackBar(const SnackBar(content: Text('无法识别；请对准相机屏幕上的连接二维码')));
         unawaited(
           Future<void>.delayed(const Duration(milliseconds: 1200), () {
-            if (mounted) _handled = null;
+            if (mounted) _handled = false;
           }),
         );
         continue;
       }
-      debugPrint(
-        'CamPort QR decode: ssid=${credential.ssid} sec=${credential.security}',
-      );
+      _handled = true;
       Navigator.of(context).pop(credential);
       return;
     }

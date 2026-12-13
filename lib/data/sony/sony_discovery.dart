@@ -1,13 +1,11 @@
 import 'dart:async';
 import 'dart:convert';
-
-import 'package:flutter/foundation.dart';
-
 import 'dart:io';
 
 import 'package:xml/xml.dart';
 
 import '../../domain/models/camera_profile.dart';
+import '../dev_log.dart';
 
 bool isCameraLanAddress(String host, {bool allowLoopback = false}) {
   final ip = InternetAddress.tryParse(host);
@@ -237,8 +235,11 @@ class SonyCameraDiscovery {
       // The OS route can still be used when interface enumeration is restricted.
     }
     if (addresses.isEmpty) addresses.add(InternetAddress.anyIPv4);
-    debugPrint(
-      'CamPort SSDP: ${addresses.length} IPv4 bind address(es): ${addresses.map((a) => a.address).join(', ')}',
+    assert(
+      devLog(
+        () =>
+            'CamPort SSDP: ${addresses.length} IPv4 bind address(es): ${addresses.map((a) => a.address).join(', ')}',
+      ),
     );
     final sockets = <RawDatagramSocket>[];
     final subscriptions = <StreamSubscription<RawSocketEvent>>[];
@@ -292,8 +293,11 @@ class SonyCameraDiscovery {
             );
           }
         } on SocketException catch (error) {
-          debugPrint(
-            'CamPort SSDP: bind/send failed on ${address.address}: $error',
+          assert(
+            devLog(
+              () =>
+                  'CamPort SSDP: bind/send failed on ${address.address}: $error',
+            ),
           );
           // Another interface or manual camera address may still work.
         }
@@ -302,8 +306,11 @@ class SonyCameraDiscovery {
         throw const SocketException('无法使用本地网络；请检查相机 Wi-Fi 和网络权限');
       }
       await Future<void>.delayed(timeout);
-      debugPrint(
-        'CamPort SSDP: $responseCount response(s), ${locations.length} valid description URL(s)',
+      assert(
+        devLog(
+          () =>
+              'CamPort SSDP: $responseCount response(s), ${locations.length} valid description URL(s)',
+        ),
       );
     } finally {
       for (final subscription in subscriptions) {
@@ -320,17 +327,20 @@ class SonyCameraDiscovery {
       try {
         final endpoint = await readDescription(location);
         endpoints[endpoint.id] = endpoint;
-        debugPrint(
-          'CamPort SSDP: camera description accepted (${endpoint.model ?? endpoint.id})',
+        assert(
+          devLog(
+            () =>
+                'CamPort SSDP: camera description accepted (${endpoint.model ?? endpoint.id})',
+          ),
         );
       } on IOException catch (error) {
-        debugPrint('CamPort SSDP: description read failed: $error');
+        assert(devLog(() => 'CamPort SSDP: description read failed: $error'));
         continue;
       } on FormatException catch (error) {
-        debugPrint('CamPort SSDP: description rejected: $error');
+        assert(devLog(() => 'CamPort SSDP: description rejected: $error'));
         continue;
       } on TimeoutException catch (error) {
-        debugPrint('CamPort SSDP: description timed out: $error');
+        assert(devLog(() => 'CamPort SSDP: description timed out: $error'));
         continue;
       }
     }

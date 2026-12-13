@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -15,6 +16,8 @@ import 'package:camport/domain/ports/camera_adapter.dart';
 import 'package:camport/features/connection/connect_screen.dart';
 import 'package:camport/features/import_queue/import_queue_screen.dart';
 import 'package:camport/platform/transfer_background.dart';
+
+import 'orientation_fixtures.dart';
 
 class ScreenBackground extends TransferBackground {
   ScreenBackground()
@@ -80,8 +83,8 @@ class ScreenSource implements CameraAdapter {
           if (cancelled) return;
           controller.add(
             TransferProgress(
-              bytesTransferred: mode == SourceMode.hold ? 16 : 64,
-              totalBytes: 64,
+              bytesTransferred: mode == SourceMode.hold ? 16 : payload.length,
+              totalBytes: payload.length,
             ),
           );
           if (mode != SourceMode.hold) await controller.close();
@@ -335,6 +338,55 @@ void main() {
       );
     },
   );
+
+  for (final format in [CameraFileFormat.jpeg, CameraFileFormat.png]) {
+    testWidgets('queue shows upright $format without changing original bytes', (
+      tester,
+    ) async {
+      final jpeg = format == CameraFileFormat.jpeg;
+      final bytes = jpeg ? portraitJpeg() : portraitPng();
+      final digest = sha256.convert(bytes).toString();
+      source.payload
+        ..clear()
+        ..addAll(bytes);
+      source.mode = SourceMode.complete;
+      final photo = CameraFile(
+        id: '1:3',
+        name: jpeg ? 'portrait.JPG' : 'portrait.PNG',
+        extension: jpeg ? 'JPG' : 'PNG',
+        format: format,
+        byteLength: bytes.length,
+      );
+      await tester.runAsync(() async {
+        await runtime.queue.add(
+          cameraId: 'camera-1',
+          files: [photo],
+          destination: runtime.importDirectory,
+        );
+        await runtime.resumeTransfers();
+      });
+      await waitFor(
+        tester,
+        () => runtime.queue.jobs.single.state == TransferState.completed,
+      );
+      final job = runtime.queue.jobs.single;
+      expect(job.checksum, digest);
+      await tester.pumpWidget(
+        MaterialApp(home: ImportQueueScreen(runtime: runtime)),
+      );
+      await tester.tap(find.text(photo.name));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('查看本机照片'));
+      await tester.pump();
+      await expectPortrait(tester);
+      final saved = await tester.runAsync(
+        () => File(job.destinationPath).readAsBytes(),
+      );
+      expect(saved, bytes);
+      expect(sha256.convert(saved!).toString(), digest);
+      expect(source.downloads, 1);
+    });
+  }
 
   testWidgets('disconnected home has no samples, brand, or default model', (
     tester,

@@ -38,6 +38,8 @@ Sony 有三条并存的访问路径，机型与菜单决定走哪条：
 | Send to Smartphone / 内容传输 | PTP/IP + `SDIO_*` 厂商操作码 | SSDP + 二维码 `W1:S:...` | 原片/RAW 图传 | 已实现 |
 | USB PTP/MTP | PTP over USB | USB | 原片 | 未实现 |
 
+> **为什么不用 Camera Remote API 做快速图库**：`getContentList` 在「手机直连相机（AP）」模式下只返回 JPEG（`content.original[].stillObject` 仅 jpeg），拼路径也拿不到 ARW；RAW 只能走 USB 或 PTP-IP 基础设施模式。少数老机身（A7ii/7RM2 + Smart Remote Control v4）能经 `setCameraFunction(["Contents Transfer"])` 列出 RAW，但那仍是旧 HTTP API 自己的「内容传输」相机功能，与 CamPort 使用的 PTP「Send to Smartphone」互斥——相机一次只能处于一种 Wi-Fi 功能。因此 CamPort 的图库/日历元信息以 PTP/IP 为唯一通道（见 `docs/adr/0001-single-ptp-metadata-channel.md`）。
+
 参考实现：`sony-pm-alt`（Python，PTP/IP + SSDP）、`raw2dng`（PTP/IP）、libgphoto2（`camlibs/ptp2`）。
 
 ### Nikon

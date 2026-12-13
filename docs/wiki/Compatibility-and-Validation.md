@@ -33,6 +33,15 @@
   - 后台切换后的连接保持和恢复。
   - 具体机型和固件组合。
 
+## 真机已验证的协议事实（2026-12-13）
+
+环境：第一代 ZV-E10 + Android（vivo）+ Smartphone Connect。以下只证明具体协议行为，不改变“完整机型验收与性能基线仍待完成”的结论。
+
+- 扫码与已保存相机都能进入 PTP/IP 内容传输，`GetStorageIDs` / `GetObjectHandles` / `GetObjectInfo` 可分页枚举文件。
+- `GetThumb (0x100A)` 返回约 160×120 的 JPEG，且不含 EXIF orientation。
+- 原片 ARW/JPG 的 EXIF `orientation (0x0112)` 可读：竖拍为 8、横拍为 1；`ObjectInfo` 宽高恒为 6000×4000，不能用来判断横竖。
+- `GetObjectPropList (0x9805)` 返回标准 MTP 对象属性；`0xDCD3` 是 `ImageBitDepth`，不是方向，标准属性里没有方向。
+
 ## PTP 实现与平台适配
 
 - 标准依据：ISO 15740:2013（PTP）；PTP/IP 传输参考 CIPA DC-X005。DC-X005 页面明确标注为 2005 年 tentative draft，不能将其称作当前 ISO 正式标准。

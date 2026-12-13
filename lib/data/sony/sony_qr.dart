@@ -1,8 +1,7 @@
 /// Wi-Fi credentials decoded from a camera QR code.
 ///
-/// [security] is `WPA`, `WEP`, or `nopass`. Passwords are never logged or
-/// persisted; they live only long enough to hand the SSID/passphrase to the
-/// platform network layer.
+/// [security] is `WPA`, `WEP`, or `nopass`. Only the credential store may
+/// persist the decoded credentials.
 final class CameraWifiCredential {
   const CameraWifiCredential({
     required this.ssid,

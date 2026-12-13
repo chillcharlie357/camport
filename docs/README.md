@@ -1,12 +1,16 @@
 # CamPort 文档
 
+## 项目 README
+
+- [English README](../README.md) / [简体中文 README](../README.zh-CN.md)：项目定位、功能、状态、构建与文档入口。
+
 ## GitHub Wiki 页面
 
 - [Home](wiki/Home.md)：项目定位、首版能力与现状。
 - [功能与限制](wiki/Features-and-Limitations.md)：已实现功能、安全边界与未完成项。
 - [路线图](wiki/Roadmap.md)：已完成、进行中与后续版本。
-- [相机连接与协议](wiki/Camera-Connection-and-Protocol.md)：SSDP、PTP/IP、缩略图与原片下载。
-- [兼容与验证状态](wiki/Compatibility-and-Validation.md)：平台与机型矩阵、验证边界。
+- [相机连接与协议](wiki/Camera-Connection-and-Protocol.md)：SSDP、PTP/IP、缩略图、拍摄方向与原片下载。
+- [兼容与验证状态](wiki/Compatibility-and-Validation.md)：平台与机型矩阵、验证边界、真机已验证的协议事实。
 
 ## 需求与验收
 
@@ -27,6 +31,7 @@
 ## 实现与协议研究
 
 - [实施计划与进度](superpowers/plans/2026-11-10-sony-camera-transfer.md)。
+- [Sony PTP/IP 协议核对](research/sony-ptpip-protocol.md)：连接流程、分块下载、真机缩略图/方向元信息证据。
 - [Android 参考应用静态协议线索](research/android-protocol-evidence.md)：包哈希、IEM 媒体访问分支和评分写回的证据边界。
 - [多品牌相机连接协议调研](research/multi-brand-camera-protocols.md)：PTP/IP 通用层与 Sony/Nikon/Canon/Fujifilm/Panasonic/Olympus/GoPro 的连接、图传协议及参考实现索引。
 - [CI/CD 与自动 Release](superpowers/specs/2026-11-10-cicd-release-design.md)：合并触发、版本规则、签名和失败恢复。

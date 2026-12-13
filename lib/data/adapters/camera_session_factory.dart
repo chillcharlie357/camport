@@ -17,7 +17,11 @@ abstract interface class CameraSessionFactory {
 }
 
 final class SonyPtpSessionFactory implements CameraSessionFactory {
-  const SonyPtpSessionFactory();
+  SonyPtpSessionFactory({int Function()? pageSize})
+    : _pageSize = pageSize ?? _defaultPageSize;
+
+  static int _defaultPageSize() => 20;
+  final int Function() _pageSize;
 
   @override
   String get id => 'sony-ptp';
@@ -40,7 +44,7 @@ final class SonyPtpSessionFactory implements CameraSessionFactory {
 
   @override
   CameraSession create({required Uint8List guid}) =>
-      SonyPtpCameraAdapter(guid: guid);
+      SonyPtpCameraAdapter(guid: guid, pageSizeProvider: _pageSize);
 }
 
 final class CameraSessionRegistry {

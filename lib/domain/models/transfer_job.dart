@@ -16,6 +16,14 @@ enum TransferState {
 
 enum PublishState { pending, verified, publishing, published }
 
+enum PublicationStatus {
+  matched,
+  missing,
+  lengthMismatch,
+  contentMismatch,
+  unknown,
+}
+
 /// Durable identity and local import state. [checksum] is a SHA-256 of the
 /// downloaded local bytes, not a checksum supplied or verified by the camera.
 final class TransferJob {
@@ -23,6 +31,8 @@ final class TransferJob {
     required this.id,
     required this.cameraFileId,
     required this.destinationPath,
+    this.mediaStoreUri,
+    this.verification,
     this.targetKind = 'appPrivate',
     this.targetId = '',
     this.publishState = PublishState.pending,
@@ -45,6 +55,11 @@ final class TransferJob {
   final String id;
   final String cameraFileId;
   final String destinationPath;
+  final String? mediaStoreUri;
+  final PublicationStatus? verification;
+
+  bool get isSharedStorage =>
+      targetKind == 'pictures' || targetKind == 'downloads';
 
   /// Stable target selection, separate from the collision-adjusted file path.
   final String targetKind;
@@ -78,6 +93,9 @@ final class TransferJob {
     int? bytesTransferred,
     int? attemptCount,
     String? destinationPath,
+    String? mediaStoreUri,
+    bool clearMediaStoreUri = false,
+    PublicationStatus? verification,
     PublishState? publishState,
     String? fileName,
     String? checksum,
@@ -90,6 +108,12 @@ final class TransferJob {
     cameraFileId: cameraFileId,
     cameraId: cameraId,
     destinationPath: destinationPath ?? this.destinationPath,
+    mediaStoreUri: clearMediaStoreUri
+        ? null
+        : mediaStoreUri ?? this.mediaStoreUri,
+    verification: state == TransferState.queued
+        ? null
+        : verification ?? this.verification,
     targetKind: targetKind,
     targetId: targetId,
     publishState: publishState ?? this.publishState,
@@ -114,6 +138,8 @@ final class TransferJob {
     'cameraId': cameraId,
     'fileName': fileName,
     'destinationPath': destinationPath,
+    if (mediaStoreUri != null) 'mediaStoreUri': mediaStoreUri,
+    if (verification != null) 'verification': verification!.name,
     'targetKind': targetKind,
     'targetId': targetId,
     'publishState': publishState.name,
@@ -137,6 +163,10 @@ final class TransferJob {
       id: json['id'] as String,
       cameraFileId: json['cameraFileId'] as String,
       destinationPath: json['destinationPath'] as String,
+      mediaStoreUri: json['mediaStoreUri'] as String?,
+      verification: json['verification'] == null
+          ? null
+          : PublicationStatus.values.byName(json['verification'] as String),
       targetKind: json['targetKind'] as String? ?? 'appPrivate',
       targetId:
           json['targetId'] as String? ??

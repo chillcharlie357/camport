@@ -1,15 +1,19 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
+import 'package:camport/data/local/thumbnail_disk_cache.dart';
 import 'package:camport/data/protocol/ptp_codec.dart';
 import 'package:camport/data/protocol/ptp_ip_transport.dart';
 import 'package:camport/data/sony/sony_ptp_adapter.dart';
 import 'package:camport/domain/models/camera_profile.dart';
 import 'package:camport/domain/ports/raw_preview_source.dart';
+import 'package:camport/features/gallery/thumbnail_repository.dart';
 
+import 'orientation_fixtures.dart';
 import 'ptp_ip_transport_test.dart' as tcp show Camera, packet, start, data;
 
 List<int> a16(List<int> v) => [
@@ -74,6 +78,7 @@ Uint8List object(
   bool directory = false,
   String extension = 'JPG',
   String modified = '20261111T120000',
+  String? name,
 }) => Uint8List.fromList([
   ...ptpPackUint32(store),
   ...ptpPackUint16(directory ? 0x3001 : 0x3801),
@@ -90,7 +95,7 @@ Uint8List object(
   ...ptpPackUint16(directory ? 1 : 0),
   ...ptpPackUint32(0),
   ...ptpPackUint32(0),
-  ...str('DSC_${handle.toString().padLeft(4, '0')}.$extension'),
+  ...str(name ?? 'DSC_${handle.toString().padLeft(4, '0')}.$extension'),
   ...str('20261110T100000'),
   ...str(modified),
   ...str(''),
@@ -120,10 +125,16 @@ class CameraTransport extends PtpIpTransport {
   bool emptyStandardStorage = false;
   int _storageReads = 0;
   List<int> handles = [1, 2, 3, 4, 5];
+  final names = <int, String>{};
+  Completer<void>? metadataGate;
+  final metadataStarted = Completer<void>();
   final directories = <int>{};
   final errors = <int, int>{};
   String extension = 'JPG';
   Uint8List? thumbnail;
+
+  /// When set, the first bytes of every original read return this EXIF head.
+  Uint8List? exifHead;
   int? failOffset;
   bool shortSuccess = false;
   Completer<void>? block;
@@ -205,6 +216,12 @@ class CameraTransport extends PtpIpTransport {
       case 0x1007:
         return result(bytes: a32(handles));
       case 0x1008:
+        final gate = metadataGate;
+        if (gate != null) {
+          metadataGate = null;
+          metadataStarted.complete();
+          await gate.future;
+        }
         return result(
           bytes: object(
             parameters.first,
@@ -213,6 +230,7 @@ class CameraTransport extends PtpIpTransport {
             directory: directories.contains(parameters.first),
             extension: extension,
             modified: modified,
+            name: names[parameters.first],
           ),
         );
       case 0x9803:
@@ -242,6 +260,21 @@ class CameraTransport extends PtpIpTransport {
                       : 0);
         final requested = operation == 0x1009 ? size : parameters.last;
         final count = shortSuccess ? requested - 1 : requested;
+        final head = exifHead;
+        if (head != null &&
+            operation != 0x1009 &&
+            offset == 0 &&
+            requested <= head.length) {
+          if (sink != null) {
+            sink.add(head.sublist(0, requested));
+            await sink.flush();
+            return PtpResponse(0x2001, [requested], Uint8List(0), requested);
+          }
+          return result(
+            bytes: head.sublist(0, requested),
+            parameters: [requested],
+          );
+        }
         final bytes = Uint8List.fromList(
           List.generate(count, (i) => (offset + i) % 251),
         );
@@ -281,6 +314,31 @@ CameraProfile candidate({
   connectionKind: ConnectionKind.cameraAccessPoint,
   connectionConfiguration: {'host': host, 'port': '15740', ...extra},
 );
+
+void expectPreview(Uint8List jpeg, int width, int height, String corners) {
+  expect(img.decodeJpgExif(jpeg)?.imageIfd.orientation, isNull);
+  final image = img.decodeJpg(jpeg)!;
+  expect((image.width, image.height), (width, height));
+  final shades = [
+    for (final row in [height ~/ 4, 3 * height ~/ 4])
+      for (final column in [width ~/ 4, 3 * width ~/ 4])
+        (image.getPixel(column, row).r / 80).round(),
+  ];
+  expect(shades.join(), corners);
+}
+
+/// Encoded JPEG carrying [orientation], padded so the adapter's small head
+/// read can request it without hitting EOF.
+Uint8List exifHead(int orientation, {int minLength = 8 * 1024}) {
+  final jpeg = img.encodeJpg(
+    quadrants()..exif.imageIfd.orientation = orientation,
+  );
+  if (jpeg.length >= minLength) return jpeg;
+  return Uint8List.fromList([
+    ...jpeg,
+    ...List<int>.filled(minLength - jpeg.length, 0),
+  ]);
+}
 
 void main() {
   late CameraTransport wire;
@@ -466,21 +524,48 @@ void main() {
       expect(adapter.connected, isFalse);
     },
   );
+  test('a Sony rescan supersedes a pending metadata page', () async {
+    wire.handles = List.generate(15, (index) => index + 1);
+    await adapter.connect(candidate());
+    final first = await adapter.listFiles();
+    final delayed = Completer<void>();
+    wire.metadataGate = delayed;
+    final stale = adapter.listFiles(cursor: first.nextCursor);
+    await wire.metadataStarted.future;
+    final fresh = await adapter.listFiles(newestFirst: true);
+    delayed.complete();
+    await expectLater(stale, throwsStateError);
+    final last = await adapter.listFiles(cursor: fresh.nextCursor);
+    expect(last.items.last.id, '00010001:00000001');
+    expect(last.nextCursor, isNull);
+  });
+
   test(
-    'lazy metadata pagination skips associations and invalidates old cursor',
+    'Sony returns eight files early then 20 per page, skipping directories',
     () async {
-      wire.handles = List.generate(25, (i) => i + 1);
+      wire.handles = List.generate(114, (index) => index + 1)..remove(90);
       wire.directories.add(1);
       await adapter.connect(candidate());
       expect(wire.calls.where((c) => c.op == 0x1008), isEmpty);
       final first = await adapter.listFiles();
-      expect(first.items, hasLength(20));
+      expect(first.items, hasLength(8));
       expect(first.items.first.id, '00010001:00000002');
       expect(first.items.first.directory, contains(adapter.profile!.id));
-      expect(wire.calls.where((c) => c.op == 0x1008), hasLength(21));
-      final last = await adapter.listFiles(cursor: first.nextCursor);
-      expect(last.items, hasLength(4));
-      expect(last.nextCursor, isNull);
+      expect(wire.calls.where((c) => c.op == 0x1008), hasLength(9));
+      final pageSizes = <int>[first.items.length];
+      var cursor = first.nextCursor;
+      String? lastId;
+      while (cursor != null) {
+        final page = await adapter.listFiles(cursor: cursor);
+        pageSizes.add(page.items.length);
+        lastId = page.items.isNotEmpty ? page.items.last.id : lastId;
+        cursor = page.nextCursor;
+      }
+      expect(pageSizes, [8, 20, 20, 20, 20, 20, 4]);
+      expect(lastId, '00010001:00000072');
+      final newest = await adapter.listFiles(newestFirst: true);
+      expect(newest.items.first.id, '00010001:00000072');
+      expect(newest.items.last.id, '00010001:0000006b');
       await adapter.close();
       await adapter.connect(candidate());
       await expectLater(
@@ -602,6 +687,143 @@ void main() {
       expect(await adapter.loadThumbnail('00010001:00000001'), isNull);
     },
   );
+  test(
+    'JPEG decoder rotations and reflections survive transcoding once',
+    () async {
+      await adapter.connect(candidate());
+      wire.extension = 'ARW';
+      final raw = await adapter.describeFile('00010001:00000001');
+      wire.calls.clear();
+      for (final (tag, width, height, corners) in [
+        (null, 96, 64, '0123'),
+        (1, 96, 64, '0123'),
+        (2, 96, 64, '1032'),
+        (3, 96, 64, '3210'),
+        (4, 96, 64, '2301'),
+        (5, 64, 96, '0213'),
+        (6, 64, 96, '2031'),
+        (7, 64, 96, '3120'),
+        (8, 64, 96, '1302'),
+        (9, 96, 64, '0123'),
+      ]) {
+        wire.thumbnail = img.encodeJpg(
+          quadrants()..exif.imageIfd.orientation = tag,
+        );
+        expectPreview(
+          (await adapter.loadThumbnail(raw.id))!,
+          width,
+          height,
+          corners,
+        );
+      }
+      wire.thumbnail = img.encodeJpg(
+        quadrants(width: 1200, height: 750)..exif.imageIfd.orientation = 7,
+      );
+      expectPreview((await adapter.loadThumbnail(raw.id))!, 320, 512, '3120');
+      final preview = await adapter.loadRawPreview(raw);
+      expectPreview(preview!.bytes, 750, 1200, '3120');
+      expect(preview.quality, RawPreviewQuality.thumbnail);
+      expect(wire.calls.map((call) => call.op).toSet(), {0x100a});
+    },
+  );
+  test(
+    'page prefetch rotates EXIF-less thumbnails from the original orientation',
+    () async {
+      await adapter.connect(candidate());
+      wire.extension = 'ARW';
+      wire.exifHead = exifHead(6);
+      final page = await adapter.listFiles();
+      final raw = page.items.first;
+      // Real Sony GetThumb returns a plain JPEG with no orientation tag.
+      wire.thumbnail = img.encodeJpg(quadrants());
+      wire.calls.clear();
+      final thumbnail = await adapter.loadThumbnail(raw.id);
+      expectPreview(thumbnail!, 64, 96, '2031');
+      expect(wire.calls.map((call) => call.op).toSet(), {0x100a});
+    },
+  );
+  test('RAW and JPG with the same base name read orientation once', () async {
+    await adapter.connect(candidate());
+    wire.handles = [1, 2];
+    wire.names.addAll({1: 'DSC0001.ARW', 2: 'DSC0001.JPG'});
+    wire.exifHead = exifHead(8);
+    final page = await adapter.listFiles();
+    expect(page.items.map((file) => file.name), ['DSC0001.ARW', 'DSC0001.JPG']);
+    expect(wire.calls.where((call) => call.op == 0x101b), hasLength(1));
+    wire.thumbnail = img.encodeJpg(quadrants());
+    expectPreview(
+      (await adapter.loadThumbnail(page.items.last.id))!,
+      64,
+      96,
+      '1302',
+    );
+  });
+  test('unreliable PNG orientation leaves landscape pixels alone', () async {
+    await adapter.connect(candidate());
+    for (final sample in [
+      img.encodePng(quadrants()),
+      portraitPng(corruptChecksum: true),
+      portraitPng(orientation: img.IfdValueShort(9)),
+      portraitPng(orientation: img.IfdValueShort.list([6, 8])),
+    ]) {
+      wire.thumbnail = sample;
+      final thumbnail = await adapter.loadThumbnail('00010001:00000001');
+      expectPreview(thumbnail!, 96, 64, '0123');
+    }
+  });
+  test('replaces pre-orientation cache and reopens upright offline', () async {
+    await adapter.connect(candidate());
+    final file = await adapter.describeFile('00010001:00000001');
+    final legacy = jsonEncode([
+      'camera/card',
+      file.id,
+      file.thumbnailKey,
+      file.byteLength,
+      file.capturedAt?.toIso8601String(),
+    ]);
+    final cache = ThumbnailDiskCache(directory: temp);
+    await cache.write(legacy, img.encodeJpg(quadrants()));
+    final first = ThumbnailRepository(
+      adapter: adapter,
+      namespace: 'camera/card',
+      diskCache: cache,
+    );
+    wire.thumbnail = portraitPng();
+    wire.calls.clear();
+    final loaded = await first.loadForPreview(file);
+    first.dispose();
+    await cache.close();
+    expectPreview(loaded!, 64, 96, '2031');
+    expect(wire.calls.map((call) => call.op).toSet(), {0x100a});
+
+    wire.calls.clear();
+    wire.thumbnail = null;
+    final reopened = ThumbnailDiskCache(directory: temp);
+    addTearDown(reopened.close);
+    final next = ThumbnailRepository(
+      adapter: adapter,
+      namespace: 'camera/card',
+      diskCache: reopened,
+    );
+    addTearDown(next.dispose);
+    final cached = await next.loadForPreview(file);
+    expect(cached, loaded);
+    expectPreview(cached!, 64, 96, '2031');
+    expect(wire.calls, isEmpty);
+  });
+  test('PNG EXIF orients both thumbnail and larger RAW preview once', () async {
+    await adapter.connect(candidate());
+    wire.extension = 'ARW';
+    final raw = await adapter.describeFile('00010001:00000001');
+    wire.thumbnail = portraitPng(width: 768, height: 480);
+    wire.calls.clear();
+    final thumbnail = await adapter.loadThumbnail(raw.id);
+    final preview = await adapter.loadRawPreview(raw);
+    expectPreview(thumbnail!, 320, 512, '2031');
+    expectPreview(preview!.bytes, 480, 768, '2031');
+    expect(preview.quality, RawPreviewQuality.thumbnail);
+    expect(wire.calls.map((call) => call.op).toSet(), {0x100a});
+  });
   test(
     'large GetThumb stays a thumbnail without requesting the original',
     () async {

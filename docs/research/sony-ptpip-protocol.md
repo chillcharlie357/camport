@@ -38,3 +38,14 @@ libgphoto2（IEM 时代）把同一角色命名为 `SDIO_GetPartialLargeObject =
 ## 边界
 
 本文件只建立“实现与公开逆向成果一致”的静态事实，不证明真机可用。C-01（第一代 ZV-E10 真机文件列表/缩略图/预览/原片/恢复）仍是唯一能闭合“真实可用”的门槛。
+
+## 真机核对：缩略图与拍摄方向元信息
+
+日期：2026-12-13。机型：第一代 ZV-E10，Smartphone Connect / 内容传输，Android 真机。以下是抓包与文件头解析得到的确定结论，用于解释“竖拍照片显示成横拍”。
+
+1. **标准缩略图没有方向信息。** `GetThumb (0x100A)` 返回约 160×120 的 JPEG，真机上用系统工具读取不到 EXIF orientation。缩略图本身不携带方向信号，Flutter/Skia 也就无法自动旋转。
+2. **ObjectInfo 的宽高不能判断横竖。** `GetObjectInfo (0x1008)` 的 `ImagePixWidth/ImagePixHeight` 在所有样本上都是 6000×4000，即传感器横向尺寸；竖拍照片同样如此，方向只存在于原片的 EXIF `orientation (0x0112)`。
+3. **对象属性列表没有方向属性。** `GetObjectPropList (0x9805)` 返回 10 个标准 MTP 对象属性（StorageID、ObjectFormat、ProtectionStatus、ObjectSize、ObjectFileName、DateCreated、Width、Height、ImageBitDepth 等）。其中 `0xDCD3` 对照 libgphoto2 `ptp.h` 是 `PTP_OPC_ImageBitDepth`，不是方向；标准 MTP 也没有方向属性。
+4. **可靠来源是原片头部的 EXIF。** 实测同一张照片的 ARW 与 JPG 都返回 `orientation=8`（竖拍），横拍为 `1`。Sony JPEG 的 APP1 Exif 段常大于 8 KiB 且内嵌整张缩略图，但 TIFF 头与 IFD0（含 0x0112）位于段首；ARW 是 TIFF 容器，IFD0 同样在文件前部。因此只读文件头即可解析方向，不需要下载完整原片。
+
+据此，CamPort 在分页扫描时对每页的 RAW/JPEG 各读取 8 KiB 头部（优先 Sony `0x9211`，其次标准 `0x101B`），批量解析 orientation 并按文件缓存；缩略图与 RAW 可显示图在转码时只归正一次，原片字节保持不变。`image` 包的 JPEG 解码器会自动应用原片 EXIF 方向并清除标签，而 `GetThumb` 没有 EXIF，所以由适配器显式应用预取到的方向。

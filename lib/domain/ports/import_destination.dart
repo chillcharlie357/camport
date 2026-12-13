@@ -7,6 +7,32 @@ import 'package:flutter/foundation.dart';
 
 import '../models/transfer_job.dart';
 
+final class Publication {
+  const Publication({this.mediaStoreUri});
+
+  final String? mediaStoreUri;
+}
+
+final class PublicationCheck {
+  const PublicationCheck(this.status, {this.mediaStoreUri, this.reason});
+
+  final PublicationStatus status;
+  final String? mediaStoreUri;
+
+  /// Human-readable explanation for an unconfirmed or failed check. Empty for
+  /// a confirmed [PublicationStatus.matched] result.
+  final String? reason;
+}
+
+abstract interface class SharedImportDestination implements ImportDestination {
+  Future<PublicationCheck> verifyPublication(TransferJob job);
+
+  /// Content-level verification used only to recover a previously failed job.
+  /// A confirmed match requires the persisted source SHA-256, not just a
+  /// matching name or length.
+  Future<PublicationCheck> verifyContent(TransferJob job);
+}
+
 /// Publication boundary. The queue owns verified temporary bytes and durable
 /// intent; a target owns the final location and its atomic publication step.
 abstract interface class ImportDestination {
@@ -19,8 +45,8 @@ abstract interface class ImportDestination {
   /// filesystem directory that scoped storage may not expose directly.
   Future<Set<String>> existingNames();
 
-  /// False means the final name was occupied and the queue must choose another.
-  FutureOr<bool> publishReserved(File partial, TransferJob job);
+  /// Null means the final name was occupied and the queue must choose another.
+  FutureOr<Publication?> publishReserved(File partial, TransferJob job);
 
   /// Check this job's publication, including length and digest. A copy target
   /// can have both staged and published bytes after a lost acknowledgement.
@@ -84,7 +110,7 @@ final class PrivateImportDestination implements ImportDestination {
   }
 
   @override
-  bool publishReserved(File partial, TransferJob job) {
+  Publication? publishReserved(File partial, TransferJob job) {
     final destination = File(job.destinationPath);
     directory.createSync(recursive: true);
     try {
@@ -92,7 +118,7 @@ final class PrivateImportDestination implements ImportDestination {
     } on FileSystemException {
       if (FileSystemEntity.typeSync(destination.path, followLinks: false) !=
           FileSystemEntityType.notFound) {
-        return false;
+        return null;
       }
       rethrow;
     }
@@ -101,7 +127,7 @@ final class PrivateImportDestination implements ImportDestination {
       // reclaim an exact marker; never guess ownership from a filename.
       destination.writeAsStringSync(_marker(job), flush: true);
       partial.renameSync(destination.path);
-      return true;
+      return const Publication();
     } catch (_) {
       releaseReservation(job);
       rethrow;

@@ -24,6 +24,28 @@ final class CameraWifiUnavailableException implements Exception {
   String toString() => message;
 }
 
+/// The saved camera has no usable Wi-Fi credential, so CamPort cannot request
+/// its network. The user must re-scan the QR code or connect manually.
+final class CameraCredentialUnavailableException implements Exception {
+  const CameraCredentialUnavailableException(this.message);
+
+  final String message;
+
+  @override
+  String toString() => message;
+}
+
+/// The camera that answered the connection is not the saved camera. The
+/// gallery and transfer tasks for the saved camera must never be reused.
+final class CameraIdentityMismatchException implements Exception {
+  const CameraIdentityMismatchException(this.message);
+
+  final String message;
+
+  @override
+  String toString() => message;
+}
+
 /// A connected camera has its own protocol, source identity, and lifecycle.
 /// The gallery and transfer queue operate through this boundary regardless of
 /// camera brand. An implementation must reject downloads if the source changed.

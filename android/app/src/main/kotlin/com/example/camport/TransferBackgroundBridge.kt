@@ -34,7 +34,7 @@ class TransferBackgroundBridge(private val app: CameraTransferApplication) : Met
     private var joinPermissionRequest: Pair<Int, List<String>>? = null
     private var nextLocalPermissionRequestCode = 5_000
 
-    private data class JoinArgs(
+    private class JoinArgs(
         val ssid: String,
         val password: String,
         val security: String,
@@ -114,7 +114,11 @@ class TransferBackgroundBridge(private val app: CameraTransferApplication) : Met
                     network.release()
                     result.success(null)
                 }
-                "joinCameraWifi" -> joinCameraWifi(call, result)
+                "joinCameraWifi" -> try {
+                    joinCameraWifi(call, result)
+                } catch (_: RuntimeException) {
+                    result.error("wifi_join_failed", "无法连接相机 Wi-Fi，请重新扫码。", null)
+                }
                 "openWifiSettings" -> {
                     val host = activity.get()
                     check(host != null && resumed) { "Open Wi-Fi settings while the app is visible" }

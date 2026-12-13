@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../app/app_theme.dart';
+import '../../domain/models/camera_file.dart';
 import '../../domain/models/gallery_entry.dart';
 import 'camera_thumbnail.dart';
 import 'thumbnail_repository.dart';
@@ -12,6 +13,7 @@ class CameraFileTile extends StatelessWidget {
     required this.onTap,
     required this.onToggleSelection,
     required this.thumbnails,
+    this.onVisibleFrame,
     super.key,
   });
 
@@ -20,6 +22,7 @@ class CameraFileTile extends StatelessWidget {
   final VoidCallback onTap;
   final VoidCallback onToggleSelection;
   final ThumbnailRepository thumbnails;
+  final ValueChanged<CameraFile>? onVisibleFrame;
 
   @override
   Widget build(BuildContext context) {
@@ -57,6 +60,7 @@ class CameraFileTile extends StatelessWidget {
                     CameraThumbnail(
                       file: file,
                       repository: thumbnails,
+                      onVisibleFrame: onVisibleFrame,
                       compact: true,
                     ),
                     Positioned(

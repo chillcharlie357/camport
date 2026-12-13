@@ -6,12 +6,16 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:camport/domain/models/camera_file.dart';
+import 'package:camport/domain/models/camera_page.dart';
 import 'package:camport/domain/models/transfer_progress.dart';
 import 'package:camport/domain/ports/raw_preview_source.dart';
+import 'package:camport/features/gallery/preview_import_result.dart';
 import 'package:image/image.dart' as img;
 
 import 'gallery_screen_test.dart' show openFilters, openGallery;
+import 'gallery_paging_test.dart' show dated;
 import 'gallery_test.dart' show ListingAdapter, file;
+import 'orientation_fixtures.dart';
 
 class RawPreviewAdapter extends ListingAdapter implements RawPreviewSource {
   RawPreviewAdapter({bool paired = false})
@@ -69,7 +73,100 @@ class ThumbnailListingAdapter extends ListingAdapter {
   }
 }
 
+class ScanningAdapter extends ThumbnailListingAdapter {
+  final second = Completer<CameraPage<CameraFile>>();
+  final third = Completer<CameraPage<CameraFile>>();
+  final cursors = <String?>[];
+
+  @override
+  Future<CameraPage<CameraFile>> listFiles({
+    String? cursor,
+    bool newestFirst = false,
+  }) async {
+    cursors.add(cursor);
+    if (cursor == 'second') return second.future;
+    if (cursor == 'third') return third.future;
+    return CameraPage(items: files.take(8).toList(), nextCursor: 'second');
+  }
+}
+
 void main() {
+  testWidgets('scan timing separates first image, usable date and completion', (
+    tester,
+  ) async {
+    final output = <String>[];
+    final previous = debugPrint;
+    debugPrint = (message, {wrapWidth}) {
+      if (message != null && message.startsWith('CamPort scan:')) {
+        output.add(message);
+      } else {
+        previous(message, wrapWidth: wrapWidth);
+      }
+    };
+    try {
+      final adapter = ScanningAdapter();
+      await openGallery(tester, adapter: adapter);
+      final first = find.byType(Image).first;
+      await tester.runAsync(
+        () => precacheImage(
+          tester.widget<Image>(first).image,
+          tester.element(first),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(output, [contains('firstImage')]);
+      adapter.second.complete(
+        CameraPage(items: [dated('known', 9)], nextCursor: 'third'),
+      );
+      await tester.pumpAndSettle();
+      expect(output.last, contains('firstDate'));
+      adapter.third.complete(CameraPage(items: [dated('last', 8)]));
+      await tester.pumpAndSettle();
+      expect(output, [
+        contains('firstImage'),
+        contains('firstDate'),
+        contains('complete files=10'),
+      ]);
+      expect(output, everyElement(matches(r'elapsed=\d+ms')));
+    } finally {
+      debugPrint = previous;
+    }
+  });
+
+  testWidgets('metadata advances past a page while preview stays open', (
+    tester,
+  ) async {
+    final adapter = ScanningAdapter();
+    await openGallery(tester, adapter: adapter);
+    await tester.tap(find.byKey(const ValueKey('preview-0')));
+    await tester.pumpAndSettle();
+    adapter.second.complete(
+      CameraPage(items: adapter.files.sublist(8, 12), nextCursor: 'third'),
+    );
+    await tester.pumpAndSettle();
+    expect(adapter.cursors, [null, 'second', 'third']);
+    adapter.third.complete(CameraPage(items: adapter.files.skip(12).toList()));
+    await tester.pumpAndSettle();
+    expect(find.bySemanticsLabel('DSC_0.JPG 缩略图'), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.text('全库结果 · 共 100 个文件'), findsOneWidget);
+    expect(adapter.originalRequests, 0);
+  });
+
+  testWidgets('visible thumbnails load during scanning, prefetch waits', (
+    tester,
+  ) async {
+    final adapter = ScanningAdapter();
+    await openGallery(tester, adapter: adapter);
+    expect(adapter.requests, containsAll(['0', '1']));
+    expect(adapter.requests, isNot(contains('4')));
+    adapter.second.complete(CameraPage(items: adapter.files.skip(8).toList()));
+    await tester.pumpAndSettle();
+    expect(adapter.requests, contains('4'));
+    expect(adapter.originalRequests, 0);
+  });
+
   testWidgets('viewport requests only visible thumbnails plus one row', (
     tester,
   ) async {
@@ -184,7 +281,7 @@ void main() {
         tester,
         adapter: adapter,
         cameraName: '相机',
-        onImportForView: (_) async => null,
+        onImportForView: (_) async => PreviewImportResult.empty,
       );
       await tester.tap(find.byKey(const ValueKey('preview-raw')));
       await tester.pumpAndSettle();
@@ -221,7 +318,7 @@ void main() {
         cameraName: '相机',
         onImportForView: (files) async {
           imports.addAll(files.map((file) => file.id));
-          return null;
+          return PreviewImportResult.empty;
         },
       );
       await tester.tap(find.byKey(const ValueKey('preview-raw')));
@@ -244,7 +341,7 @@ void main() {
       final imported = <String>[];
       final saved = File(
         '${Directory.systemTemp.path}/camport-view-${DateTime.now().microsecondsSinceEpoch}.jpg',
-      )..writeAsBytesSync(img.encodeJpg(img.Image(width: 4, height: 4)));
+      )..writeAsBytesSync(portraitJpeg());
       addTearDown(() => saved.deleteSync());
       await openGallery(
         tester,
@@ -252,7 +349,11 @@ void main() {
         cameraName: '相机',
         onImportForView: (files) async {
           imported.addAll(files.map((file) => file.id));
-          return saved.path;
+          return PreviewImportResult(
+            completed: {'jpeg': saved.path},
+            queued: ['raw'],
+            failed: const {},
+          );
         },
       );
       await tester.tap(find.byKey(const ValueKey('preview-raw')));
@@ -265,6 +366,7 @@ void main() {
         find.byKey(const ValueKey('saved-original-image')),
         findsOneWidget,
       );
+      await expectPortrait(tester);
     },
   );
 }

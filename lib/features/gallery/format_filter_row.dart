@@ -133,6 +133,23 @@ class GalleryDisplaySheet extends StatelessWidget {
                 value: controller.mergeRawJpeg,
                 onChanged: controller.setMergeRawJpeg,
               ),
+              const Divider(),
+              ListTile(
+                minTileHeight: 48,
+                contentPadding: const EdgeInsets.symmetric(horizontal: 8),
+                title: const Text('每页载入数量'),
+                subtitle: const Text('图库每次从相机读取的元信息条数'),
+                trailing: DropdownButton<int>(
+                  value: controller.pageSize,
+                  items: [
+                    for (final size in [10, 20, 40, 100])
+                      DropdownMenuItem(value: size, child: Text('$size')),
+                  ],
+                  onChanged: (size) {
+                    if (size != null) controller.setPageSize(size);
+                  },
+                ),
+              ),
               const SizedBox(height: 12),
               const Text('格式先筛选原文件，再合并显示。切换显示方式会保留已选文件。'),
             ],
