@@ -189,8 +189,9 @@ final class SharedStorageImportDestination implements SharedImportDestination {
         displayName: _basename(job.destinationPath),
         relativePath: _relativePath,
       );
-      if (entry == null)
+      if (entry == null) {
         return const PublicationCheck(PublicationStatus.missing);
+      }
       if (entry.size != job.totalBytes) {
         return const PublicationCheck(PublicationStatus.lengthMismatch);
       }
