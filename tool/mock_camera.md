@@ -2,16 +2,24 @@
 
 在 Flutter 工程根目录（含 pubspec.yaml）运行。两个终端都用 Bash，先执行 `source scripts/dev.sh`。首次使用先执行 `tool/flutterw --no-version-check pub get`。
 
-## 在 Mac 上手动联调
+## Android 真机联调（Mac 运行模拟服务）
 
 终端一启动只读 PTP/IP 服务。App 只接受局域网 IPv4，因而使用 Mac 自己的 Wi-Fi 地址。若 Wi-Fi 不在 en0，请换成实际网卡。只在可信网络使用，局域网内其他设备也能读取示例照片。
 
 ```bash
+source scripts/dev.sh
 ip=$(ipconfig getifaddr en0)
 test -n "$ip" && tool/flutterw --dart tool/mock_camera.dart --host="$ip"
 ```
 
-终端二运行 `tool/flutterw --no-version-check run -d macos`。在连接页展开「其他连接方式」，填服务打印的 IP 和端口（默认 15740）。无需扫码或搜索。打开相机日历后，默认有三个日期，每天 24 张。可检查缩略图、预览、导入，再用 Ctrl+C 停服务模拟断线，原命令重启后重连。导入会实际写入本地文件。
+终端二在 Android 真机上优先用 Flutter 热重载，不必每次构建安装 APK：
+
+```bash
+source scripts/dev.sh
+tool/flutterw --no-version-check run -d <android-device-id>
+```
+
+在连接页展开「其他连接方式」，填服务打印的 IP 和端口（默认 15740）。无需扫码或搜索。打开相机日历后，默认有三个日期，每天 24 张。可检查缩略图、预览、导入，再用 Ctrl+C 停服务模拟断线，原命令重启后重连。导入会实际写入本地文件。
 
 ## Android 模拟器
 
