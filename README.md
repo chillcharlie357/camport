@@ -54,8 +54,14 @@ the first release.
   thumbnail concurrency to one.
 - **Single-photo preview** opens from the gallery, swipes horizontally between
   adjacent files, supports zoom, and prefetches neighboring previews on both
-  sides. The current image takes priority and uses a compressed preview or a
-  paired RAW embedded preview where available.
+  sides. It uses a fixed black canvas in both light and dark themes, shows the
+  complete image with `contain` (no crop or stretch), places metadata below the
+  photo in portrait and to its right in landscape, and keeps the current file
+  and selection state across rotation.
+- The preview metadata row follows the current member: file name, position,
+  format, size, capture time, and preview source. Lightweight format tabs
+  appear only for merged multi-member entries; single-format entries have no
+  format button. Switching formats never requests full originals.
 - **Compressed preview fallback**: valid local cache or imported original,
   unique paired RAW embedded preview, camera-generated Sony JPEG preview
   (`0x9803` + `0xD8B0` on the verified ZV-E10 path), bounded embedded preview,
@@ -90,6 +96,9 @@ calendar, gallery pagination, thumbnail, orientation, and compressed-preview
 paths have been verified on a real ZV-E10. Full hardware acceptance and
 performance baselines are still in progress, so CamPort does not yet claim
 broad model compatibility or benchmark superiority over other apps.
+The V4 single-photo preview layout, metadata row, and format tabs are covered
+by automated widget tests in light/dark and portrait/landscape; device
+acceptance for that V4 layout is still pending.
 
 V4 calendar offline sync, calibration-failure preservation, rebuild
 confirmation, and offline transfer blocking are covered by snapshot and
