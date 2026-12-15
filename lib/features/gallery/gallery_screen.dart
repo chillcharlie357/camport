@@ -342,21 +342,31 @@ class _GalleryScreenState extends State<GalleryScreen> {
 
   Future<void> _importFiles(List<CameraFile> files) async {
     final action = widget.onImport;
-    if (action == null) {
+    if (action == null || !_isConnected()) {
       _showImportNotice();
       return;
     }
     if (_importing || files.isEmpty) return;
     final selection = _controller.selection;
     final session = _calendarSession;
+    final summary = summarizeGalleryImport(
+      files: files,
+      jobs: widget.importedJobs?.call() ?? const [],
+      cameraId: widget.cameraId,
+    );
     setState(() => _importing = true);
     try {
       final choice = await showGalleryImportDialog(
         context,
-        files: files,
+        files: summary.pendingFiles,
+        skippedCount: summary.skippedCount,
         hasSharedStorage: widget.hasSharedStorage,
       );
       if (!mounted || choice == null) return;
+      if (choice.viewQueue) {
+        widget.onOpenQueue?.call();
+        return;
+      }
       if (widget.isConnected?.call() == false) {
         throw StateError('相机已断开，请重连后重试');
       }
@@ -369,7 +379,7 @@ class _GalleryScreenState extends State<GalleryScreen> {
       if (target == null) {
         throw StateError('缺少保存目标，无法导入');
       }
-      await action(files, target);
+      await action(summary.pendingFiles, target);
       if (!mounted || session != _calendarSession) return;
       selection.removeImported(files);
       widget.onOpenQueue?.call();
@@ -450,9 +460,11 @@ class _GalleryScreenState extends State<GalleryScreen> {
           controller: _controller,
           thumbnails: _thumbnails,
           previews: _previews,
+          importedJobs: widget.importedJobs,
+          activity: widget.activity,
           onCurrentChanged: (file) => current = file,
-          isDemo: widget.cameraName == null,
-          onImport: widget.onImportForView,
+          isDemo: !_connected || widget.cameraName == null,
+          onImport: _connected ? widget.onImportForView : null,
           readSavedPhoto: widget.onReadSavedPhoto,
         ),
       ),
@@ -482,6 +494,9 @@ class _GalleryScreenState extends State<GalleryScreen> {
         ),
       );
   }
+
+  bool _isConnected() =>
+      widget.isConnected?.call() ?? widget.cameraName != null;
 
   GalleryFeed _syncFeed(double width, double viewportHeight) {
     final entries = _controller.visibleEntries;
@@ -694,6 +709,7 @@ class _GalleryScreenState extends State<GalleryScreen> {
           bottomNavigationBar: GallerySelectionBar(
             selectedCount: _controller.selectedCount,
             isDemo: widget.onImport == null,
+            canImport: _connected,
             onClear: _controller.clearSelection,
             onImport: _importSelected,
           ),
@@ -790,6 +806,7 @@ class _PreviewNotice extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
     return Padding(
       padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
       child: LayoutBuilder(
@@ -805,9 +822,8 @@ class _PreviewNotice extends StatelessWidget {
                 : connected
                 ? '已连接 · 按需预览'
                 : '连接中断 · 缓存仍可查看',
-            style: Theme.of(context).textTheme.bodySmall?.copyWith(
-              color: Theme.of(context).colorScheme.onSurfaceVariant,
-            ),
+            style: Theme.of(context).textTheme.bodySmall
+                ?.copyWith(color: scheme.onSurfaceVariant),
           );
 
           if (constraints.maxWidth < 300 || largeText) {
@@ -936,13 +952,14 @@ class _FeedBoundary extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
     return Padding(
       padding: const EdgeInsets.fromLTRB(20, 10, 20, 0),
       child: Center(
         child: Text(
           label,
           style: Theme.of(context).textTheme.bodySmall
-              ?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
+              ?.copyWith(color: scheme.onSurfaceVariant),
         ),
       ),
     );
@@ -962,17 +979,14 @@ class _GalleryMessage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
     return Center(
       child: Padding(
         padding: const EdgeInsets.all(32),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(
-              icon,
-              size: 32,
-              color: Theme.of(context).colorScheme.onSurfaceVariant,
-            ),
+            Icon(icon, size: 32, color: scheme.onSurfaceVariant),
             const SizedBox(height: 14),
             Text(title, style: Theme.of(context).textTheme.titleMedium),
             const SizedBox(height: 6),

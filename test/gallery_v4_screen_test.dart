@@ -240,7 +240,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.fling(find.byType(PageView), const Offset(-280, 0), 1000);
       await tester.pumpAndSettle();
-      expect(find.text('IMG_1_2.ARW'), findsWidgets);
+      expect(find.text('IMG_1_2.JPG'), findsWidgets);
       await tester.pageBack();
       await tester.pumpAndSettle();
 

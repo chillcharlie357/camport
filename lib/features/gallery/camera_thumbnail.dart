@@ -25,16 +25,16 @@ class CameraThumbnail extends StatelessWidget {
   Widget build(BuildContext context) => AnimatedBuilder(
     animation: repository,
     builder: (context, _) {
-      final state = repository.stateFor(file);
-      final bytes = state.bytes;
-      final colors = Theme.of(context).colorScheme;
+      final scheme = Theme.of(context).colorScheme;
       final placeholderColor = darkBackground
           ? Colors.white70
-          : colors.onSurfaceVariant;
+          : scheme.onSurfaceVariant;
+      final state = repository.stateFor(file);
+      final bytes = state.bytes;
       return ColoredBox(
         color: darkBackground
             ? Colors.transparent
-            : colors.surfaceContainerHighest,
+            : scheme.surfaceContainerHighest,
         child: bytes != null
             ? Image(
                 image: ResizeImage(

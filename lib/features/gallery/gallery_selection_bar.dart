@@ -9,17 +9,19 @@ class GallerySelectionBar extends StatelessWidget {
     required this.isDemo,
     required this.onClear,
     required this.onImport,
+    this.canImport = true,
     super.key,
   });
 
   final int selectedCount;
   final bool isDemo;
+  final bool canImport;
   final VoidCallback onClear;
   final VoidCallback onImport;
 
   @override
   Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
     final countLabel = Semantics(
       liveRegion: true,
       child: Text(
@@ -35,11 +37,13 @@ class GallerySelectionBar extends StatelessWidget {
     final importButton = Tooltip(
       message: selectedCount == 0
           ? '先选择文件'
+          : !canImport
+          ? '相机未连接，恢复连接后才能导入'
           : isDemo
           ? '未连接相机，无法导入'
           : '将所选原始文件加入导入队列',
       child: FilledButton.icon(
-        onPressed: selectedCount == 0 ? null : onImport,
+        onPressed: selectedCount == 0 || isDemo || !canImport ? null : onImport,
         icon: const Icon(Icons.file_download_outlined, size: 19),
         label: const Text('导入'),
         style: FilledButton.styleFrom(
@@ -51,8 +55,10 @@ class GallerySelectionBar extends StatelessWidget {
 
     return Container(
       decoration: BoxDecoration(
-        color: colors.surface,
-        border: Border(top: BorderSide(color: colors.outlineVariant)),
+        color: theme.scaffoldBackgroundColor,
+        border: Border(
+          top: BorderSide(color: theme.colorScheme.outlineVariant),
+        ),
       ),
       child: SafeArea(
         top: false,
@@ -112,9 +118,8 @@ class GallerySelectionSummary extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final current = entry;
-    final colors = Theme.of(context).colorScheme;
     return Material(
-      color: colors.surface,
+      color: Theme.of(context).scaffoldBackgroundColor,
       child: SafeArea(
         top: false,
         minimum: const EdgeInsets.symmetric(horizontal: 12),

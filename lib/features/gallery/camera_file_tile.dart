@@ -26,7 +26,7 @@ class CameraFileTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final colors = theme.colorScheme;
+    final scheme = theme.colorScheme;
     final file = entry.representative;
     final selectionLabel = switch (selection) {
       true => '取消选择',
@@ -35,11 +35,11 @@ class CameraFileTile extends StatelessWidget {
     };
 
     return Material(
-      color: colors.surface,
+      color: scheme.surface,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(8),
         side: BorderSide(
-          color: selection != false ? colors.primary : colors.outlineVariant,
+          color: selection != false ? scheme.primary : scheme.outlineVariant,
           width: selection != false ? 1.5 : 1,
         ),
       ),
@@ -99,7 +99,7 @@ class CameraFileTile extends StatelessWidget {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: theme.textTheme.bodyMedium?.copyWith(
-                        color: colors.onSurface,
+                        color: scheme.onSurface,
                         fontWeight: FontWeight.w600,
                       ),
                     ),
@@ -121,7 +121,7 @@ class CameraFileTile extends StatelessWidget {
                       Text(
                         '部分已选',
                         style: theme.textTheme.bodySmall?.copyWith(
-                          color: colors.primary,
+                          color: scheme.primary,
                         ),
                       ),
                   ],

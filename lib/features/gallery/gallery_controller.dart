@@ -172,6 +172,13 @@ final class GalleryController extends ChangeNotifier {
   int get pageSize => preferences.pageSize;
   void setPageSize(int value) => preferences.setPageSize(value);
 
+  bool get filmstripVisible => preferences.filmstripVisible;
+  void setFilmstripVisible(bool value) =>
+      preferences.setFilmstripVisible(value);
+  FilmstripSize get filmstripSize => preferences.filmstripSize;
+  void setFilmstripSize(FilmstripSize value) =>
+      preferences.setFilmstripSize(value);
+
   Object? get persistenceError => preferences.error;
 
   List<GalleryEntry>? _entries;
