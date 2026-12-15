@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 
-import '../../app/app_theme.dart';
 import '../../domain/models/camera_file.dart';
 import '../../domain/ports/camera_adapter.dart';
 import 'thumbnail_repository.dart';
@@ -26,10 +25,16 @@ class CameraThumbnail extends StatelessWidget {
   Widget build(BuildContext context) => AnimatedBuilder(
     animation: repository,
     builder: (context, _) {
+      final scheme = Theme.of(context).colorScheme;
+      final placeholderColor = darkBackground
+          ? Colors.white70
+          : scheme.onSurfaceVariant;
       final state = repository.stateFor(file);
       final bytes = state.bytes;
       return ColoredBox(
-        color: darkBackground ? Colors.transparent : AppTheme.raisedSurface,
+        color: darkBackground
+            ? Colors.transparent
+            : scheme.surfaceContainerHighest,
         child: bytes != null
             ? Image(
                 image: ResizeImage(
@@ -52,43 +57,40 @@ class CameraThumbnail extends StatelessWidget {
                   return child;
                 },
                 semanticLabel: '${file.name} 缩略图',
-                errorBuilder: (_, _, _) => _placeholder(retry: true),
+                errorBuilder: (_, _, _) =>
+                    _placeholder(retry: true, color: placeholderColor),
               )
-            : _placeholder(retry: state.status == ThumbnailStatus.error),
+            : _placeholder(
+                retry: state.status == ThumbnailStatus.error,
+                color: placeholderColor,
+              ),
       );
     },
   );
 
-  Widget _placeholder({required bool retry}) => Center(
+  Widget _placeholder({required bool retry, required Color color}) => Center(
     child: retry
         ? IconButton(
             tooltip: '重试缩略图',
             constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
             onPressed: () => repository.retry(file),
-            icon: Icon(Icons.refresh, color: _placeholderColor),
+            icon: Icon(Icons.refresh, color: color),
           )
         : Column(
             mainAxisSize: MainAxisSize.min,
             children: [
               ExcludeSemantics(
-                child: Icon(
-                  Icons.image_outlined,
-                  size: 32,
-                  color: _placeholderColor,
-                ),
+                child: Icon(Icons.image_outlined, size: 32, color: color),
               ),
               if (!compact) ...[
                 const SizedBox(height: 12),
                 Text(
                   '暂无缩略图',
                   textAlign: TextAlign.center,
-                  style: TextStyle(color: _placeholderColor),
+                  style: TextStyle(color: color),
                 ),
               ],
             ],
           ),
   );
-
-  Color get _placeholderColor =>
-      darkBackground ? Colors.white70 : AppTheme.mutedText;
 }

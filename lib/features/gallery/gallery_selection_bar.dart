@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 
-import '../../app/app_theme.dart';
 import '../../domain/models/gallery_entry.dart';
 import 'gallery_selection.dart';
 
@@ -10,16 +9,19 @@ class GallerySelectionBar extends StatelessWidget {
     required this.isDemo,
     required this.onClear,
     required this.onImport,
+    this.canImport = true,
     super.key,
   });
 
   final int selectedCount;
   final bool isDemo;
+  final bool canImport;
   final VoidCallback onClear;
   final VoidCallback onImport;
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
     final countLabel = Semantics(
       liveRegion: true,
       child: Text(
@@ -35,11 +37,13 @@ class GallerySelectionBar extends StatelessWidget {
     final importButton = Tooltip(
       message: selectedCount == 0
           ? '先选择文件'
+          : !canImport
+          ? '相机未连接，恢复连接后才能导入'
           : isDemo
           ? '未连接相机，无法导入'
           : '将所选原始文件加入导入队列',
       child: FilledButton.icon(
-        onPressed: selectedCount == 0 ? null : onImport,
+        onPressed: selectedCount == 0 || isDemo || !canImport ? null : onImport,
         icon: const Icon(Icons.file_download_outlined, size: 19),
         label: const Text('导入'),
         style: FilledButton.styleFrom(
@@ -50,9 +54,11 @@ class GallerySelectionBar extends StatelessWidget {
     );
 
     return Container(
-      decoration: const BoxDecoration(
-        color: AppTheme.canvas,
-        border: Border(top: BorderSide(color: AppTheme.line)),
+      decoration: BoxDecoration(
+        color: theme.scaffoldBackgroundColor,
+        border: Border(
+          top: BorderSide(color: theme.colorScheme.outlineVariant),
+        ),
       ),
       child: SafeArea(
         top: false,
@@ -113,7 +119,7 @@ class GallerySelectionSummary extends StatelessWidget {
   Widget build(BuildContext context) {
     final current = entry;
     return Material(
-      color: AppTheme.canvas,
+      color: Theme.of(context).scaffoldBackgroundColor,
       child: SafeArea(
         top: false,
         minimum: const EdgeInsets.symmetric(horizontal: 12),
