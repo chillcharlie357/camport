@@ -9,6 +9,8 @@ import 'package:camport/domain/models/camera_profile.dart';
 import 'package:camport/domain/models/camera_capabilities.dart';
 import 'package:camport/domain/models/camera_file.dart';
 import 'package:camport/domain/models/camera_page.dart';
+import 'package:camport/domain/models/transfer_job.dart';
+import 'package:camport/domain/models/transfer_progress.dart';
 import 'package:camport/domain/ports/camera_credential_store.dart';
 import 'package:camport/domain/ports/camera_metadata_source.dart';
 import 'package:camport/domain/ports/camera_session.dart';
@@ -109,6 +111,8 @@ class FlowBackground extends TransferBackground {
   @override
   Future<void> releaseNetwork() async => releases++;
   @override
+  Future<void> start({required int pendingFiles}) async {}
+  @override
   Future<void> stop() async {}
   @override
   Future<void> dispose() async {
@@ -120,6 +124,7 @@ class FlowBackground extends TransferBackground {
 class FlowFactory implements CameraSessionFactory {
   String cameraId = camera.id;
   bool transportLost = false;
+  int downloads = 0;
   int searches = 0;
   int failuresBeforeFound = 0;
   int failuresBeforeHandshake = 0;
@@ -217,6 +222,17 @@ class FlowSession
 
   @override
   Future<Uint8List?> loadThumbnail(String fileId) async => null;
+  @override
+  Stream<TransferProgress> downloadOriginal(
+    String fileId,
+    String destinationPath,
+  ) async* {
+    factory.downloads++;
+    await File(destinationPath)
+        .writeAsBytes(List<int>.filled(4096, 7), flush: true);
+    yield const TransferProgress(bytesTransferred: 4096, totalBytes: 4096);
+  }
+
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
@@ -900,6 +916,49 @@ void main() {
       });
       await first;
       expect(runtime.connected, isTrue);
+    },
+  );
+
+  test(
+    'queue restart never resumes when the saved camera identity changes',
+    () async {
+      await runtime.connectFromQr(credential);
+      const jpeg = CameraFile(
+        id: 'jpeg-1',
+        name: 'DSC_0001.JPG',
+        extension: 'JPG',
+        format: CameraFileFormat.jpeg,
+        byteLength: 4096,
+        thumbnailKey: 'version-1',
+      );
+      await runtime.queue.add(
+        cameraId: camera.id,
+        files: [jpeg],
+        destination: runtime.importDirectory,
+      );
+      await runtime.close();
+      await openRuntime();
+      factory.cameraId = 'other-camera';
+
+      await runtime.queue.start();
+      for (
+        var i = 0;
+        i < 500 &&
+            (runtime.queue.isRunning ||
+                runtime.queue.jobs.single.state == TransferState.queued);
+        i++
+      ) {
+        await Future<void>.delayed(const Duration(milliseconds: 2));
+      }
+
+      final job = runtime.queue.jobs.single;
+      expect(job.state, isNot(TransferState.completed));
+      expect(job.lastError, contains('不一致'));
+      expect(factory.downloads, 0);
+      expect(runtime.connected, isFalse);
+      expect(runtime.profile, isNull);
+      expect(runtime.savedProfiles.map((profile) => profile.id), [camera.id]);
+      expect(await File(job.destinationPath).exists(), isFalse);
     },
   );
 }

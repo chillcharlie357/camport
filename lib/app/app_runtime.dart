@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:path_provider/path_provider.dart';
@@ -1341,7 +1342,11 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
     }
     final saved = _profiles[cameraId];
     if (saved == null) throw StateError('找不到此相机的连接记录，请重新连接并选择文件');
-    await _connectProfile(saved, forTransfer: forTransfer);
+    await _connectProfile(
+      saved,
+      forTransfer: forTransfer,
+      expectedIdentity: cameraId,
+    );
     if (profile?.id != cameraId) throw StateError('相机身份已变化，未开始原片传输');
     return _adapter!;
   }
@@ -1426,13 +1431,20 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
       throw StateError('没有可查看的本机照片');
     }
     if (job.isSharedStorage) {
-      final check = await _resolveDestination(job).verifyPublication(job);
+      final destination = _resolveDestination(job);
+      final check = job.checksum != null
+          ? await destination.verifyContent(job)
+          : await destination.verifyPublication(job);
       if (check.status != PublicationStatus.matched) {
-        throw const FileSystemException('无法核实本机照片');
+        throw FileSystemException(
+          check.reason ?? '无法核实本机照片（${check.status.name}）',
+        );
       }
-      final uri = check.mediaStoreUri;
+      final uri = check.mediaStoreUri ?? job.mediaStoreUri;
       if (uri != null) {
-        return sharedStorageBackend.readPhoto(uri, job.totalBytes);
+        final bytes = await sharedStorageBackend.readPhoto(uri, job.totalBytes);
+        _verifyLocalBytes(job, bytes);
+        return bytes;
       }
     }
     final file = File(job.destinationPath);
@@ -1441,7 +1453,19 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
         await file.length() != job.totalBytes) {
       throw const FileSystemException('本机文件已移动或不可访问');
     }
-    return file.readAsBytes();
+    final bytes = await file.readAsBytes();
+    _verifyLocalBytes(job, bytes);
+    return bytes;
+  }
+
+  static void _verifyLocalBytes(TransferJob job, Uint8List bytes) {
+    if (bytes.length != job.totalBytes) {
+      throw const FileSystemException('本机文件大小与导入时不符');
+    }
+    final checksum = job.checksum;
+    if (checksum != null && sha256.convert(bytes).toString() != checksum) {
+      throw const FileSystemException('本机文件内容与导入时不一致');
+    }
   }
 
   /// Reads a completed preview import by its durable destination path. Shared
