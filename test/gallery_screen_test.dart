@@ -13,6 +13,7 @@ import 'package:camport/domain/ports/import_destination.dart';
 import 'package:camport/features/gallery/camera_calendar_controller.dart';
 import 'package:camport/features/gallery/gallery_screen.dart';
 import 'package:camport/features/gallery/preview_import_result.dart';
+import 'package:camport/features/gallery/photo_preview_layout.dart';
 import 'package:camport/domain/ports/camera_adapter.dart';
 import 'package:camport/domain/models/camera_page.dart';
 import 'package:camport/domain/models/camera_file.dart';
@@ -389,9 +390,12 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('select-jpeg-6')));
       await tester.pumpAndSettle();
       expect(find.text('已选 1 个文件'), findsOneWidget);
-      await tester.tap(find.text('导入'));
-      await tester.pumpAndSettle();
-      expect(find.textContaining('无法导入'), findsOneWidget);
+      final importButton = find.ancestor(
+        of: find.text('导入'),
+        matching: find.byType(FilledButton),
+      );
+      expect(find.byTooltip('相机未连接，恢复连接后才能导入'), findsOneWidget);
+      expect(tester.widget<FilledButton>(importButton).onPressed, isNull);
     },
   );
 
@@ -402,8 +406,9 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('preview-raw-1')));
       await tester.pumpAndSettle();
       expect(find.text('照片评分'), findsNothing);
-      expect(find.text('DSC_0001.ARW'), findsWidgets);
-      expect(find.text('DSC_0001.JPG'), findsWidgets);
+      expect(find.text('DSC_0001.JPG'), findsOneWidget);
+      expect(find.byKey(photoPreviewFormatTabKey('raw-1')), findsOneWidget);
+      expect(find.byKey(photoPreviewFormatTabKey('jpeg-1')), findsOneWidget);
       expect(find.byTooltip('评分 4 星'), findsNothing);
       await tester.pageBack();
       await tester.pumpAndSettle();

@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:camport/domain/models/camera_file.dart';
+import 'package:camport/features/gallery/photo_preview_layout.dart';
 import 'package:camport/features/gallery/preview_import_result.dart';
 
 import 'gallery_screen_test.dart' show openFilters, openGallery;
@@ -87,6 +88,7 @@ void main() {
     await openGallery(
       tester,
       adapter: camera,
+      cameraName: '相机',
       onImportForView: (_) => gate.future,
     );
     await tester.tap(find.byKey(const ValueKey('select-b')));
@@ -132,10 +134,14 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('preview-raw')));
     await tester.pumpAndSettle();
     expect(find.text('将保存 2 个文件 · 合计 29.0 MB'), findsOneWidget);
-    expect(find.text('RAW · 24.0 MB'), findsOneWidget);
-    expect(find.text('JPEG · 5.0 MB'), findsOneWidget);
-    expect(find.widgetWithText(OutlinedButton, 'PAIR.ARW'), findsOneWidget);
-    expect(find.widgetWithText(OutlinedButton, 'PAIR.JPG'), findsOneWidget);
+    expect(find.text('PAIR.JPG'), findsOneWidget);
+    expect(find.text('未知拍摄时间 · JPEG · 5.0 MB'), findsOneWidget);
+    expect(find.byKey(photoPreviewFormatTabKey('raw')), findsOneWidget);
+    expect(find.byKey(photoPreviewFormatTabKey('jpeg')), findsOneWidget);
+    await tester.tap(find.byKey(photoPreviewFormatTabKey('raw')));
+    await tester.pumpAndSettle();
+    expect(find.text('PAIR.ARW'), findsOneWidget);
+    expect(find.text('未知拍摄时间 · RAW · 24.0 MB'), findsOneWidget);
     expect(camera.originalRequests, 0);
   });
 
@@ -209,13 +215,13 @@ void main() {
     expect(find.text('已选 0 个文件'), findsOneWidget);
     expect(find.text('保存位置：${saved.path}'), findsOneWidget);
 
-    await tester.tap(find.widgetWithText(OutlinedButton, 'PAIR.ARW'));
+    await tester.tap(find.byKey(photoPreviewFormatTabKey('raw')));
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('saved-original-image')), findsNothing);
     expect(find.text('已加入导入队列 · 继续传输中'), findsOneWidget);
-    expect(find.text('RAW · 24.0 MB · 排队中'), findsOneWidget);
+    expect(find.text('未知拍摄时间 · RAW · 24.0 MB'), findsOneWidget);
 
-    await tester.tap(find.widgetWithText(OutlinedButton, 'PAIR.JPG'));
+    await tester.tap(find.byKey(photoPreviewFormatTabKey('jpeg')));
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('saved-original-image')), findsOneWidget);
   });
@@ -294,11 +300,11 @@ void main() {
     expect(find.text('已选 1 个文件'), findsOneWidget);
     expect(tester.widget<Checkbox>(find.byKey(selection)).value, isNull);
 
-    await tester.tap(find.widgetWithText(OutlinedButton, 'PAIR.ARW'));
+    await tester.tap(find.byKey(photoPreviewFormatTabKey('raw')));
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('saved-original-image')), findsNothing);
     expect(find.text('导入失败：RAW 来源不可用'), findsOneWidget);
-    expect(find.text('RAW · 24.0 MB · 失败'), findsOneWidget);
+    expect(find.text('未知拍摄时间 · RAW · 24.0 MB'), findsOneWidget);
   });
 
   testWidgets('late save result never overwrites the current card', (

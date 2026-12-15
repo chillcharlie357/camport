@@ -3,7 +3,6 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
-import '../../app/app_theme.dart';
 import '../../data/local/gallery_preferences.dart';
 import '../../data/local/thumbnail_disk_cache.dart';
 import '../../domain/models/camera_file.dart';
@@ -328,7 +327,7 @@ class _GalleryScreenState extends State<GalleryScreen> {
 
   Future<void> _importFiles(List<CameraFile> files) async {
     final action = widget.onImport;
-    if (action == null) {
+    if (action == null || !_isConnected()) {
       _showImportNotice();
       return;
     }
@@ -446,8 +445,8 @@ class _GalleryScreenState extends State<GalleryScreen> {
           thumbnails: _thumbnails,
           previews: _previews,
           onCurrentChanged: (file) => current = file,
-          isDemo: widget.cameraName == null,
-          onImport: widget.onImportForView,
+          isDemo: !_connected || widget.cameraName == null,
+          onImport: _connected ? widget.onImportForView : null,
           readSavedPhoto: widget.onReadSavedPhoto,
         ),
       ),
@@ -477,6 +476,9 @@ class _GalleryScreenState extends State<GalleryScreen> {
         ),
       );
   }
+
+  bool _isConnected() =>
+      widget.isConnected?.call() ?? widget.cameraName != null;
 
   GalleryFeed _syncFeed(double width) {
     final entries = _controller.visibleEntries;
@@ -655,6 +657,7 @@ class _GalleryScreenState extends State<GalleryScreen> {
           bottomNavigationBar: GallerySelectionBar(
             selectedCount: _controller.selectedCount,
             isDemo: widget.onImport == null,
+            canImport: _connected,
             onClear: _controller.clearSelection,
             onImport: _importSelected,
           ),
@@ -745,6 +748,7 @@ class _PreviewNotice extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
     return Padding(
       padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
       child: LayoutBuilder(
@@ -761,7 +765,7 @@ class _PreviewNotice extends StatelessWidget {
                 ? '已连接 · 按需预览'
                 : '连接中断 · 缓存仍可查看',
             style: Theme.of(context).textTheme.bodySmall
-                ?.copyWith(color: AppTheme.mutedText),
+                ?.copyWith(color: scheme.onSurfaceVariant),
           );
 
           if (constraints.maxWidth < 300 || largeText) {
@@ -872,13 +876,14 @@ class _FeedBoundary extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
     return Padding(
       padding: const EdgeInsets.fromLTRB(20, 10, 20, 0),
       child: Center(
         child: Text(
           label,
           style: Theme.of(context).textTheme.bodySmall
-              ?.copyWith(color: AppTheme.mutedText),
+              ?.copyWith(color: scheme.onSurfaceVariant),
         ),
       ),
     );
@@ -898,13 +903,14 @@ class _GalleryMessage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
     return Center(
       child: Padding(
         padding: const EdgeInsets.all(32),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(icon, size: 32, color: AppTheme.mutedText),
+            Icon(icon, size: 32, color: scheme.onSurfaceVariant),
             const SizedBox(height: 14),
             Text(title, style: Theme.of(context).textTheme.titleMedium),
             const SizedBox(height: 6),

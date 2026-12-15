@@ -4,7 +4,6 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 
-import '../../app/app_theme.dart';
 import '../../domain/models/camera_file.dart';
 import '../../domain/models/gallery_entry.dart';
 import '../../domain/ports/raw_preview_source.dart';
@@ -14,6 +13,7 @@ import 'camera_thumbnail.dart';
 import 'format_filter_row.dart';
 import 'gallery_controller.dart';
 import 'gallery_selection_bar.dart';
+import 'photo_preview_layout.dart';
 import 'preview_import_result.dart';
 import 'preview_service.dart';
 import 'thumbnail_repository.dart';
@@ -57,7 +57,6 @@ class PhotoPreviewScreen extends StatefulWidget {
 }
 
 class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
-  static const _viewerBackground = Color(0xFF15181B);
   static const int _previewWarnMs = 2500;
 
   late final PageController _pageController;
@@ -663,18 +662,6 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
     };
   }
 
-  String _memberStatusSuffix(CameraFile file) {
-    final state = _saveStates[file.id];
-    if (state == null || state.status == _SaveStatus.idle) return '';
-    return switch (state.status) {
-      _SaveStatus.saving => ' · 传输中',
-      _SaveStatus.saved => ' · 已保存',
-      _SaveStatus.queued => ' · 排队中',
-      _SaveStatus.failed => ' · 失败',
-      _SaveStatus.idle => '',
-    };
-  }
-
   Widget _page(int index) {
     final file = index == _currentIndex
         ? _currentFile
@@ -716,40 +703,8 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
   Widget _viewer(BuildContext context, BoxConstraints constraints) {
     final hasPreviousDate = _dateTarget(previous: true) != null;
     final hasNextDate = _dateTarget(previous: false) != null;
-    return Stack(
-      children: [
-        Positioned.fill(
-          child: GestureDetector(
-            behavior: HitTestBehavior.translucent,
-            onVerticalDragEnd: _zoomed ? null : _onVerticalDragEnd,
-            child: PageView.builder(
-              controller: _pageController,
-              physics: _zoomed
-                  ? const NeverScrollableScrollPhysics()
-                  : const ClampingScrollPhysics(),
-              itemCount: _entries.length,
-              onPageChanged: _onPageChanged,
-              itemBuilder: (context, index) => _page(index),
-            ),
-          ),
-        ),
-        Align(
-          alignment: Alignment.topCenter,
-          child: IgnorePointer(
-            child: Container(
-              margin: const EdgeInsets.only(top: 8),
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-              decoration: BoxDecoration(
-                color: Colors.black45,
-                borderRadius: BorderRadius.circular(14),
-              ),
-              child: Text(
-                '${_currentIndex + 1} / ${_entries.length}',
-                style: const TextStyle(color: Colors.white, fontSize: 12),
-              ),
-            ),
-          ),
-        ),
+    return PhotoPreviewCanvas(
+      overlay: [
         if (!_zoomed && _currentIndex > 0) _edgeButton(previous: true),
         if (!_zoomed && _currentIndex < _entries.length - 1)
           _edgeButton(previous: false),
@@ -773,22 +728,37 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
               ),
             ),
           ),
-        Positioned(
-          right: 13,
-          bottom: 13,
-          child: IconButton(
-            tooltip: _zoomed ? '缩小查看' : '放大查看',
-            onPressed: () => _toggleZoom(constraints.biggest),
-            style: IconButton.styleFrom(
-              minimumSize: const Size.square(48),
-              backgroundColor: Colors.black45,
-              foregroundColor: Colors.white,
-              side: const BorderSide(color: Colors.white30),
+        Align(
+          alignment: Alignment.bottomRight,
+          child: Padding(
+            padding: const EdgeInsets.all(13),
+            child: IconButton(
+              tooltip: _zoomed ? '缩小查看' : '放大查看',
+              onPressed: () => _toggleZoom(constraints.biggest),
+              style: IconButton.styleFrom(
+                minimumSize: const Size.square(48),
+                backgroundColor: Colors.black45,
+                foregroundColor: Colors.white,
+                side: const BorderSide(color: Colors.white30),
+              ),
+              icon: Icon(_zoomed ? Icons.zoom_out : Icons.zoom_in),
             ),
-            icon: Icon(_zoomed ? Icons.zoom_out : Icons.zoom_in),
           ),
         ),
       ],
+      child: GestureDetector(
+        behavior: HitTestBehavior.translucent,
+        onVerticalDragEnd: _zoomed ? null : _onVerticalDragEnd,
+        child: PageView.builder(
+          controller: _pageController,
+          physics: _zoomed
+              ? const NeverScrollableScrollPhysics()
+              : const ClampingScrollPhysics(),
+          itemCount: _entries.length,
+          onPageChanged: _onPageChanged,
+          itemBuilder: (context, index) => _page(index),
+        ),
+      ),
     );
   }
 
@@ -807,165 +777,113 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
   }
 
   Widget _infoPanel(CameraFile file, List<CameraFile> members) {
-    return AnimatedBuilder(
-      animation: widget.thumbnails,
-      builder: (context, _) => Container(
-        color: AppTheme.canvas,
-        padding: const EdgeInsets.fromLTRB(18, 14, 18, 12),
-        child: SafeArea(
-          top: false,
-          child: SingleChildScrollView(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  file.name,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context).textTheme.titleMedium
-                      ?.copyWith(color: AppTheme.text),
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  '${cameraDateKey(file) ?? '未知日期'} · ${cameraFormatLabel(file.format)} · ${_sizeLabel(file.byteLength)}',
-                  style: Theme.of(context).textTheme.bodySmall,
-                ),
-                const SizedBox(height: 8),
-                Text(_qualityLabel(file)),
-                if (_saveStatusLabel(file).isNotEmpty) ...[
-                  const SizedBox(height: 8),
-                  Text(
-                    _saveStatusLabel(file),
-                    style: Theme.of(context).textTheme.bodySmall,
-                  ),
-                ],
-                if (members.length > 1) ...[
-                  const SizedBox(height: 12),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: [
-                      for (final member in members)
-                        OutlinedButton(
-                          style: OutlinedButton.styleFrom(
-                            minimumSize: const Size(48, 48),
-                            alignment: Alignment.centerLeft,
-                            disabledForegroundColor: AppTheme.accent,
-                            backgroundColor: member.id == file.id
-                                ? AppTheme.raisedSurface
-                                : null,
-                            side: BorderSide(
-                              color: member.id == file.id
-                                  ? AppTheme.accent
-                                  : AppTheme.line,
-                            ),
-                          ),
-                          onPressed: member.id == file.id
-                              ? null
-                              : () => _loadPreview(member),
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                member.name,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                              Text(
-                                '${cameraFormatLabel(member.format)} · ${_sizeLabel(member.byteLength)}${_memberStatusSuffix(member)}',
-                                style: Theme.of(context).textTheme.bodySmall,
-                              ),
-                              if (_saveStates[member.id]?.path != null)
-                                Text(
-                                  '保存位置：${_saveStates[member.id]!.path}',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: Theme.of(context).textTheme.bodySmall,
-                                ),
-                            ],
-                          ),
-                        ),
-                    ],
-                  ),
-                ],
-                if (widget.controller.persistenceError != null)
-                  TextButton(
-                    onPressed: widget.controller.preferences.retry,
-                    style: TextButton.styleFrom(
-                      minimumSize: const Size(48, 48),
-                    ),
-                    child: const Text('显示设置保存失败，点击重试'),
-                  ),
-                if (widget.onImport != null) ...[
-                  const SizedBox(height: 12),
-                  Text(
-                    '将保存 ${members.length} 个文件 · 合计 ${_sizeLabel(_totalBytes(members))}',
-                    style: Theme.of(context).textTheme.bodySmall,
-                  ),
-                  const SizedBox(height: 8),
-                  FilledButton.icon(
-                    onPressed: _isSaving(members)
-                        ? null
-                        : () => _saveOriginal(members),
-                    icon: _isSaving(members)
-                        ? const SizedBox(
-                            width: 18,
-                            height: 18,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Icon(Icons.file_download_outlined),
-                    label: Text(
-                      _isSaving(members)
-                          ? '正在传输原片…'
-                          : _hasViewableMember(members)
-                          ? '查看并保存原图'
-                          : '导入此 ${cameraFormatLabel(file.format)} 文件',
-                    ),
-                  ),
-                  if (members.length > 1)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 8),
-                      child: Text(
-                        '将保存 ${members.length} 个文件，先完成可查看的 JPEG/PNG，RAW 继续在队列传输。',
-                        style: Theme.of(context).textTheme.bodySmall,
-                      ),
-                    ),
-                ],
-                const SizedBox(height: 8),
-                Text(
-                  widget.isDemo ? '未连接相机，无法导入原片。' : '只有选择导入时才传输原片。',
-                  style: Theme.of(context).textTheme.bodySmall,
+    return PhotoPreviewInfoPanel(
+      key: photoPreviewInfoPanelKey,
+      child: AnimatedBuilder(
+        animation: widget.thumbnails,
+        builder: (context, _) {
+          final theme = Theme.of(context);
+          final mutedStyle = theme.textTheme.bodySmall?.copyWith(
+            color: theme.colorScheme.onSurfaceVariant,
+          );
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              PhotoPreviewMetadata(
+                fileName: file.name,
+                position: _currentIndex + 1,
+                total: _entries.length,
+                captureTime: photoPreviewCaptureTimeLabel(file),
+                format: cameraFormatLabel(file.format),
+                size: _sizeLabel(file.byteLength),
+                previewSource: _qualityLabel(file),
+              ),
+              if (members.length > 1) ...[
+                const SizedBox(height: 12),
+                PhotoPreviewFormatTabs(
+                  members: members,
+                  current: file,
+                  onSelected: _loadPreview,
                 ),
               ],
-            ),
-          ),
-        ),
+              if (_saveStatusLabel(file).isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Text(_saveStatusLabel(file), style: mutedStyle),
+              ],
+              if (_saveStates[file.id]?.path != null) ...[
+                const SizedBox(height: 4),
+                Text(
+                  '保存位置：${_saveStates[file.id]!.path}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: mutedStyle,
+                ),
+              ],
+              if (widget.controller.persistenceError != null)
+                TextButton(
+                  onPressed: widget.controller.preferences.retry,
+                  style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
+                  child: const Text('显示设置保存失败，点击重试'),
+                ),
+              if (widget.onImport != null) ...[
+                const SizedBox(height: 12),
+                Text(
+                  '将保存 ${members.length} 个文件 · 合计 ${_sizeLabel(_totalBytes(members))}',
+                  style: mutedStyle,
+                ),
+                const SizedBox(height: 8),
+                FilledButton.icon(
+                  onPressed: _isSaving(members)
+                      ? null
+                      : () => _saveOriginal(members),
+                  icon: _isSaving(members)
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.file_download_outlined),
+                  label: Text(
+                    _isSaving(members)
+                        ? '正在传输原片…'
+                        : _hasViewableMember(members)
+                        ? '查看并保存原图'
+                        : '导入此 ${cameraFormatLabel(file.format)} 文件',
+                  ),
+                ),
+                if (members.length > 1)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: Text(
+                      '将保存 ${members.length} 个文件，先完成可查看的 JPEG/PNG，RAW 继续在队列传输。',
+                      style: mutedStyle,
+                    ),
+                  ),
+              ],
+              const SizedBox(height: 8),
+              Text(
+                widget.isDemo ? '未连接相机，无法导入原片。' : '只有选择导入时才传输原片。',
+                style: mutedStyle,
+              ),
+            ],
+          );
+        },
       ),
     );
   }
 
   Widget _body(BuildContext context, BoxConstraints constraints) {
     if (_entries.isEmpty) {
-      return const Center(
-        child: Text('没有符合筛选条件的文件', style: TextStyle(color: Colors.white)),
+      return const PhotoPreviewCanvas(
+        child: Center(
+          child: Text('没有符合筛选条件的文件', style: TextStyle(color: Colors.white)),
+        ),
       );
     }
-    final wide =
-        constraints.maxWidth > constraints.maxHeight &&
-        constraints.maxWidth >= 600;
-    return Flex(
-      direction: wide ? Axis.horizontal : Axis.vertical,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Expanded(child: LayoutBuilder(builder: _viewer)),
-        ConstrainedBox(
-          constraints: wide
-              ? BoxConstraints.tightFor(width: constraints.maxWidth * .4)
-              : BoxConstraints(maxHeight: constraints.maxHeight * .45),
-          child: _infoPanel(_currentFile, _currentEntry.members),
-        ),
-      ],
+    return PhotoPreviewLayout(
+      canvas: LayoutBuilder(builder: _viewer),
+      panel: _infoPanel(_currentFile, _currentEntry.members),
     );
   }
 
@@ -975,9 +893,9 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
         ? '文件预览'
         : _currentFile.name.replaceFirst(RegExp(r'\.[^.]+$'), '');
     return Scaffold(
-      backgroundColor: _viewerBackground,
+      backgroundColor: photoPreviewCanvasColor,
       appBar: AppBar(
-        backgroundColor: _viewerBackground,
+        backgroundColor: photoPreviewCanvasColor,
         foregroundColor: Colors.white,
         title: Text(title, overflow: TextOverflow.ellipsis),
         actions: [
