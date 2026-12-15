@@ -205,6 +205,23 @@ class GalleryDisplaySheet extends StatelessWidget {
                   ),
               ],
               const Divider(),
+              const Text('拍摄时间'),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final order in GalleryTimeOrder.values)
+                    ChoiceChip(
+                      label: Text(
+                        order == GalleryTimeOrder.newestFirst ? '最新优先' : '最早优先',
+                      ),
+                      selected: controller.timeOrder == order,
+                      onSelected: (_) => controller.setTimeOrder(order),
+                    ),
+                ],
+              ),
+              const Divider(),
               ListTile(
                 minTileHeight: 48,
                 contentPadding: const EdgeInsets.symmetric(horizontal: 8),
