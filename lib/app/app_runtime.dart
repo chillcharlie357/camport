@@ -1522,53 +1522,70 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
   }) async {
     if (files.isEmpty) return PreviewImportResult.empty;
     final resolved = target ?? _defaultImportDestination();
-    final added = <TransferJob>[];
-    // _importBatches orders viewable files first, so the first viewable job
-    // in `added` is still the preview target.
+    final requested = <({CameraFile file, TransferJob job})>[];
+    final seenFileIds = <String>{};
     for (final (batchFiles, batchTarget) in _importBatches(resolved, files)) {
-      added.addAll(
-        await queue.add(
-          cameraId: cameraId,
-          files: batchFiles,
-          target: batchTarget,
-        ),
+      final result = await queue.addOrReuse(
+        cameraId: cameraId,
+        files: batchFiles,
+        target: batchTarget,
       );
+      for (final file in batchFiles) {
+        final job = result.byFileId[file.id];
+        if (job != null && seenFileIds.add(file.id)) {
+          requested.add((file: file, job: job));
+        }
+      }
     }
-    if (added.isEmpty) return PreviewImportResult.empty;
-    try {
-      await resumeTransfers();
-    } catch (failure) {
-      error = failure;
-      _notify();
+    if (requested.isEmpty) return PreviewImportResult.empty;
+    final allCompleted = requested.every((item) {
+      final job = _jobById(item.job.id) ?? item.job;
+      return job.state == TransferState.completed;
+    });
+    if (!allCompleted) {
+      try {
+        await resumeTransfers();
+      } catch (failure) {
+        error = failure;
+        _notify();
+      }
     }
-    for (final job in added) {
-      if (_isViewable(job.fileName)) {
-        await _awaitJob(job.id);
-        return _previewResult(added);
+    for (final item in requested) {
+      if (_isViewable(item.job.fileName)) {
+        final current = _jobById(item.job.id) ?? item.job;
+        if (current.state != TransferState.completed) {
+          await _awaitJob(current.id);
+        }
+        return _previewResult(requested);
       }
     }
     // No viewable member; resolve once the first transfer settles.
-    await _awaitJob(added.first.id);
-    return _previewResult(added);
+    final first = _jobById(requested.first.job.id) ?? requested.first.job;
+    if (first.state != TransferState.completed) {
+      await _awaitJob(first.id);
+    }
+    return _previewResult(requested);
   }
 
-  PreviewImportResult _previewResult(List<TransferJob> added) {
+  PreviewImportResult _previewResult(
+    List<({CameraFile file, TransferJob job})> requested,
+  ) {
     final completed = <String, String>{};
     final queued = <String>[];
     final failed = <String, String>{};
-    for (final snapshot in added) {
-      final job = _jobById(snapshot.id) ?? snapshot;
+    for (final item in requested) {
+      final job = _jobById(item.job.id) ?? item.job;
       switch (job.state) {
         case TransferState.completed:
-          completed[job.cameraFileId] = job.destinationPath;
+          completed[item.file.id] = job.destinationPath;
         case TransferState.failed:
         case TransferState.cancelled:
-          failed[job.cameraFileId] = job.lastError ?? '导入失败';
+          failed[item.file.id] = job.lastError ?? '导入失败';
         case TransferState.queued:
         case TransferState.connecting:
         case TransferState.copying:
         case TransferState.interrupted:
-          queued.add(job.cameraFileId);
+          queued.add(item.file.id);
       }
     }
     return PreviewImportResult(

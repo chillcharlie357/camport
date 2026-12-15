@@ -13,6 +13,7 @@ import '../saved_photo.dart';
 import 'camera_thumbnail.dart';
 import 'format_filter_row.dart';
 import 'gallery_controller.dart';
+import 'gallery_selection_bar.dart';
 import 'preview_import_result.dart';
 import 'preview_service.dart';
 import 'thumbnail_repository.dart';
@@ -569,7 +570,16 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
     }
     setState(() {});
     try {
+      final selection = widget.controller.selection;
       final result = await widget.onImport!(members);
+      selection.removeImported(
+        members.where(
+          (file) =>
+              result.completed.containsKey(file.id) ||
+              (result.queued.contains(file.id) &&
+                  !result.failed.containsKey(file.id)),
+        ),
+      );
       if (!mounted) return;
       _applyImportResult(members, result);
     } catch (error) {
@@ -600,10 +610,12 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
           ..status = _SaveStatus.failed
           ..path = null
           ..error = result.failed[file.id];
-      } else {
+      } else if (result.queued.contains(file.id)) {
         state
           ..status = _SaveStatus.queued
           ..error = null;
+      } else {
+        state.status = _SaveStatus.idle;
       }
     }
   }
@@ -979,6 +991,10 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
         top: false,
         bottom: false,
         child: LayoutBuilder(builder: _body),
+      ),
+      bottomNavigationBar: GallerySelectionSummary(
+        selection: widget.controller.selection,
+        entry: _entries.isEmpty ? null : _currentEntry,
       ),
     );
   }

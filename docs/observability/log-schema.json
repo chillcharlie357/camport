@@ -173,6 +173,7 @@
     "resize_ms",
     "retryable",
     "reconnect",
+    "reused",
     "scan_active",
     "scanned",
     "session",

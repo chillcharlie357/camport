@@ -96,11 +96,13 @@ class _GalleryScreenState extends State<GalleryScreen> {
   bool _viewportScheduled = false;
   bool _previewOpen = false;
   GalleryFeed? _feed;
+  GalleryTimeOrder? _feedOrder;
   Timer? _idle;
   double _lastOffset = 0;
   bool _forward = true;
   bool _prefetch = false;
   String? _focusFileId;
+  bool _restoringPosition = false;
   late PreviewService _previews;
   bool _resetThumbnailsAfterPreview = false;
   bool _importing = false;
@@ -331,6 +333,8 @@ class _GalleryScreenState extends State<GalleryScreen> {
       return;
     }
     if (_importing || files.isEmpty) return;
+    final selection = _controller.selection;
+    final session = _calendarSession;
     setState(() => _importing = true);
     try {
       final choice = await showGalleryImportDialog(
@@ -339,13 +343,21 @@ class _GalleryScreenState extends State<GalleryScreen> {
         hasSharedStorage: widget.hasSharedStorage,
       );
       if (!mounted || choice == null) return;
+      if (widget.isConnected?.call() == false) {
+        throw StateError('相机已断开，请重连后重试');
+      }
+      if (session != _calendarSession ||
+          selection != _controller.selection ||
+          !files.every(selection.stillSelected)) {
+        throw StateError('所选文件已变化，请重新确认');
+      }
       final target = widget.resolveDestination?.call(choice.kind);
       if (target == null) {
         throw StateError('缺少保存目标，无法导入');
       }
       await action(files, target);
-      if (!mounted) return;
-      _controller.selection.removeIds(files.map((file) => file.id));
+      if (!mounted || session != _calendarSession) return;
+      selection.removeImported(files);
       widget.onOpenQueue?.call();
     } catch (error) {
       if (mounted) {
@@ -362,7 +374,7 @@ class _GalleryScreenState extends State<GalleryScreen> {
     _viewportScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _viewportScheduled = false;
-      if (!mounted || _previewOpen) return;
+      if (!mounted || _previewOpen || _restoringPosition) return;
       final feed = _feed;
       if (feed == null || !_scroll.hasClients || feed.rows.isEmpty) {
         _thumbnails.setViewport(visible: const []);
@@ -477,43 +489,35 @@ class _GalleryScreenState extends State<GalleryScreen> {
     }
     _focusFileId = null;
     final offset = _scroll.hasClients ? _scroll.offset : 0.0;
-    final preserve =
-        old != null &&
-        old.rows.isNotEmpty &&
-        entries.isNotEmpty &&
-        focus == null &&
-        (widget.calendar != null || offset != 0);
-    final first = preserve ? old.rowAt(offset) : 0;
     final feed = GalleryFeed(
       entries: entries,
       columns: columns,
       tileHeight: height,
       headerHeight: widget.calendar == null ? 0 : 24 + 22 * scale,
       pageSize: _controller.pageSize,
-      date: preserve ? old.rows[first].date : widget.initialDate,
-      fileId: focus ?? (preserve ? old.idAt(old.center) : null),
+      date: widget.initialDate,
+      fileId: focus,
     );
     _feed = feed;
-    var target = 0.0;
-    if (preserve) {
-      final anchor = feed.rowFor(old.idAt(first));
-      if (anchor != null) {
-        target = offset + feed.imageTop(anchor) - old.imageTop(first);
-        while (feed.first > anchor) {
-          feed.expand(before: true);
-        }
-        while (feed.limit <= anchor) {
-          feed.expand(before: false);
-        }
-      }
-    }
-    if (target != offset) {
+    final restore =
+        old != null &&
+        _feedOrder == _controller.timeOrder &&
+        (widget.calendar != null || offset != 0) &&
+        (focus == null || feed.rowFor(focus) == null);
+    _feedOrder = _controller.timeOrder;
+    final target = restore ? feed.restorePosition(old, offset) : 0.0;
+    _restoringPosition = target != offset && !feed.isEmpty;
+    if (_restoringPosition) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted || !_scroll.hasClients || !identical(feed, _feed)) return;
+        if (!mounted || !identical(feed, _feed)) return;
+        _restoringPosition = false;
+        if (!_scroll.hasClients) return;
         final position = _scroll.position;
         _scroll.jumpTo(
           target.clamp(position.minScrollExtent, position.maxScrollExtent),
         );
+        _scheduleViewport();
+        WidgetsBinding.instance.ensureVisualUpdate();
       });
     }
     return feed;
@@ -650,10 +654,15 @@ class _GalleryScreenState extends State<GalleryScreen> {
   }
 
   Widget _buildFeed(GalleryFeed feed) {
+    final complete =
+        widget.calendar?.hasSnapshot == true &&
+        widget.calendar?.isScanning == false;
     return CustomScrollView(
       controller: _scroll,
       center: _center,
       slivers: [
+        if (feed.first == 0 && complete)
+          const SliverToBoxAdapter(child: _FeedBoundary(label: '已到顶部')),
         SliverList.builder(
           itemCount: feed.center - feed.first,
           itemBuilder: (_, index) => _buildRow(feed, feed.center - index - 1),
@@ -663,8 +672,7 @@ class _GalleryScreenState extends State<GalleryScreen> {
           itemCount: feed.limit - feed.center,
           itemBuilder: (_, index) => _buildRow(feed, feed.center + index),
         ),
-        if (feed.limit == feed.rows.length &&
-            widget.calendar?.isScanning == false)
+        if (feed.limit == feed.rows.length && complete)
           const SliverToBoxAdapter(child: _FeedBoundary(label: '已到底部')),
       ],
     );

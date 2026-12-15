@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 
 import '../../app/app_theme.dart';
+import '../../domain/models/gallery_entry.dart';
+import 'gallery_selection.dart';
 
 class GallerySelectionBar extends StatelessWidget {
   const GallerySelectionBar({
@@ -20,7 +22,6 @@ class GallerySelectionBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final countLabel = Semantics(
       liveRegion: true,
-      label: '已选择 $selectedCount 个文件',
       child: Text(
         '已选 $selectedCount 个文件',
         style: Theme.of(context).textTheme.titleMedium,
@@ -92,6 +93,75 @@ class GallerySelectionBar extends StatelessWidget {
               );
             },
           ),
+        ),
+      ),
+    );
+  }
+}
+
+class GallerySelectionSummary extends StatelessWidget {
+  const GallerySelectionSummary({
+    required this.selection,
+    required this.entry,
+    super.key,
+  });
+
+  final GallerySelection selection;
+  final GalleryEntry? entry;
+
+  @override
+  Widget build(BuildContext context) {
+    final current = entry;
+    return Material(
+      color: AppTheme.canvas,
+      child: SafeArea(
+        top: false,
+        minimum: const EdgeInsets.symmetric(horizontal: 12),
+        child: ListenableBuilder(
+          listenable: selection,
+          builder: (context, _) {
+            final state = current == null
+                ? false
+                : selection.selectionFor(current);
+            final count = selection.count;
+            return Row(
+              children: [
+                if (current != null)
+                  Tooltip(
+                    message: switch (state) {
+                      true => '取消选择',
+                      null => '部分已选，选择全部',
+                      false => '选择',
+                    },
+                    child: Checkbox(
+                      key: const ValueKey('preview-selection'),
+                      semanticLabel: '当前卡片，${current.members.length} 个文件',
+                      value: state,
+                      tristate: true,
+                      onChanged: (_) => selection.toggleEntry(current),
+                    ),
+                  ),
+                const SizedBox(width: 4),
+                Expanded(
+                  child: Semantics(
+                    liveRegion: true,
+                    child: Text(
+                      '已选 $count 个文件',
+                      style: Theme.of(context).textTheme.titleSmall,
+                    ),
+                  ),
+                ),
+                if (count > 0)
+                  TextButton(
+                    onPressed: selection.clear,
+                    style: TextButton.styleFrom(
+                      minimumSize: const Size(48, 48),
+                    ),
+                    child: const Text('清除'),
+                  ),
+              ],
+            );
+          },
         ),
       ),
     );

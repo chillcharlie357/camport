@@ -68,6 +68,21 @@ final class GallerySelection extends ChangeNotifier {
 
   void removeIds(Iterable<String> ids) => _removeAll(ids);
 
+  bool stillSelected(CameraFile file) {
+    final current = _snapshots[file.id];
+    return current != null && !_identityChanged(file, current);
+  }
+
+  void removeImported(Iterable<CameraFile> files) =>
+      _removeAll(files.where(stillSelected).map((file) => file.id));
+
+  @override
+  void dispose() {
+    _ids.clear();
+    _snapshots.clear();
+    super.dispose();
+  }
+
   void _removeAll(Iterable<String> ids) {
     var changed = false;
     for (final id in ids) {

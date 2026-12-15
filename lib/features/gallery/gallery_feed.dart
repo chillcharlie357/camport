@@ -49,7 +49,11 @@ final class GalleryFeed {
       }
       start = end;
     }
-    center = _rowById[fileId] ?? center;
+    _resetWindow(_rowById[fileId] ?? center);
+  }
+
+  void _resetWindow(int row) {
+    center = row;
     first = center;
     limit = center;
     expand(before: true);
@@ -73,12 +77,41 @@ final class GalleryFeed {
       cameraDateKey(entries[index].members.first) ?? 'unknown';
 
   int? rowFor(String id) => _rowById[id];
-  String idAt(int row) => entries[rows[row].start].members.first.id;
+
+  int? _matchingRow(GalleryFeed previous, int index) {
+    final row = previous.rows[index];
+    for (var item = row.start; item < row.end; item++) {
+      for (final member in previous.entries[item].members) {
+        final match = rowFor(member.id);
+        if (match != null) return match;
+      }
+    }
+    return null;
+  }
+
+  double restorePosition(GalleryFeed previous, double offset) {
+    if (previous.isEmpty || isEmpty) return 0;
+    final visible = previous.rowAt(offset);
+    var anchor = _matchingRow(previous, visible);
+    for (var distance = 1; anchor == null; distance++) {
+      final after = visible + distance;
+      final before = visible - distance;
+      if (after >= previous.rows.length && before < 0) return 0;
+      if (after < previous.rows.length) anchor = _matchingRow(previous, after);
+      if (before >= 0) anchor ??= _matchingRow(previous, before);
+    }
+    final origin = _matchingRow(previous, previous.center);
+    _resetWindow(origin ?? anchor);
+    if (anchor < first || anchor >= limit) _resetWindow(anchor);
+    return offset + imageTop(anchor) - previous.imageTop(visible);
+  }
+
   double top(int row) => rows[row].top - rows[center].top;
   double imageTop(int row) =>
       top(row) + (rows[row].dayCount == 0 ? 0 : headerHeight);
 
   int rowAt(double offset) {
+    if (isEmpty) return 0;
     var left = first;
     var right = limit;
     while (left + 1 < right) {

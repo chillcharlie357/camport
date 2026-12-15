@@ -11,16 +11,24 @@ import 'package:camport/domain/ports/import_destination.dart';
 import 'package:camport/domain/ports/camera_adapter.dart';
 import 'package:camport/features/import_queue/transfer_queue.dart';
 
-CameraFile source({String id = 'one', String name = 'DSC.ARW', int size = 6}) =>
-    CameraFile(
-      id: id,
-      name: name,
-      extension: 'ARW',
-      format: CameraFileFormat.raw,
-      byteLength: size,
-      thumbnailKey: 'version:$id',
-      capturedAt: DateTime.utc(2026, 11, 10),
-    );
+CameraFile source({
+  String id = 'one',
+  String name = 'DSC.ARW',
+  int size = 6,
+  String? version,
+  DateTime? capturedAt,
+  String? directory,
+  bool versioned = true,
+}) => CameraFile(
+  id: id,
+  name: name,
+  extension: 'ARW',
+  format: CameraFileFormat.raw,
+  byteLength: size,
+  thumbnailKey: versioned ? (version ?? 'version:$id') : null,
+  capturedAt: capturedAt ?? DateTime.utc(2026, 11, 10),
+  directory: directory,
+);
 
 /// Writes real bytes in controlled chunks, resuming from the file's length.
 class ControlledAdapter implements CameraAdapter {
@@ -850,4 +858,209 @@ void main() {
       );
     },
   );
+
+  test('completed source is reused without downloading again', () async {
+    final q = queue();
+    final first = await q.addOrReuse(
+      cameraId: 'camera',
+      files: [source()],
+      destination: destination,
+    );
+    expect(first.added, hasLength(1));
+    await q.start();
+    final original = q.jobs.single;
+    expect(original.state, TransferState.completed);
+    expect(adapter.calls, 1);
+
+    final second = await q.addOrReuse(
+      cameraId: 'camera',
+      files: [source()],
+      destination: destination,
+    );
+    expect(second.added, isEmpty);
+    expect(second.reused.single.id, original.id);
+    expect(second.jobs.single.destinationPath, original.destinationPath);
+    expect(q.jobs, hasLength(1));
+    expect(adapter.calls, 1);
+    await q.start();
+    expect(adapter.calls, 1);
+  });
+
+  test(
+    'completed source reuses its path after the camera handle changes',
+    () async {
+      final q = queue();
+      final first = await q.addOrReuse(
+        cameraId: 'camera',
+        files: [source(id: 'old-handle')],
+        destination: destination,
+      );
+      await q.start();
+      final original = q.jobs.single;
+
+      final second = await q.addOrReuse(
+        cameraId: 'camera',
+        files: [source(id: 'new-handle', version: 'version:old-handle')],
+        destination: destination,
+      );
+      expect(second.added, isEmpty);
+      expect(second.reused.single.id, original.id);
+      expect(second.byFileId['new-handle']?.id, original.id);
+      expect(second.jobs, hasLength(first.added.length));
+      expect(second.jobs.single.destinationPath, original.destinationPath);
+      expect(q.jobs, hasLength(1));
+      expect(adapter.calls, 1);
+    },
+  );
+
+  test(
+    'in-flight source is reused without creating duplicate pending work',
+    () async {
+      final q = queue();
+      final first = await q.addOrReuse(
+        cameraId: 'camera',
+        files: [source()],
+        destination: destination,
+      );
+      final second = await q.addOrReuse(
+        cameraId: 'camera',
+        files: [source()],
+        destination: destination,
+      );
+      expect(second.added, isEmpty);
+      expect(second.reused.single.id, first.added.single.id);
+      expect(q.jobs, hasLength(1));
+      expect(adapter.calls, 0);
+    },
+  );
+
+  test(
+    'changed source metadata creates a new path and preserves the original',
+    () async {
+      final q = queue();
+      await q.addOrReuse(
+        cameraId: 'camera',
+        files: [source()],
+        destination: destination,
+      );
+      await q.start();
+      final original = q.jobs.single;
+
+      final second = await q.addOrReuse(
+        cameraId: 'camera',
+        files: [source(version: 'version:changed')],
+        destination: destination,
+      );
+      expect(second.reused, isEmpty);
+      expect(second.added, hasLength(1));
+      expect(second.jobs.single.destinationPath, endsWith('DSC (1).ARW'));
+      expect(
+        second.jobs.single.destinationPath,
+        isNot(original.destinationPath),
+      );
+      await q.start();
+      expect(adapter.calls, 2);
+      expect(await File(original.destinationPath).readAsBytes(), adapter.bytes);
+      expect(
+        await File(second.jobs.single.destinationPath).readAsBytes(),
+        adapter.bytes,
+      );
+    },
+  );
+
+  test(
+    'directory or capture-time mismatch is not treated as the same source',
+    () async {
+      final q = queue();
+      await q.addOrReuse(
+        cameraId: 'camera',
+        files: [source(directory: 'camera/100/200')],
+        destination: destination,
+      );
+      await q.start();
+      final original = q.jobs.single;
+
+      final otherDirectory = await q.addOrReuse(
+        cameraId: 'camera',
+        files: [source(directory: 'camera/100/201')],
+        destination: destination,
+      );
+      expect(otherDirectory.reused, isEmpty);
+      expect(otherDirectory.added, hasLength(1));
+
+      final otherTime = await q.addOrReuse(
+        cameraId: 'camera',
+        files: [
+          source(
+            directory: 'camera/100/200',
+            capturedAt: DateTime.utc(2026, 11, 11),
+          ),
+        ],
+        destination: destination,
+      );
+      expect(otherTime.reused, isEmpty);
+      expect(otherTime.added, hasLength(1));
+      expect(q.jobs, hasLength(3));
+      expect(q.jobs.map((job) => job.destinationPath).toSet(), hasLength(3));
+      expect(await File(original.destinationPath).exists(), isTrue);
+    },
+  );
+
+  test(
+    'missing or corrupted completed file is re-imported under a new name',
+    () async {
+      final q = queue();
+      await q.addOrReuse(
+        cameraId: 'camera',
+        files: [source()],
+        destination: destination,
+      );
+      await q.start();
+      final original = q.jobs.single;
+      await File(original.destinationPath).delete();
+
+      final missing = await q.addOrReuse(
+        cameraId: 'camera',
+        files: [source()],
+        destination: destination,
+      );
+      expect(missing.reused, isEmpty);
+      expect(missing.added, hasLength(1));
+      await q.start();
+      final replacement = q.jobs.last;
+      expect(replacement.state, TransferState.completed);
+      expect(replacement.destinationPath, isNot(original.destinationPath));
+      expect(adapter.calls, 2);
+
+      await File(replacement.destinationPath)
+          .writeAsBytes(List<int>.filled(adapter.bytes.length, 9));
+      final corrupted = await q.addOrReuse(
+        cameraId: 'camera',
+        files: [source()],
+        destination: destination,
+      );
+      expect(corrupted.reused, isEmpty);
+      expect(corrupted.added, hasLength(1));
+      expect(q.jobs, hasLength(3));
+    },
+  );
+
+  test('completed source without a version is never reused', () async {
+    final q = queue();
+    await q.addOrReuse(
+      cameraId: 'camera',
+      files: [source(versioned: false)],
+      destination: destination,
+    );
+    await q.start();
+    final second = await q.addOrReuse(
+      cameraId: 'camera',
+      files: [source(versioned: false)],
+      destination: destination,
+    );
+    expect(second.reused, isEmpty);
+    expect(second.added, hasLength(1));
+    await q.start();
+    expect(adapter.calls, 2);
+  });
 }

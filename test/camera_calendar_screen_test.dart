@@ -203,10 +203,12 @@ void main() {
         ),
       );
       await _pumpUntil(tester, () => !controller.isScanning);
+      final refreshesBeforeOpen = adapter.refreshes;
 
       await tester.tap(_dayButton(firstDate));
       await _pumpRoute(tester);
       expect(find.byType(GalleryScreen), findsOneWidget);
+      expect(adapter.refreshes, refreshesBeforeOpen);
       await _pumpUntil(tester, () => adapter.thumbnailRequests.isNotEmpty);
       expect(
         adapter.thumbnailRequests.every({'first', 'second'}.contains),
@@ -342,6 +344,8 @@ void main() {
     final preferences = GalleryPreferences(store: _MemoryPreferenceStore());
     addTearDown(preferences.dispose);
     final imported = <String>[];
+    var connected = true;
+    var queueOpened = 0;
     await preferences.ready;
     await tester.pumpWidget(
       MaterialApp(
@@ -351,7 +355,8 @@ void main() {
           preferences: preferences,
           cameraName: 'Sony ZV-E10',
           cameraId: 'camera-1',
-          isConnected: () => true,
+          isConnected: () => connected,
+          onOpenQueue: () => queueOpened++,
           onImport: (files, _) async {
             imported.addAll(files.map((file) => file.id));
           },
@@ -377,18 +382,39 @@ void main() {
 
     await tester.tap(_dayButton(secondDate));
     await _pumpRoute(tester);
-    await tester.tap(find.byKey(const ValueKey('select-second')));
+    await tester.tap(find.byKey(const ValueKey('preview-second')));
+    await _pumpRoute(tester);
+    expect(_textIn<PhotoPreviewScreen>('已选 1 个文件'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('preview-selection')));
     await tester.pump();
+    expect(_textIn<PhotoPreviewScreen>('已选 2 个文件'), findsOneWidget);
+    expect(find.textContaining('来自'), findsNothing);
+    await tester.pageBack();
+    await _pumpRoute(tester);
+    expect(_textIn<GalleryScreen>('已选 2 个文件'), findsOneWidget);
     await tester.pageBack();
     await _pumpRoute(tester);
     expect(_textIn<CameraCalendarScreen>('已选 2 个文件'), findsOneWidget);
 
     await tester.tap(find.text('导入'));
     await tester.pumpAndSettle();
+    connected = false;
+    await tester.tap(find.text('加入导入队列'));
+    await tester.pumpAndSettle();
+    expect(imported, isEmpty);
+    expect(queueOpened, 0);
+    expect(controller.selection.ids, {'first', 'second'});
+    connected = true;
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('导入'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('加入导入队列'));
     await tester.pumpAndSettle();
 
     expect(imported, unorderedEquals(['first', 'second']));
+    expect(queueOpened, 1);
+    expect(adapter.originalDownloads, 0);
     expect(_textIn<CameraCalendarScreen>('已选 0 个文件'), findsOneWidget);
   });
 }

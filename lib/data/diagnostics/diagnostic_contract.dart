@@ -274,6 +274,7 @@ abstract final class DiagnosticFieldNames {
     'resize_ms',
     'retryable',
     'reconnect',
+    'reused',
     'scan_active',
     'scanned',
     'session',

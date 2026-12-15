@@ -14,9 +14,9 @@
 
 ## v3 图库与导入目的地
 
-`gallery-v3.html` 展示拍摄日期、时间排序、RAW 缩略图/内嵌预览、JPEG/PNG“查看并保存原图”，以及导入前的保存位置选择。产品目标默认保存到 `Pictures/CamPort`，可改为 `Downloads/CamPort`；系统自选文件夹延后。合并卡片查看 JPEG 原图时导入 RAW 与 JPEG，JPEG 完成即可查看，RAW 在队列继续。RAW 保持原格式，部分相册应用可能不会提供预览。日期与排序扫描中先显示部分结果并标明状态，完整扫描后才称全库结果。详见[Android 首版需求澄清](../../requirements/android-v1-clarifications.md)。
+`gallery-v3.html` 展示拍摄日期、时间排序、RAW 缩略图/内嵌预览、JPEG/PNG“查看并保存原图”，以及导入前的保存位置选择。当前交互收敛为**相机日历 → 完整图库 → 单图预览**：日历保持月历交互，点日期进入按日期分组、仅纵向无限滚动的完整图库；单图预览左右滑动相邻条目，优先显示压缩预览或同拍 RAW 内嵌预览。底部选择摘要统一为“已选 X 个文件”。默认 Pictures 目标按 Android MediaStore 能力分流：JPEG/PNG → `Pictures/CamPort`，RAW/MP4 → `Download/CamPort`；选择 Downloads 时全部 → `Download/CamPort`；系统自选文件夹延后。合并卡片查看 JPEG 原图时导入 RAW 与 JPEG，JPEG 完成即可查看，RAW 在队列继续。RAW 保持原格式，部分相册应用可能不会提供预览。日期与排序扫描中先显示部分结果并标明状态，完整扫描后才称全库结果。详见[Android 首版需求澄清](../../requirements/android-v1-clarifications.md)。
 
-当前应用仍将导入文件保存在应用私有的 `Documents/CamPort Imports`。队列依赖普通文件路径写入 `.part`、校验后改名，因此尚不能直接发布到共享目录。Android 目标需要接入系统共享存储发布，并验证断点恢复与文件完整性。
+当前应用已在应用私有暂存区完成 `.part` 写入与校验，再通过 Android 共享存储机制发布到 `Pictures/CamPort` 或 `Download/CamPort`；目标类型、目标身份、发布状态与校验结果随导入任务持久化。跨重启和权限撤销场景仍按真机验收清单核对。
 
 ## 示例照片
 

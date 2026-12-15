@@ -268,7 +268,9 @@ class _CameraCalendarScreenState extends State<CameraCalendarScreen>
 
   void _openFiles(String? date) {
     _userNavigated = true;
-    if (_isConnected()) unawaited(calendar.refresh());
+    if (_isConnected() && (!calendar.hasSnapshot || calendar.isStale)) {
+      unawaited(calendar.refresh());
+    }
     unawaited(
       Navigator.of(context).push<void>(
         MaterialPageRoute<void>(
@@ -328,6 +330,8 @@ class _CameraCalendarScreenState extends State<CameraCalendarScreen>
     }
     final files = _selectedFiles;
     if (_importing || files.isEmpty) return;
+    final selection = calendar.selection;
+    final session = calendar.session;
     setState(() => _importing = true);
     try {
       final choice = await showGalleryImportDialog(
@@ -336,11 +340,19 @@ class _CameraCalendarScreenState extends State<CameraCalendarScreen>
         hasSharedStorage: widget.hasSharedStorage,
       );
       if (!mounted || choice == null) return;
+      if (widget.isConnected?.call() == false) {
+        throw StateError('相机已断开，请重连后重试');
+      }
+      if (session != calendar.session ||
+          selection != calendar.selection ||
+          !files.every(selection.stillSelected)) {
+        throw StateError('所选文件已变化，请重新确认');
+      }
       final target = widget.resolveDestination?.call(choice.kind);
       if (target == null) throw StateError('缺少保存目标，无法导入');
       await action(files, target);
-      if (!mounted) return;
-      calendar.selection.removeIds(files.map((file) => file.id));
+      if (!mounted || session != calendar.session) return;
+      selection.removeImported(files);
       widget.onOpenQueue?.call();
     } catch (error) {
       if (mounted) {

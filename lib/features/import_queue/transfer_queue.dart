@@ -14,6 +14,39 @@ import '../../domain/ports/camera_adapter.dart';
 import '../../domain/ports/import_destination.dart';
 import '../../data/dev_log.dart';
 
+final class TransferQueueAddResult {
+  const TransferQueueAddResult({
+    required this.added,
+    required this.reused,
+    required this.jobs,
+    required this.byFileId,
+  });
+
+  /// Newly created jobs that will be downloaded by the queue.
+  final List<TransferJob> added;
+
+  /// Existing matching jobs, either still in-flight or completed and verified.
+  final List<TransferJob> reused;
+
+  /// Jobs in the caller's selection order, including newly added and reused.
+  final List<TransferJob> jobs;
+
+  /// Caller-supplied file id → the job that represents that physical source.
+  ///
+  /// A completed job may carry the camera handle from an earlier session while
+  /// the current camera returns a new handle for the same verified source.
+  final Map<String, TransferJob> byFileId;
+
+  static const empty = TransferQueueAddResult(
+    added: [],
+    reused: [],
+    jobs: [],
+    byFileId: {},
+  );
+
+  bool get isEmpty => jobs.isEmpty;
+}
+
 /// A single-owner durable queue. Use one instance per dedicated state directory.
 ///
 /// [add] and [retry] only save intent. [start]/[resume] run serially until idle.
@@ -107,6 +140,18 @@ final class TransferQueue extends ChangeNotifier {
     required List<CameraFile> files,
     Directory? destination,
     ImportDestination? target,
+  }) async => (await addOrReuse(
+    cameraId: cameraId,
+    files: files,
+    destination: destination,
+    target: target,
+  )).added;
+
+  Future<TransferQueueAddResult> addOrReuse({
+    required String cameraId,
+    required List<CameraFile> files,
+    Directory? destination,
+    ImportDestination? target,
   }) async {
     _checkOpen();
     await ready;
@@ -137,21 +182,31 @@ final class TransferQueue extends ChangeNotifier {
         throw ArgumentError('Invalid camera source name or directory');
       }
       final additions = <TransferJob>[];
+      final reused = <TransferJob>[];
+      final affected = <TransferJob>[];
+      final byFileId = <String, TransferJob>{};
       final occupied = _jobs
           .map((j) => j.destinationPath.toLowerCase())
           .toSet();
       for (final file in files) {
-        // Avoid duplicate pending work when the same source is selected twice.
-        // A camera handle and metadata do not prove equal original bytes.
+        if (byFileId.containsKey(file.id)) continue;
         if (file.thumbnailKey != null &&
-            (await _alreadyImported(
+            await _alreadyImported(
               cameraId: cameraId,
               file: file,
               destination: selected.directory,
               targetKind: selected.kind,
               targetId: selected.identity,
               additions: additions,
-            ))) {
+              onReused: (job, inCurrentBatch) {
+                byFileId[file.id] = job;
+                if (inCurrentBatch || affected.any((j) => j.id == job.id)) {
+                  return;
+                }
+                affected.add(job);
+                reused.add(job);
+              },
+            )) {
           continue;
         }
         final id = _newId();
@@ -186,28 +241,37 @@ final class TransferQueue extends ChangeNotifier {
             attemptCount: 0,
           ),
         );
+        affected.add(additions.last);
+        byFileId[file.id] = additions.last;
         // Apply the same schema rules used on restart before publishing state.
         final saved = TransferJob.fromJson(additions.last.toJson());
         _validateStoredPaths(saved);
         _target(saved);
       }
-      if (additions.isEmpty) return const [];
-      // Publish the new jobs only after durable save succeeds.
-      await _save([..._jobs, ...additions]);
-      _jobs.addAll(additions);
-      assert(
-        devLog(
-          () => DiagnosticEvent(
-            event: DiagnosticEvents.importBatchAdded,
-            fields: {
-              'batch_size': additions.length,
-              'queued': _jobs.where(_eligible).length,
-            },
+      if (additions.isNotEmpty) {
+        // Publish the new jobs only after durable save succeeds.
+        await _save([..._jobs, ...additions]);
+        _jobs.addAll(additions);
+        assert(
+          devLog(
+            () => DiagnosticEvent(
+              event: DiagnosticEvents.importBatchAdded,
+              fields: {
+                'batch_size': additions.length,
+                'reused': reused.length,
+                'queued': _jobs.where(_eligible).length,
+              },
+            ),
           ),
-        ),
+        );
+        _notify();
+      }
+      return TransferQueueAddResult(
+        added: List.unmodifiable(additions),
+        reused: List.unmodifiable(reused),
+        jobs: List.unmodifiable(affected),
+        byFileId: Map.unmodifiable(byFileId),
       );
-      _notify();
-      return List.unmodifiable(additions);
     });
   }
 
@@ -218,32 +282,95 @@ final class TransferQueue extends ChangeNotifier {
     required String targetKind,
     required String targetId,
     required List<TransferJob> additions,
+    required void Function(TransferJob job, bool inCurrentBatch) onReused,
   }) async {
+    final additionIds = {for (final job in additions) job.id};
     for (final job in [..._jobs, ...additions]) {
-      if (job.cameraId != cameraId ||
-          job.targetKind != targetKind ||
-          job.targetId != targetId ||
-          job.cameraFileId != file.id ||
-          job.sourceVersion != file.thumbnailKey ||
-          (job.sourceName != null && job.sourceName != file.name) ||
-          (job.sourceName != null && job.sourceDirectory != file.directory) ||
-          job.sourceCapturedAt != file.capturedAt ||
-          job.totalBytes != file.byteLength ||
-          File(job.destinationPath).parent.absolute.path !=
-              destination.absolute.path) {
-        continue;
-      }
+      final inCurrentBatch = additionIds.contains(job.id);
       if (job.state == TransferState.queued ||
           job.state == TransferState.connecting ||
           job.state == TransferState.copying ||
           job.state == TransferState.interrupted) {
+        if (_matchesSource(
+          job,
+          cameraId: cameraId,
+          file: file,
+          destination: destination,
+          targetKind: targetKind,
+          targetId: targetId,
+          completed: false,
+        )) {
+          onReused(job, inCurrentBatch);
+          return true;
+        }
+      } else if (job.state == TransferState.completed &&
+          _matchesSource(
+            job,
+            cameraId: cameraId,
+            file: file,
+            destination: destination,
+            targetKind: targetKind,
+            targetId: targetId,
+            completed: true,
+          ) &&
+          await _verifyCompletedJob(job)) {
+        onReused(job, inCurrentBatch);
         return true;
       }
-      // A completed file's local hash only verifies local bytes. Camera
-      // metadata may stay the same after a source rewrite, so a repeat import
-      // gets a distinct path until the camera supplies a source checksum.
     }
     return false;
+  }
+
+  static bool _matchesSource(
+    TransferJob job, {
+    required String cameraId,
+    required CameraFile file,
+    required Directory destination,
+    required String targetKind,
+    required String targetId,
+    required bool completed,
+  }) {
+    if (job.cameraId != cameraId ||
+        job.targetKind != targetKind ||
+        job.targetId != targetId ||
+        job.sourceVersion != file.thumbnailKey ||
+        job.totalBytes != file.byteLength ||
+        job.sourceCapturedAt?.toUtc() != file.capturedAt?.toUtc() ||
+        File(job.destinationPath).parent.absolute.path !=
+            destination.absolute.path) {
+      return false;
+    }
+    if (!completed) {
+      return job.cameraFileId == file.id &&
+          (job.sourceName == null || job.sourceName == file.name) &&
+          (job.sourceName == null || job.sourceDirectory == file.directory);
+    }
+    // A completed job is only reused when every source identity field matches
+    // and the camera supplied a non-empty source version. Local checksums can
+    // only prove local bytes, not that the camera file was not rewritten.
+    return job.sourceVersion != null &&
+        job.sourceVersion!.isNotEmpty &&
+        job.sourceName != null &&
+        job.sourceName == file.name &&
+        job.sourceDirectory == file.directory;
+  }
+
+  Future<bool> _verifyCompletedJob(TransferJob job) async {
+    if (job.publishState != PublishState.published || job.checksum == null) {
+      return false;
+    }
+    try {
+      final target = _target(job);
+      if (target is SharedImportDestination) {
+        final publication = await target.verifyPublication(job);
+        if (publication.status != PublicationStatus.matched) return false;
+        final content = await target.verifyContent(job);
+        return content.status == PublicationStatus.matched;
+      }
+      return await target.isPublished(job);
+    } catch (_) {
+      return false;
+    }
   }
 
   Future<void> start() {
