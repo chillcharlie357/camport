@@ -17,6 +17,8 @@ import 'gallery_selection_bar.dart';
 import 'photo_preview_filmstrip.dart';
 import 'photo_preview_layout.dart';
 import 'preview_import_result.dart';
+import 'preview_histogram.dart';
+import 'preview_histogram_widget.dart';
 import 'preview_service.dart';
 import 'thumbnail_repository.dart';
 
@@ -34,6 +36,7 @@ class PhotoPreviewScreen extends StatefulWidget {
     this.readSavedPhoto,
     this.importedJobs,
     this.activity,
+    this.computeHistogram,
     super.key,
   });
   final GalleryEntry entry;
@@ -57,6 +60,10 @@ class PhotoPreviewScreen extends StatefulWidget {
   final Future<Uint8List> Function(String path)? readSavedPhoto;
   final Iterable<TransferJob> Function()? importedJobs;
   final Listenable? activity;
+
+  /// Computes an RGB histogram for already-displayed encoded preview bytes.
+  /// Defaults to a bounded background isolate calculation.
+  final Future<PreviewHistogram?> Function(Uint8List)? computeHistogram;
 
   @override
   State<PhotoPreviewScreen> createState() => _PhotoPreviewScreenState();
@@ -82,6 +89,11 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
   final _prefetchQueue = <CameraFile>[];
   final _previewCache = <String, PreviewImage>{};
   final Map<String, _MemberSaveState> _saveStates = {};
+  int _histogramGeneration = 0;
+  String? _histogramRequestKey;
+  Uint8List? _histogramRequestBytes;
+  PreviewHistogram? _histogram;
+  PreviewOrigin? _histogramSource;
 
   @override
   void initState() {
@@ -103,6 +115,7 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
       keepPage: false,
     );
     widget.controller.addListener(_syncEntries);
+    widget.thumbnails.addListener(_thumbnailsChanged);
     widget.activity?.addListener(_activityChanged);
     if (_entries.isNotEmpty) _loadPreview(_currentFile);
   }
@@ -114,12 +127,19 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
       oldWidget.activity?.removeListener(_activityChanged);
       widget.activity?.addListener(_activityChanged);
     }
+    if (oldWidget.thumbnails != widget.thumbnails) {
+      oldWidget.thumbnails.removeListener(_thumbnailsChanged);
+      widget.thumbnails.addListener(_thumbnailsChanged);
+      _syncHistogram();
+    }
   }
 
   @override
   void dispose() {
     widget.controller.removeListener(_syncEntries);
+    widget.thumbnails.removeListener(_thumbnailsChanged);
     widget.activity?.removeListener(_activityChanged);
+    _histogramGeneration++;
     if (widget.previews == null) _previews.dispose();
     _pageController.dispose();
     _zoom.dispose();
@@ -130,6 +150,109 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
 
   void _activityChanged() {
     if (mounted) setState(() {});
+  }
+
+  void _thumbnailsChanged() {
+    if (mounted) _syncHistogram();
+  }
+
+  ({String key, Uint8List bytes, PreviewOrigin source})?
+  _displayedHistogramSource(CameraFile file) {
+    final saved = _saveStates[file.id];
+    if (_isViewable(file) &&
+        saved?.status == _SaveStatus.saved &&
+        saved?.path != null) {
+      return null;
+    }
+    final preview = _previewFor(file);
+    if (preview != null && preview.source != PreviewOrigin.thumbnail) {
+      return (
+        key: 'preview:${file.id}:${preview.source.name}:${preview.version}',
+        bytes: preview.bytes,
+        source: preview.source,
+      );
+    }
+    final thumbnail = widget.thumbnails.stateFor(file).bytes;
+    if (thumbnail == null || thumbnail.isEmpty) return null;
+    return (
+      key: 'thumbnail:${file.id}:${_previews.versionFor(file)}',
+      bytes: thumbnail,
+      source: PreviewOrigin.thumbnail,
+    );
+  }
+
+  void _resetHistogram() {
+    _histogramGeneration++;
+    final hadChart = _histogram != null || _histogramSource != null;
+    _histogramRequestKey = null;
+    _histogramRequestBytes = null;
+    _histogram = null;
+    _histogramSource = null;
+    if (hadChart && mounted) setState(() {});
+  }
+
+  void _syncHistogram() {
+    if (!mounted) return;
+    if (_entries.isEmpty || !widget.controller.histogramVisible) {
+      _resetHistogram();
+      return;
+    }
+    final file = _currentFile;
+    final display = _displayedHistogramSource(file);
+    if (display == null) {
+      _resetHistogram();
+      return;
+    }
+    if (_histogramRequestKey == display.key &&
+        identical(_histogramRequestBytes, display.bytes)) {
+      return;
+    }
+    final generation = ++_histogramGeneration;
+    _histogramRequestKey = display.key;
+    _histogramRequestBytes = display.bytes;
+    if (_histogram != null || _histogramSource != null) {
+      setState(() {
+        _histogram = null;
+        _histogramSource = null;
+      });
+    }
+    Future<PreviewHistogram?> computation;
+    try {
+      computation =
+          (widget.computeHistogram ?? computePreviewHistogramInBackground)(
+            display.bytes,
+          );
+    } catch (_) {
+      return;
+    }
+    unawaited(
+      computation.then(
+        (result) {
+          if (!mounted ||
+              generation != _histogramGeneration ||
+              !widget.controller.histogramVisible) {
+            return;
+          }
+          if (_histogramRequestKey != display.key ||
+              !identical(_histogramRequestBytes, display.bytes)) {
+            return;
+          }
+          setState(() {
+            _histogram = result;
+            _histogramSource = result == null ? null : display.source;
+          });
+        },
+        onError: (Object _, StackTrace _) {
+          if (!mounted || generation != _histogramGeneration) return;
+          if (_histogramRequestKey != display.key) return;
+          if (_histogram == null && _histogramSource == null) return;
+          setState(() {
+            _histogram = null;
+            _histogramSource = null;
+          });
+        },
+      ),
+    );
   }
 
   int _indexOfMember() {
@@ -145,6 +268,7 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
       // Selection, saved and filmstrip preference changes keep the same entry
       // list but still alter visible markers or the strip itself.
       if (mounted) setState(() {});
+      _syncHistogram();
       return;
     }
     final previous = _memberId;
@@ -176,6 +300,7 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
       _prefetchGeneration++;
       _prefetchQueue.clear();
       _previewLoading = false;
+      _syncHistogram();
       return;
     }
     final file = _currentFile;
@@ -194,6 +319,7 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
     } else if (moved && _pageController.hasClients) {
       _pageController.jumpToPage(_currentIndex);
     }
+    _syncHistogram();
   }
 
   CameraFile get _currentFile => _currentEntry.members.firstWhere(
@@ -258,6 +384,7 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
       _previewLoading = cached == null;
       _loadedVersion = _previews.versionFor(file);
     });
+    _syncHistogram();
     widget.onCurrentChanged?.call(file);
     _prefetchGeneration++;
     _prefetchQueue.clear();
@@ -283,6 +410,7 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
     setState(() {
       _previewLoading = false;
     });
+    _syncHistogram();
     _scheduleNearbyPreviews();
     final loaded = resolved != null;
     final elapsedMs = watch.elapsedMilliseconds;
@@ -584,6 +712,7 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
           if (mounted && identical(_previewFor(file), preview)) {
             setState(() => _forgetPreview(file));
             widget.thumbnails.loadForPreview(file);
+            _syncHistogram();
           }
         });
         return thumbnail;
@@ -632,6 +761,7 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
       }
     }
     setState(() {});
+    _syncHistogram();
   }
 
   void _applyImportResult(
@@ -886,6 +1016,16 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
                   members: members,
                   current: file,
                   onSelected: _loadPreview,
+                ),
+              ],
+              if (widget.controller.histogramVisible &&
+                  _histogram != null &&
+                  _histogramSource != null) ...[
+                const SizedBox(height: 12),
+                PreviewHistogramSection(
+                  key: previewHistogramSectionKey,
+                  histogram: _histogram!,
+                  source: _histogramSource!,
                 ),
               ],
               if (_saveStatusLabel(file).isNotEmpty) ...[

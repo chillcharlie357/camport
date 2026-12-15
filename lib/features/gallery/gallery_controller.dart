@@ -178,6 +178,9 @@ final class GalleryController extends ChangeNotifier {
   FilmstripSize get filmstripSize => preferences.filmstripSize;
   void setFilmstripSize(FilmstripSize value) =>
       preferences.setFilmstripSize(value);
+  bool get histogramVisible => preferences.histogramVisible;
+  void setHistogramVisible(bool value) =>
+      preferences.setHistogramVisible(value);
 
   Object? get persistenceError => preferences.error;
 

@@ -112,6 +112,8 @@ final class GalleryPreferences extends ChangeNotifier {
   bool _filmstripVisibleEdited = false;
   FilmstripSize _filmstripSize = FilmstripSize.medium;
   bool _filmstripSizeEdited = false;
+  bool _histogramVisible = true;
+  bool _histogramVisibleEdited = false;
   bool _loaded = false;
   bool _disposed = false;
   Object? _error;
@@ -123,6 +125,7 @@ final class GalleryPreferences extends ChangeNotifier {
   int get pageSize => _pageSize;
   bool get filmstripVisible => _filmstripVisible;
   FilmstripSize get filmstripSize => _filmstripSize;
+  bool get histogramVisible => _histogramVisible;
   Object? get error => _error;
   bool get hasPendingSave => !_loaded || _revision != _persistedRevision;
   int rating(String identity) => _ratings[identity] ?? 0;
@@ -153,6 +156,7 @@ final class GalleryPreferences extends ChangeNotifier {
       if (!_pageSizeEdited) _pageSize = data.$6;
       if (!_filmstripVisibleEdited) _filmstripVisible = data.$7;
       if (!_filmstripSizeEdited) _filmstripSize = data.$8;
+      if (!_histogramVisibleEdited) _histogramVisible = data.$9;
       for (final item in data.$4.entries) {
         if (!_editedRatings.contains(item.key)) _ratings[item.key] = item.value;
       }
@@ -178,6 +182,7 @@ final class GalleryPreferences extends ChangeNotifier {
     int,
     bool,
     FilmstripSize,
+    bool,
   )
   _decode(String? raw) {
     try {
@@ -192,6 +197,7 @@ final class GalleryPreferences extends ChangeNotifier {
           20,
           true,
           FilmstripSize.medium,
+          true,
         );
       }
       final merge = data['mergeRawJpeg'];
@@ -206,6 +212,7 @@ final class GalleryPreferences extends ChangeNotifier {
           : 20;
       final storedFilmstripVisible = data['filmstripVisible'];
       final storedFilmstripSize = data['filmstripSize'];
+      final storedHistogramVisible = data['histogramVisible'];
       return (
         merge is bool ? merge : false,
         date == 'unknown' ||
@@ -244,6 +251,7 @@ final class GalleryPreferences extends ChangeNotifier {
           'large' => FilmstripSize.large,
           _ => FilmstripSize.medium,
         },
+        storedHistogramVisible is bool ? storedHistogramVisible : true,
       );
     } on FormatException {
       return (
@@ -255,6 +263,7 @@ final class GalleryPreferences extends ChangeNotifier {
         20,
         true,
         FilmstripSize.medium,
+        true,
       );
     }
   }
@@ -301,6 +310,13 @@ final class GalleryPreferences extends ChangeNotifier {
   void setFilmstripSize(FilmstripSize value) {
     _filmstripSizeEdited = true;
     _filmstripSize = value;
+    _notify();
+    _save();
+  }
+
+  void setHistogramVisible(bool value) {
+    _histogramVisibleEdited = true;
+    _histogramVisible = value;
     _notify();
     _save();
   }
@@ -370,6 +386,7 @@ final class GalleryPreferences extends ChangeNotifier {
           'pageSize': _pageSize,
           'filmstripVisible': _filmstripVisible,
           'filmstripSize': _filmstripSize.name,
+          'histogramVisible': _histogramVisible,
           'ratings': _ratings,
           'writeIntents': _writeIntents.map(
             (key, value) => MapEntry(key, value.toJson()),
