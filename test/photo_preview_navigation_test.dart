@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:camport/data/dev_log.dart';
 import 'package:camport/data/local/gallery_preferences.dart';
+import 'package:camport/app/app_theme.dart';
 import 'package:camport/domain/models/camera_file.dart';
 import 'package:camport/domain/models/camera_page.dart';
 import 'package:camport/domain/ports/camera_adapter.dart';
@@ -121,9 +122,11 @@ Future<void> _showPreview(
   Future<PreviewImage?> Function(CameraFile)? loader,
   PreviewService? previews,
   bool settle = true,
+  ThemeData? theme,
 }) async {
   await tester.pumpWidget(
     MaterialApp(
+      theme: theme,
       home: PhotoPreviewScreen(
         entry: harness.controller.visibleEntries.first,
         controller: harness.controller,
@@ -148,6 +151,24 @@ Future<void> _flingViewer(WidgetTester tester, Offset offset) async {
 }
 
 void main() {
+  testWidgets(
+    'photo viewer keeps a black canvas and adapts its details in dark mode',
+    (tester) async {
+      final file = _photo('a', DateTime(2026, 11, 10));
+      final harness = await _createHarness(tester, [file]);
+      await _showPreview(tester, harness, theme: AppTheme.dark);
+      final scaffold = tester.widget<Scaffold>(
+        find.descendant(
+          of: find.byType(PhotoPreviewScreen),
+          matching: find.byType(Scaffold),
+        ),
+      );
+      expect(scaffold.backgroundColor, AppTheme.photoCanvas);
+      final infoTitle = tester.widget<Text>(find.text('a.JPG').last);
+      expect(infoTitle.style?.color?.computeLuminance(), greaterThan(0.6));
+    },
+  );
+
   testWidgets('the first visible thumbnail is timed once before the upgrade', (
     tester,
   ) async {

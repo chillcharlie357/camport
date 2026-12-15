@@ -501,7 +501,9 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
-  Future<void> search() async {
+  Future<void> search({
+    void Function(CameraConnectionStage stage)? onStage,
+  }) async {
     if (_closed ||
         _joiningWifi ||
         discovering ||
@@ -528,6 +530,7 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
           ),
         ),
       );
+      onStage?.call(CameraConnectionStage.joiningWifi);
       final network = await _prepareCameraNetwork(
         expectedGateway: _cameraWifiGateway,
         diagnostic: diagnostic,
@@ -537,6 +540,7 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
       if (network['connected'] != true) {
         throw StateError(networkMessage ?? '请先连接相机 Wi-Fi');
       }
+      onStage?.call(CameraConnectionStage.searching);
       final found = await sessionRegistry.discover();
       if (generation != _discoveryGeneration) return;
       endpoints = found;
@@ -945,6 +949,9 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
     failedConnectionStage = null;
     try {
       final resolved = resolveTarget(flow);
+      if (resolved is CameraProfile) {
+        _showStage(flow, CameraConnectionStage.joiningWifi, 1);
+      }
       final target = resolved is CameraProfile ? resolved : await resolved;
       for (var attempt = 1; ; attempt++) {
         _showStage(flow, CameraConnectionStage.connecting, attempt);
@@ -1037,6 +1044,7 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
     DiagnosticContext? diagnostic,
     int attempt = 1,
     String source = 'direct',
+    void Function(CameraConnectionStage stage)? onStage,
   }) => _connectProfile(
     target,
     forTransfer: false,
@@ -1044,6 +1052,7 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
     diagnostic: diagnostic,
     attempt: attempt,
     source: source,
+    onStage: onStage,
   );
 
   Future<CameraProfile> _connectProfile(
@@ -1053,6 +1062,7 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
     DiagnosticContext? diagnostic,
     int attempt = 1,
     String source = 'direct',
+    void Function(CameraConnectionStage stage)? onStage,
   }) {
     if (_closed) return Future.error(StateError('应用会话已关闭'));
     if (_forgetting) return Future.error(StateError('正在清除相机记录，请稍后重试'));
@@ -1071,6 +1081,7 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
           diagnostic: diagnostic,
           attempt: attempt,
           source: source,
+          onStage: onStage,
         ),
       );
     }
@@ -1125,6 +1136,7 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
           forTransfer: forTransfer,
           expectedIdentity: expectedIdentity,
           diagnostic: context,
+          onStage: onStage,
         ).catchError((Object failure, StackTrace stack) async {
           assert(
             devLog(
@@ -1168,6 +1180,7 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
     required bool forTransfer,
     String? expectedIdentity,
     required DiagnosticContext diagnostic,
+    void Function(CameraConnectionStage stage)? onStage,
   }) async {
     try {
       return await _connect(
@@ -1176,6 +1189,7 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
         forTransfer: forTransfer,
         expectedIdentity: expectedIdentity,
         diagnostic: diagnostic,
+        onStage: onStage,
       );
     } on CameraStorageUnavailableException catch (error, stack) {
       assert(
@@ -1203,6 +1217,7 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
         forTransfer: forTransfer,
         expectedIdentity: expectedIdentity,
         diagnostic: diagnostic,
+        onStage: onStage,
       );
     }
   }
@@ -1213,6 +1228,7 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
     required bool forTransfer,
     String? expectedIdentity,
     required DiagnosticContext diagnostic,
+    void Function(CameraConnectionStage stage)? onStage,
   }) async {
     error = null;
     final host = target.connectionConfiguration['host'] ?? 'unknown';
@@ -1226,6 +1242,7 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
                 target.connectionConfiguration['host'] == _cameraWifiGateway
             ? _cameraWifiGateway
             : null);
+    onStage?.call(CameraConnectionStage.joiningWifi);
     final network = await _prepareCameraNetwork(
       expectedGateway: expectedGateway,
       diagnostic: diagnostic,
@@ -1242,6 +1259,7 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
     }
     await _detachSession()?.close();
     if (_closed || generation != _generation) throw StateError('连接已取消');
+    onStage?.call(CameraConnectionStage.connecting);
     final adapter = sessionRegistry.create(target, _guid);
     assert(
       devLog(
@@ -1289,6 +1307,7 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
       _reconnectOnResume = true;
       _opening = null;
       connectionEpoch++;
+      onStage?.call(CameraConnectionStage.ready);
       assert(
         devLog(
           () => DiagnosticEvent(
@@ -1939,7 +1958,6 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> disconnect() async {
     final opening = _invalidateConnection();
     final active = _detachSession();
-    _disposeCalendarControllers();
     await opening?.close();
     await pauseTransfers();
     await active?.close();

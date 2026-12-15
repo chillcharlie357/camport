@@ -8,6 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';
 import 'package:camport/app/app_runtime.dart';
+import 'package:camport/app/app_theme.dart';
 import 'package:camport/app/camera_transfer_app.dart';
 import 'package:camport/domain/models/camera_file.dart';
 import 'package:camport/domain/models/transfer_job.dart';
@@ -473,4 +474,185 @@ void main() {
     await tester.pumpWidget(const SizedBox());
     await waitFor(tester, () => background.disposed.isCompleted);
   });
+
+  testWidgets('app follows system brightness with neutral dark surfaces', (
+    tester,
+  ) async {
+    addTearDown(tester.platformDispatcher.clearPlatformBrightnessTestValue);
+    tester.platformDispatcher.platformBrightnessTestValue = Brightness.dark;
+    await tester.pumpWidget(
+      CameraTransferApp(runtimeFactory: () async => runtime),
+    );
+    await tester.pumpAndSettle();
+    final darkContext = tester.element(find.text('连接相机'));
+    final darkTheme = Theme.of(darkContext);
+    expect(darkTheme.brightness, Brightness.dark);
+    expect(
+      darkTheme.scaffoldBackgroundColor.computeLuminance(),
+      lessThan(0.05),
+    );
+    expect(darkTheme.colorScheme.surface.computeLuminance(), lessThan(0.1));
+    expect(
+      darkTheme.colorScheme.onSurface.computeLuminance(),
+      greaterThan(0.6),
+    );
+    expect(darkTheme.colorScheme.primary.computeLuminance(), greaterThan(0.2));
+    expect(AppTheme.dark.scaffoldBackgroundColor, isNot(AppTheme.canvas));
+    expect(
+      tester.widget<MaterialApp>(find.byType(MaterialApp)).themeMode,
+      ThemeMode.system,
+    );
+
+    tester.platformDispatcher.platformBrightnessTestValue = Brightness.light;
+    await tester.pumpAndSettle();
+    final lightContext = tester.element(find.text('连接相机'));
+    expect(Theme.of(lightContext).brightness, Brightness.light);
+    expect(tester.takeException(), isNull);
+    await tester.runAsync(() => runtime.close());
+    await tester.pumpWidget(const SizedBox());
+    await waitFor(tester, () => background.disposed.isCompleted);
+  });
+
+  testWidgets(
+    'home and connection screens adapt to light, dark, portrait, and landscape',
+    (tester) async {
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      addTearDown(tester.platformDispatcher.clearPlatformBrightnessTestValue);
+      tester.platformDispatcher.platformBrightnessTestValue = Brightness.dark;
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      await tester.pumpWidget(
+        CameraTransferApp(runtimeFactory: () async => runtime),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('未连接相机'), findsOneWidget);
+      final darkHomeTitle = tester.widget<Text>(find.text('导入相机照片'));
+      expect(darkHomeTitle.style?.color, AppTheme.dark.colorScheme.onSurface);
+      expect(tester.takeException(), isNull);
+
+      await tester.binding.setSurfaceSize(const Size(844, 390));
+      await tester.pumpAndSettle();
+      expect(find.text('未连接相机'), findsOneWidget);
+      expect(find.text('已连接相机 Wi-Fi？搜索相机'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+
+      await tester.tap(find.text('其他连接方式'));
+      await tester.pumpAndSettle();
+      expect(find.byType(ConnectScreen), findsOneWidget);
+      final darkConnectTitle = tester.widget<Text>(find.text('连接你的相机'));
+      expect(
+        darkConnectTitle.style?.color,
+        AppTheme.dark.colorScheme.onSurface,
+      );
+      await tester.enterText(
+        find.byKey(const Key('camera-host')),
+        '192.168.122.1',
+      );
+      await tester.enterText(find.byKey(const Key('camera-port')), '15741');
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<TextField>(find.byKey(const Key('camera-host')))
+            .controller
+            ?.text,
+        '192.168.122.1',
+      );
+      expect(
+        tester
+            .widget<TextField>(find.byKey(const Key('camera-port')))
+            .controller
+            ?.text,
+        '15741',
+      );
+      expect(tester.takeException(), isNull);
+
+      tester.platformDispatcher.platformBrightnessTestValue = Brightness.light;
+      await tester.pumpAndSettle();
+      final lightTitle = tester.widget<Text>(find.text('连接你的相机'));
+      expect(lightTitle.style?.color, AppTheme.light.colorScheme.onSurface);
+      expect(
+        Theme.of(tester.element(find.byType(ConnectScreen))).brightness,
+        Brightness.light,
+      );
+      expect(tester.takeException(), isNull);
+
+      await tester.runAsync(() => runtime.close());
+      await tester.pumpWidget(const SizedBox());
+      await waitFor(tester, () => background.disposed.isCompleted);
+    },
+  );
+
+  testWidgets(
+    'an in-progress connection stage and manual inputs survive rotation',
+    (tester) async {
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          home: ConnectScreen(runtime: runtime, manualOnOpen: true),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const Key('camera-host')),
+        '192.168.122.1',
+      );
+      await tester.enterText(find.byKey(const Key('camera-port')), '15741');
+      final pending = background.pendingNetwork =
+          Completer<Map<String, Object?>>();
+      final submit = find.byKey(const Key('manual-connect'));
+      await tester.ensureVisible(submit);
+      await tester.tap(submit);
+      await tester.pump();
+      expect(background.preparations, 1);
+      expect(find.text('正在连接相机 Wi-Fi'), findsOneWidget);
+      expect(find.text('等待相机网络'), findsOneWidget);
+
+      await tester.binding.setSurfaceSize(const Size(844, 390));
+      await tester.pump();
+      await tester.pump();
+      expect(find.text('正在连接相机 Wi-Fi'), findsOneWidget);
+      expect(find.text('等待相机网络'), findsOneWidget);
+      expect(
+        tester
+            .widget<TextField>(find.byKey(const Key('camera-host')))
+            .controller
+            ?.text,
+        '192.168.122.1',
+      );
+      expect(tester.takeException(), isNull);
+
+      background.pendingNetwork = null;
+      pending.complete({'connected': false, 'message': '相机 Wi-Fi 尚未就绪'});
+      for (
+        var i = 0;
+        i < 300 && find.textContaining('相机 Wi-Fi 尚未就绪').evaluate().isEmpty;
+        i++
+      ) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 2)),
+        );
+        await tester.pump();
+      }
+      await tester.pumpAndSettle();
+      expect(find.textContaining('相机 Wi-Fi 尚未就绪'), findsOneWidget);
+      expect(find.text('重试连接'), findsOneWidget);
+      expect(
+        tester
+            .widget<TextField>(find.byKey(const Key('camera-port')))
+            .controller
+            ?.text,
+        '15741',
+      );
+      expect(tester.takeException(), isNull);
+
+      await tester.runAsync(() => runtime.close());
+      await tester.pumpWidget(const SizedBox());
+      await waitFor(tester, () => background.disposed.isCompleted);
+    },
+  );
 }
