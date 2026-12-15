@@ -221,6 +221,10 @@ preview redesign is tracked separately.
 
 ## Verified on device
 
+The V4 acceptance record covers the connected Flutter journey and exact mock
+camera original-file requests, with the first-generation ZV-E10 and Android V4
+run pending. See [V4 acceptance](docs/wiki/V4-Acceptance.md).
+
 On 2026-12-13, a first-generation ZV-E10 and an Android device confirmed:
 
 - PTP/IP contents transfer and paged `GetObjectInfo`.

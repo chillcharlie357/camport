@@ -149,6 +149,9 @@ V4 完整图库的筛选、合并、按日选择、双向分页、锚点保留�
 
 ## 真机已验证
 
+[V4 验收](docs/wiki/V4-Acceptance.md)记录 Flutter 全流程、模拟相机原片请求
+与本轮待完成的第一代 ZV-E10 + Android V4 验收。
+
 2026-12-13，第一代 ZV-E10 与 Android 真机确认：
 
 - 可进入 PTP/IP 内容传输，并分页调用 `GetObjectInfo`。
