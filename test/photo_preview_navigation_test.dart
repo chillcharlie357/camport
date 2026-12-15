@@ -276,7 +276,7 @@ void main() {
     expect(controller.selectedFiles, [jpeg]);
   });
 
-  testWidgets('horizontal pages and vertical swipes move between photo dates', (
+  testWidgets('horizontal pages and date buttons move between photo dates', (
     tester,
   ) async {
     final harness = await _createHarness(tester, [
@@ -295,7 +295,7 @@ void main() {
     expect(find.text('2 / 5'), findsOneWidget);
     expect(harness.changes.last.id, 'b');
 
-    await _flingViewer(tester, const Offset(0, -280));
+    await _flingViewer(tester, const Offset(-280, 0));
     expect(find.text('3 / 5'), findsOneWidget);
     expect(harness.changes.last.id, 'c');
 
@@ -303,7 +303,19 @@ void main() {
     expect(find.text('4 / 5'), findsOneWidget);
     expect(harness.changes.last.id, 'd');
 
-    await _flingViewer(tester, const Offset(0, 280));
+    await _flingViewer(tester, const Offset(-280, 0));
+    expect(find.text('5 / 5'), findsOneWidget);
+    expect(harness.changes.last.id, 'e');
+
+    expect(find.byTooltip('上一个拍摄日期'), findsOneWidget);
+    expect(find.byTooltip('下一个拍摄日期'), findsNothing);
+    await tester.tap(find.byTooltip('上一个拍摄日期'));
+    await tester.pumpAndSettle();
+    expect(find.text('3 / 5'), findsOneWidget);
+    expect(harness.changes.last.id, 'c');
+
+    await tester.tap(find.byTooltip('上一个拍摄日期'));
+    await tester.pumpAndSettle();
     expect(find.text('1 / 5'), findsOneWidget);
     expect(harness.changes.last.id, 'a');
 

@@ -84,13 +84,13 @@ final class PhotoPreviewInfoPanel extends StatelessWidget {
 final class PhotoPreviewLayout extends StatelessWidget {
   const PhotoPreviewLayout({
     required this.canvas,
-    required this.panel,
+    this.panel,
     this.filmstrip,
     super.key,
   });
 
   final Widget canvas;
-  final Widget panel;
+  final Widget? panel;
 
   /// Reserved slot for the configurable filmstrip in T06.
   final Widget? filmstrip;
@@ -112,12 +112,13 @@ final class PhotoPreviewLayout extends StatelessWidget {
                   ],
                 ),
               ),
-              ConstrainedBox(
-                constraints: BoxConstraints.tightFor(
-                  width: constraints.maxWidth * .4,
+              if (panel case final panelWidget?)
+                ConstrainedBox(
+                  constraints: BoxConstraints.tightFor(
+                    width: constraints.maxWidth * .4,
+                  ),
+                  child: panelWidget,
                 ),
-                child: panel,
-              ),
             ],
           );
         }
@@ -126,12 +127,13 @@ final class PhotoPreviewLayout extends StatelessWidget {
           children: [
             Expanded(child: canvas),
             ?filmstrip,
-            ConstrainedBox(
-              constraints: BoxConstraints(
-                maxHeight: constraints.maxHeight * .45,
+            if (panel case final panelWidget?)
+              ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxHeight: constraints.maxHeight * .45,
+                ),
+                child: panelWidget,
               ),
-              child: panel,
-            ),
           ],
         );
       },
