@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 
-import '../../app/app_theme.dart';
 import '../../domain/models/gallery_entry.dart';
 import 'gallery_selection.dart';
 
@@ -20,6 +19,7 @@ class GallerySelectionBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
     final countLabel = Semantics(
       liveRegion: true,
       child: Text(
@@ -50,9 +50,9 @@ class GallerySelectionBar extends StatelessWidget {
     );
 
     return Container(
-      decoration: const BoxDecoration(
-        color: AppTheme.canvas,
-        border: Border(top: BorderSide(color: AppTheme.line)),
+      decoration: BoxDecoration(
+        color: colors.surface,
+        border: Border(top: BorderSide(color: colors.outlineVariant)),
       ),
       child: SafeArea(
         top: false,
@@ -112,8 +112,9 @@ class GallerySelectionSummary extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final current = entry;
+    final colors = Theme.of(context).colorScheme;
     return Material(
-      color: AppTheme.canvas,
+      color: colors.surface,
       child: SafeArea(
         top: false,
         minimum: const EdgeInsets.symmetric(horizontal: 12),

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../data/local/gallery_preferences.dart';
 import 'gallery_controller.dart';
 
 class GalleryOverflowMenu extends StatelessWidget {
@@ -132,6 +133,23 @@ class GalleryDisplaySheet extends StatelessWidget {
                 subtitle: const Text('同名 RAW 与 JPG/JPEG/PNG 合为一项'),
                 value: controller.mergeRawJpeg,
                 onChanged: controller.setMergeRawJpeg,
+              ),
+              const Divider(),
+              const Text('拍摄时间'),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final order in GalleryTimeOrder.values)
+                    ChoiceChip(
+                      label: Text(
+                        order == GalleryTimeOrder.newestFirst ? '最新优先' : '最早优先',
+                      ),
+                      selected: controller.timeOrder == order,
+                      onSelected: (_) => controller.setTimeOrder(order),
+                    ),
+                ],
               ),
               const Divider(),
               ListTile(

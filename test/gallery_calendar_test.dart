@@ -150,11 +150,12 @@ void main() {
     await tester.tap(find.text('${today.year - 4}'));
     await tester.pumpAndSettle();
     expect(find.text('${today.year - 4}年${today.month}月'), findsOneWidget);
-    await tester.tap(find.text('未知日期'));
+    await tester.tap(find.widgetWithText(ChoiceChip, '未知日期'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('查看 未知日期 · 共 1 个文件'));
     await tester.pumpAndSettle();
-    expect(find.text('未知日期'), findsOneWidget);
+    expect(find.widgetWithText(OutlinedButton, '未知日期'), findsOneWidget);
+    expect(find.byKey(const ValueKey('select-day-unknown')), findsOneWidget);
     expect(find.byKey(const ValueKey('preview-unknown.JPG')), findsOneWidget);
   });
 
