@@ -20,6 +20,7 @@ import java.io.DataInputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.security.MessageDigest
 
 /** Publishes verified originals to Android shared storage via MediaStore. */
 class SharedStorageBridge(private val context: Context) : MethodChannel.MethodCallHandler {
@@ -44,6 +45,7 @@ class SharedStorageBridge(private val context: Context) : MethodChannel.MethodCa
                 "publish" -> publish(call, result)
                 "find" -> find(call, result)
                 "readPhoto" -> result.success(readPhoto(call))
+                "hashPhoto" -> result.success(hashPhoto(call))
                 "listNames" -> listNames(call, result)
                 else -> result.notImplemented()
             }
@@ -180,6 +182,31 @@ class SharedStorageBridge(private val context: Context) : MethodChannel.MethodCa
         return DataInputStream(ParcelFileDescriptor.AutoCloseInputStream(descriptor)).use { input ->
             check(descriptor.statSize == size) { "Shared photo length mismatch" }
             ByteArray(size.toInt()).also { input.readFully(it) }
+        }
+    }
+
+    private fun hashPhoto(call: MethodCall): String {
+        val uri = mediaUri(required(call, "uri"))
+        val size = requireNotNull(call.argument<Number>("size")).toLong()
+        require(size >= 0)
+        val descriptor = context.contentResolver.openFileDescriptor(uri, "r")
+            ?: error("Cannot open shared photo")
+        return ParcelFileDescriptor.AutoCloseInputStream(descriptor).use { input ->
+            val statSize = descriptor.statSize
+            if (statSize >= 0) {
+                check(statSize == size) { "Shared photo length mismatch" }
+            }
+            val digest = MessageDigest.getInstance("SHA-256")
+            val buffer = ByteArray(64 * 1024)
+            var total = 0L
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                digest.update(buffer, 0, read)
+                total += read
+            }
+            check(total == size) { "Shared photo length mismatch" }
+            digest.digest().joinToString("") { "%02x".format(it) }
         }
     }
 

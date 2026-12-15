@@ -158,9 +158,27 @@ class FakeSharedStorageBackend implements SharedStorageBackend {
 
   final String root;
   final entries = <String, String>{};
+  int readPhotoCalls = 0;
+  int hashPhotoCalls = 0;
   @override
-  Future<Uint8List> readPhoto(String mediaStoreUri, int expectedSize) =>
-      File(entries[mediaStoreUri]!).readAsBytes();
+  Future<Uint8List> readPhoto(String mediaStoreUri, int expectedSize) async {
+    readPhotoCalls++;
+    final bytes = await File(entries[mediaStoreUri]!).readAsBytes();
+    if (bytes.length != expectedSize) {
+      throw const FormatException('Shared photo length mismatch');
+    }
+    return bytes;
+  }
+
+  @override
+  Future<String> hashPhoto(String mediaStoreUri, int expectedSize) async {
+    hashPhotoCalls++;
+    final file = File(entries[mediaStoreUri]!);
+    if (await file.length() != expectedSize) {
+      throw const FormatException('Shared photo length mismatch');
+    }
+    return (await sha256.bind(file.openRead()).first).toString();
+  }
 
   bool unavailable = false;
   bool loseAcknowledgement = false;
@@ -736,6 +754,35 @@ void main() {
     },
   );
 
+  test('readLocalPhoto reads a saved shared original exactly once', () async {
+    final storage = FakeSharedStorageBackend('${root.path}/shared');
+    await reopen(null, storage: storage);
+    final jpeg = CameraFile(
+      id: 'jpeg',
+      name: 'DSC_0003.JPG',
+      extension: 'JPG',
+      format: CameraFileFormat.jpeg,
+      byteLength: 4096,
+    );
+    await runtime.importForPreview('camera-1', [jpeg]);
+    final job = runtime.queue.jobs.single;
+    storage.readPhotoCalls = 0;
+    storage.hashPhotoCalls = 0;
+
+    expect(await runtime.readLocalPhoto(job), source.bytes);
+    expect(storage.readPhotoCalls, 1);
+    expect(storage.hashPhotoCalls, 0);
+
+    final stored = File(storage.entries[job.mediaStoreUri]!);
+    await stored.writeAsBytes(List<int>.filled(source.bytes.length, 7));
+    storage.readPhotoCalls = 0;
+    await expectLater(
+      runtime.readLocalPhoto(job),
+      throwsA(isA<FileSystemException>()),
+    );
+    expect(storage.readPhotoCalls, 1);
+  });
+
   test(
     'shared Pictures target keeps JPEG in Pictures and routes RAW to Downloads',
     () async {
@@ -915,6 +962,74 @@ void main() {
         isTrue,
       );
       expect(jobs, hasLength(2));
+    },
+  );
+
+  test(
+    'same JPEG imported into Downloads and Pictures creates two jobs',
+    () async {
+      final jpeg = CameraFile(
+        id: '1:jpeg-two-targets',
+        name: 'DSC_0005.JPG',
+        extension: 'JPG',
+        format: CameraFileFormat.jpeg,
+        byteLength: 4096,
+        thumbnailKey: 'jpeg-two-targets-v1',
+      );
+      final storage = FakeSharedStorageBackend(
+        '${root.path}/shared-two-targets',
+      );
+      final shared = AppRuntime(
+        supportDirectory: Directory('${root.path}/state-two-targets'),
+        cacheDirectory: Directory('${root.path}/cache-two-targets'),
+        importDirectory: Directory('${root.path}/imports-two-targets'),
+        sharedStorageRoot: storage.root,
+        sharedStorageBackend: storage,
+        background: RuntimeBackground(),
+        resolveAdapter: (_) async => source,
+      );
+      await shared.ready;
+      addTearDown(shared.close);
+
+      await shared.importFiles(
+        'camera-1',
+        [jpeg],
+        target: shared.importDestination(
+          SharedStorageImportDestination.downloads,
+        ),
+      );
+      await shared.importFiles(
+        'camera-1',
+        [jpeg],
+        target: shared.importDestination(
+          SharedStorageImportDestination.pictures,
+        ),
+      );
+      for (
+        var i = 0;
+        i < 1000 &&
+            shared.queue.jobs.any((j) => j.state != TransferState.completed);
+        i++
+      ) {
+        await Future<void>.delayed(const Duration(milliseconds: 2));
+      }
+
+      expect(shared.queue.jobs, hasLength(2));
+      expect(shared.queue.jobs.map((job) => job.targetKind).toSet(), {
+        SharedStorageImportDestination.downloads,
+        SharedStorageImportDestination.pictures,
+      });
+      expect(source.downloads, 2);
+
+      await shared.importFiles(
+        'camera-1',
+        [jpeg],
+        target: shared.importDestination(
+          SharedStorageImportDestination.downloads,
+        ),
+      );
+      expect(shared.queue.jobs, hasLength(2));
+      expect(source.downloads, 2);
     },
   );
 

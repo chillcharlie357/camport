@@ -66,8 +66,9 @@ bool _isPreviewableName(String name) {
 }
 
 /// Durable import queue viewer. Continue/pause drive [AppRuntime.resumeTransfers]
-/// and [AppRuntime.pauseTransfers]; retry and cancel mutate the durable queue
-/// directly. Original bytes and completed files are never removed from here.
+/// and [AppRuntime.pauseTransfers]; per-job pause, resume, retry, and cancel
+/// affect one durable task. Original bytes and completed files are never
+/// removed from here.
 class ImportQueueScreen extends StatefulWidget {
   const ImportQueueScreen({required this.runtime, super.key});
 
@@ -108,8 +109,25 @@ class _ImportQueueScreenState extends State<ImportQueueScreen> {
   Future<void> _retry(TransferJob job) async {
     try {
       setState(() => _actionError = null);
-      await runtime.queue.retry(job.id);
-      await _resume();
+      await runtime.retryJob(job.id);
+    } catch (error) {
+      if (mounted) setState(() => _actionError = error.toString());
+    }
+  }
+
+  Future<void> _resumeJob(TransferJob job) async {
+    try {
+      setState(() => _actionError = null);
+      await runtime.resumeJob(job.id);
+    } catch (error) {
+      if (mounted) setState(() => _actionError = error.toString());
+    }
+  }
+
+  Future<void> _pauseJob(TransferJob job) async {
+    try {
+      setState(() => _actionError = null);
+      await runtime.pauseJob(job.id);
     } catch (error) {
       if (mounted) setState(() => _actionError = error.toString());
     }
@@ -247,6 +265,8 @@ class _ImportQueueScreenState extends State<ImportQueueScreen> {
                                 child: _JobCard(
                                   job: job,
                                   onRetry: _retry,
+                                  onResume: _resumeJob,
+                                  onPause: _pauseJob,
                                   onCancel: _confirmCancel,
                                   onReverify: _reverify,
                                   onOpen: _openDetail,
@@ -444,6 +464,8 @@ class _JobCard extends StatelessWidget {
   const _JobCard({
     required this.job,
     required this.onRetry,
+    required this.onResume,
+    required this.onPause,
     required this.onCancel,
     required this.onReverify,
     required this.onOpen,
@@ -451,14 +473,18 @@ class _JobCard extends StatelessWidget {
 
   final TransferJob job;
   final ValueChanged<TransferJob> onRetry;
+  final ValueChanged<TransferJob> onResume;
+  final ValueChanged<TransferJob> onPause;
   final ValueChanged<TransferJob> onCancel;
   final ValueChanged<TransferJob> onReverify;
   final ValueChanged<TransferJob> onOpen;
 
   bool get _retryable =>
-      job.state == TransferState.failed ||
-      job.state == TransferState.cancelled ||
-      job.state == TransferState.interrupted;
+      job.state == TransferState.failed || job.state == TransferState.cancelled;
+
+  bool get _resumable => job.state == TransferState.interrupted;
+
+  bool get _pausable => job.state.isInFlight;
 
   bool get _cancellable =>
       job.state == TransferState.queued ||
@@ -528,7 +554,11 @@ class _JobCard extends StatelessWidget {
                 style: theme.textTheme.bodySmall?.copyWith(color: colors.error),
               ),
             ],
-            if (_reverifiable || _retryable || _cancellable) ...[
+            if (_reverifiable ||
+                _retryable ||
+                _resumable ||
+                _pausable ||
+                _cancellable) ...[
               const SizedBox(height: 8),
               Wrap(
                 alignment: WrapAlignment.end,
@@ -539,6 +569,18 @@ class _JobCard extends StatelessWidget {
                       key: Key('reverify-${job.id}'),
                       onPressed: () => onReverify(job),
                       child: const Text('重新核验'),
+                    ),
+                  if (_pausable)
+                    TextButton(
+                      key: Key('pause-${job.id}'),
+                      onPressed: () => onPause(job),
+                      child: const Text('暂停任务'),
+                    ),
+                  if (_resumable)
+                    TextButton(
+                      key: Key('resume-${job.id}'),
+                      onPressed: () => onResume(job),
+                      child: const Text('继续任务'),
                     ),
                   if (_retryable)
                     TextButton(

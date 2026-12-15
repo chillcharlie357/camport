@@ -4,6 +4,7 @@ import 'package:camport/features/gallery/photo_preview_layout.dart';
 import 'package:camport/features/gallery/preview_import_result.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:image/image.dart' as img;
 
 import 'gallery_screen_test.dart' show openFilters, openGallery;
 import 'gallery_test.dart' show file;
@@ -186,7 +187,9 @@ void main() {
   testWidgets('pinch and zoom controls pan the image without paging', (
     tester,
   ) async {
-    final camera = ThumbnailListingAdapter();
+    final camera = ThumbnailListingAdapter(
+      thumbnailBytes: img.encodeJpg(img.Image(width: 640, height: 480)),
+    );
     await openGallery(tester, adapter: camera);
     await tester.tap(find.byKey(const ValueKey('preview-2')));
     await tester.pumpAndSettle();

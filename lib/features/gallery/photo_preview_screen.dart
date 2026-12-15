@@ -1,13 +1,18 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 
+import '../../data/exif_orientation.dart';
+import '../../data/png_orientation.dart';
+import '../../data/preview_codec.dart';
 import '../../domain/models/camera_file.dart';
 import '../../domain/models/gallery_entry.dart';
 import '../../domain/models/photo_exif_metadata.dart';
 import '../../domain/models/transfer_job.dart';
+import '../../domain/ports/camera_adapter.dart';
 import '../../domain/ports/raw_preview_source.dart';
 import '../../data/dev_log.dart';
 import '../saved_photo.dart';
@@ -105,6 +110,7 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
   bool _detailsOpen = false;
   Offset? _doubleTapPosition;
   Size? _viewportSize;
+  Size? _imagePixelSize;
 
   late final PreviewService _previews;
   late final PhotoMetadataLoader _metadataLoader;
@@ -119,6 +125,7 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
   bool _prefetchRunning = false;
   final _prefetchQueue = <CameraFile>[];
   final _previewCache = <String, PreviewImage>{};
+  final _savedOriginalSizes = <String, Size>{};
   final _localStates = <String, _LocalDownloadState>{};
   final _pending = <String>{};
   int _histogramGeneration = 0;
@@ -189,11 +196,89 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
   GalleryEntry get _currentEntry => _entries[_currentIndex];
 
   void _activityChanged() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    setState(() {});
+    _syncHistogram();
+    _syncImageSize();
   }
 
   void _thumbnailsChanged() {
-    if (mounted) _syncHistogram();
+    if (!mounted) return;
+    _syncHistogram();
+    _syncImageSize();
+  }
+
+  Size? _imagePixelSizeFor(CameraFile file) {
+    if (_isViewable(file)) {
+      final path = _savedPathFor(file);
+      if (path != null) {
+        final saved = _savedOriginalSizes[path];
+        if (saved != null) return saved;
+      }
+    }
+    final preview = _previewFor(file);
+    if (preview != null && preview.source != PreviewOrigin.thumbnail) {
+      return savedOriginalDisplaySize(preview.bytes) ??
+          Size(preview.width.toDouble(), preview.height.toDouble());
+    }
+    final thumbnail = widget.thumbnails.stateFor(file).bytes;
+    if (thumbnail == null || thumbnail.isEmpty) return null;
+    final size = savedOriginalDisplaySize(thumbnail);
+    if (size == null || size.isEmpty) return null;
+    final edge = math.max(size.width, size.height);
+    final scale = edge > CameraAdapter.maxThumbnailEdge
+        ? CameraAdapter.maxThumbnailEdge / edge
+        : 1.0;
+    return size * scale;
+  }
+
+  double _zoomLimit(Size viewport) {
+    final size = _imagePixelSize;
+    return photoPreviewZoomLimit(
+      viewport: viewport,
+      imageWidth: size?.width.round(),
+      imageHeight: size?.height.round(),
+    );
+  }
+
+  void _syncImageSize() {
+    if (!mounted || _entries.isEmpty) return;
+    final next = _imagePixelSizeFor(_currentFile);
+    if (next == _imagePixelSize) return;
+    setState(() => _imagePixelSize = next);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _clampZoomToLimit();
+    });
+  }
+
+  void _clampZoomToLimit() {
+    final viewport = _viewportSize;
+    if (viewport == null) return;
+    final current = _zoom.value.getMaxScaleOnAxis();
+    final limit = _zoomLimit(viewport);
+    if (current <= limit + 0.001) return;
+    _zoomAnimation.stop();
+    final clamped = photoPreviewClampMatrix(
+      _zoom.value,
+      viewport,
+      maxScale: limit,
+    );
+    if (photoPreviewMatrixDiffers(clamped, _zoom.value)) {
+      _zoom.value = clamped;
+    }
+  }
+
+  void _reportSavedOriginalSize(String path, Size size) {
+    if (!mounted) return;
+    _savedOriginalSizes.remove(path);
+    _savedOriginalSizes[path] = size;
+    while (_savedOriginalSizes.length > 8) {
+      _savedOriginalSizes.remove(_savedOriginalSizes.keys.first);
+    }
+    if (_entries.isNotEmpty && _savedPathFor(_currentFile) == path) {
+      _syncImageSize();
+    }
   }
 
   ({String key, Uint8List bytes, PreviewOrigin source})?
@@ -342,6 +427,7 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
       _prefetchGeneration++;
       _prefetchQueue.clear();
       _previewLoading = false;
+      _imagePixelSize = null;
       _syncHistogram();
       return;
     }
@@ -434,6 +520,7 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
       _previewLoading = cached == null;
       _loadedVersion = _previews.versionFor(file);
       _metadata = cachedMetadata;
+      _imagePixelSize = _imagePixelSizeFor(file);
     });
     _syncHistogram();
     widget.onCurrentChanged?.call(file);
@@ -465,6 +552,7 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
       _previewLoading = false;
     });
     _syncHistogram();
+    _syncImageSize();
     _scheduleNearbyPreviews();
     final loaded = resolved != null;
     final elapsedMs = watch.elapsedMilliseconds;
@@ -782,24 +870,45 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
       _animateZoom(Matrix4.identity());
       return;
     }
+    final limit = _zoomLimit(viewport);
+    if (limit <= 1.001) return;
+    final size = _imagePixelSize;
     _animateZoom(
       photoPreviewZoomMatrix(
         focalPoint:
             _doubleTapPosition ??
             Offset(viewport.width / 2, viewport.height / 2),
         viewport: viewport,
+        scale: photoPreviewDoubleTapScale(
+          viewport: viewport,
+          imageWidth: size?.width.round(),
+          imageHeight: size?.height.round(),
+        ),
+        maxScale: limit,
       ),
     );
   }
 
   void _toggleZoom(Size size) {
+    final zoomed = _zoom.value.getMaxScaleOnAxis() > 1.001;
+    if (zoomed) {
+      _animateZoom(Matrix4.identity());
+      return;
+    }
+    final limit = _zoomLimit(size);
+    if (limit <= 1.001) return;
+    final pixels = _imagePixelSize;
     _animateZoom(
-      _zoom.value.getMaxScaleOnAxis() > 1.001
-          ? Matrix4.identity()
-          : photoPreviewZoomMatrix(
-              focalPoint: size.center(Offset.zero),
-              viewport: size,
-            ),
+      photoPreviewZoomMatrix(
+        focalPoint: size.center(Offset.zero),
+        viewport: size,
+        scale: photoPreviewDoubleTapScale(
+          viewport: size,
+          imageWidth: pixels?.width.round(),
+          imageHeight: pixels?.height.round(),
+        ),
+        maxScale: limit,
+      ),
     );
   }
 
@@ -830,7 +939,11 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
       _zoomAnimation.stop();
       final viewport = _viewportSize;
       if (viewport == null) return;
-      final clamped = photoPreviewClampMatrix(_zoom.value, viewport);
+      final clamped = photoPreviewClampMatrix(
+        _zoom.value,
+        viewport,
+        maxScale: _zoomLimit(viewport),
+      );
       if (photoPreviewMatrixDiffers(clamped, _zoom.value)) {
         _zoom.value = clamped;
       }
@@ -894,6 +1007,7 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
         key: ValueKey(file.id),
         path: saved,
         read: widget.readSavedPhoto,
+        onSize: (size) => _reportSavedOriginalSize(saved, size),
         fallback: _fallbackImage(file, preview ?? _previewFor(file)),
       );
     }
@@ -969,6 +1083,7 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
             setState(() => _forgetPreview(file));
             widget.thumbnails.loadForPreview(file);
             _syncHistogram();
+            _syncImageSize();
           }
         });
         return thumbnail;
@@ -1055,6 +1170,7 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
           _localStates[key] = next;
         }
       });
+      _syncHistogram();
     } catch (error) {
       if (!mounted) return;
       setState(() {
@@ -1086,12 +1202,13 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
   }
 
   String _qualityLabel(CameraFile file) {
+    if (_isViewable(file) && _savedPathFor(file) != null) return '本机原片';
     final raw = file.format == CameraFileFormat.raw;
     final preview = _previewFor(file);
     if (preview?.source == PreviewOrigin.pairedRaw) return '同拍 RAW 内嵌预览';
     if (preview != null) {
       return switch (preview.quality) {
-        PreviewQuality.embeddedPreview => raw ? '内嵌预览 · 非 RAW 原图' : '内嵌预览',
+        PreviewQuality.embeddedPreview => raw ? '内嵌预览 · 非原片' : '内嵌预览',
         PreviewQuality.compressed => '压缩预览',
         PreviewQuality.thumbnail => raw ? '缩略图预览 · 画质有限' : '缩略图预览',
       };
@@ -1116,10 +1233,7 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
       const <TransferJob>[];
 
   bool _entryIsSaved(GalleryEntry entry) {
-    for (final member in entry.members) {
-      if (_downloadStatus(member).isSaved) return true;
-    }
-    return false;
+    return _downloadStatus(entry.representative).isSaved;
   }
 
   Widget _page(int index) {
@@ -1156,7 +1270,9 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
     return InteractiveViewer(
       transformationController: _zoom,
       minScale: 1.0,
-      maxScale: photoPreviewMaxZoom,
+      maxScale: _viewportSize == null
+          ? photoPreviewMaxZoom
+          : _zoomLimit(_viewportSize!),
       panEnabled: _zoomed,
       child: Listener(
         onPointerDown: (_) => _zoomAnimation.stop(),
@@ -1611,12 +1727,14 @@ class _SavedOriginal extends StatefulWidget {
     required this.path,
     required this.read,
     required this.fallback,
+    required this.onSize,
     super.key,
   });
 
   final String path;
   final Future<Uint8List> Function(String path)? read;
   final Widget fallback;
+  final ValueChanged<Size> onSize;
 
   @override
   State<_SavedOriginal> createState() => _SavedOriginalState();
@@ -1624,11 +1742,63 @@ class _SavedOriginal extends StatefulWidget {
 
 class _SavedOriginalState extends State<_SavedOriginal> {
   Future<Uint8List>? _bytes;
+  ImageStream? _fileStream;
+  ImageStreamListener? _fileListener;
+  Size? _reportedSize;
 
   @override
   void didUpdateWidget(_SavedOriginal oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.path != widget.path) _bytes = null;
+    if (oldWidget.path != widget.path) {
+      _bytes = null;
+      _reportedSize = null;
+      _stopFileProbe();
+      if (widget.read == null) _probeFileSize();
+    }
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.read == null) _probeFileSize();
+  }
+
+  @override
+  void dispose() {
+    _stopFileProbe();
+    super.dispose();
+  }
+
+  void _stopFileProbe() {
+    final stream = _fileStream;
+    final listener = _fileListener;
+    if (stream != null && listener != null) {
+      stream.removeListener(listener);
+    }
+    _fileStream = null;
+    _fileListener = null;
+  }
+
+  void _probeFileSize() {
+    _stopFileProbe();
+    final stream = FileImage(File(widget.path))
+        .resolve(ImageConfiguration.empty);
+    final listener = ImageStreamListener((info, _) {
+      _reportSize(
+        Size(info.image.width.toDouble(), info.image.height.toDouble()),
+      );
+    }, onError: (_, _) {});
+    _fileStream = stream;
+    _fileListener = listener;
+    stream.addListener(listener);
+  }
+
+  void _reportSize(Size size) {
+    if (_reportedSize == size) return;
+    _reportedSize = size;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) widget.onSize(size);
+    });
   }
 
   @override
@@ -1648,6 +1818,8 @@ class _SavedOriginalState extends State<_SavedOriginal> {
         if (snapshot.hasError || !snapshot.hasData) {
           return widget.fallback;
         }
+        final size = savedOriginalDisplaySize(snapshot.data!);
+        if (size != null) _reportSize(size);
         return SavedPhoto.bytes(
           snapshot.data!,
           filename: widget.path,
@@ -1656,4 +1828,22 @@ class _SavedOriginalState extends State<_SavedOriginal> {
       },
     );
   }
+}
+
+Size? savedOriginalDisplaySize(Uint8List bytes) {
+  final header = inspectPreview(bytes);
+  if (header == null || header.width <= 0 || header.height <= 0) return null;
+  var width = header.width;
+  var height = header.height;
+  final orientation = switch (header.format) {
+    CameraFileFormat.jpeg => readExifOrientationOrNull(bytes) ?? 1,
+    CameraFileFormat.png => readPngOrientation(bytes),
+    _ => 1,
+  };
+  if (orientation >= 5 && orientation <= 8) {
+    final swapped = width;
+    width = height;
+    height = swapped;
+  }
+  return Size(width.toDouble(), height.toDouble());
 }

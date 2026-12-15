@@ -18,8 +18,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
 
-final Uint8List _thumbnail = img.encodeJpg(img.Image(width: 32, height: 24));
-final Uint8List _preview = img.encodeJpg(img.Image(width: 120, height: 80));
+final Uint8List _thumbnail = img.encodeJpg(img.Image(width: 800, height: 1700));
+final Uint8List _preview = img.encodeJpg(img.Image(width: 800, height: 1700));
 
 final class _MemoryStore implements GalleryPreferenceStore {
   String? value;

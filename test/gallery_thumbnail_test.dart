@@ -48,7 +48,7 @@ class RawPreviewAdapter extends ListingAdapter implements RawPreviewSource {
 }
 
 class ThumbnailListingAdapter extends ListingAdapter {
-  ThumbnailListingAdapter()
+  ThumbnailListingAdapter({this.thumbnailBytes})
     : super(
         List.generate(
           100,
@@ -56,12 +56,14 @@ class ThumbnailListingAdapter extends ListingAdapter {
         ),
       );
 
+  final Uint8List? thumbnailBytes;
   final requests = <String>[];
   var originalRequests = 0;
 
   @override
   Future<Uint8List?> loadThumbnail(String fileId) async {
     requests.add(fileId);
+    if (thumbnailBytes != null) return thumbnailBytes;
     // Flutter's transparent 1 px PNG fixture; no network or original media.
     return base64Decode(
       'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAABmJLR0QA/wD/AP+gvaeTAAAACXBIWXMAAAsTAAALEwEAmpwYAAAAB3RJTUUH5gMQFwcdLl4wmwAAAAtJREFUCNdjYAACAAAFAAHiJgWbAAAAAElFTkSuQmCC',
@@ -284,7 +286,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.byKey(const ValueKey('raw-preview-image')), findsOneWidget);
-    expect(find.text('内嵌预览 · 非 RAW 原图'), findsOneWidget);
+    expect(find.text('内嵌预览 · 非原片'), findsOneWidget);
     expect(adapter.originalRequests, 0);
   });
 

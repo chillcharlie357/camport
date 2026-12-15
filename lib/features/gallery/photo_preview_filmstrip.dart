@@ -269,6 +269,7 @@ class _PhotoPreviewFilmstripState extends State<PhotoPreviewFilmstrip> {
           label:
               '胶片带第 ${index + 1} 张 ${file.name}'
               '${states.isEmpty ? '' : ' ${states.join(' ')}'}',
+          onTap: () => widget.onSelected(index),
           excludeSemantics: true,
           child: GestureDetector(
             behavior: HitTestBehavior.opaque,

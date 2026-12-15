@@ -1,6 +1,5 @@
 import 'dart:io';
 
-import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart';
 
 import '../../domain/models/transfer_job.dart';
@@ -34,6 +33,10 @@ abstract interface class SharedStorageBackend {
   Future<Set<String>> listNames({required String relativePath});
 
   Future<Uint8List> readPhoto(String mediaStoreUri, int expectedSize);
+
+  /// Streams the published file and returns its lowercase SHA-256 digest,
+  /// verifying that the stored length matches [expectedSize].
+  Future<String> hashPhoto(String mediaStoreUri, int expectedSize);
 }
 
 final class MethodChannelSharedStorageBackend implements SharedStorageBackend {
@@ -52,6 +55,18 @@ final class MethodChannelSharedStorageBackend implements SharedStorageBackend {
       throw const FormatException('Shared photo length mismatch');
     }
     return bytes;
+  }
+
+  @override
+  Future<String> hashPhoto(String mediaStoreUri, int expectedSize) async {
+    final digest = await _channel.invokeMethod<String>('hashPhoto', {
+      'uri': mediaStoreUri,
+      'size': expectedSize,
+    });
+    if (digest == null || !RegExp(r'^[0-9a-f]{64}$').hasMatch(digest)) {
+      throw const FormatException('Invalid shared photo digest');
+    }
+    return digest;
   }
 
   @override
@@ -173,7 +188,7 @@ final class SharedStorageImportDestination implements SharedImportDestination {
       displayName: name,
       relativePath: _relativePath,
       mimeType: _mimeType(name),
-      isImage: _isImage(name),
+      isImage: isImageName(name),
     );
   }
 
@@ -234,8 +249,8 @@ final class SharedStorageImportDestination implements SharedImportDestination {
           reason: '无法读取共享存储内容进行校验',
         );
       }
-      final bytes = await backend.readPhoto(uri, job.totalBytes);
-      if (sha256.convert(bytes).toString() != job.checksum) {
+      final digest = await backend.hashPhoto(uri, job.totalBytes);
+      if (digest != job.checksum) {
         return const PublicationCheck(PublicationStatus.contentMismatch);
       }
       return PublicationCheck(PublicationStatus.matched, mediaStoreUri: uri);
@@ -276,7 +291,8 @@ final class SharedStorageImportDestination implements SharedImportDestination {
     return 'application/octet-stream';
   }
 
-  static bool _isImage(String name) {
+  /// Android MediaStore only accepts these image types in Pictures/.
+  static bool isImageName(String name) {
     final lower = name.toLowerCase();
     return lower.endsWith('.jpg') ||
         lower.endsWith('.jpeg') ||

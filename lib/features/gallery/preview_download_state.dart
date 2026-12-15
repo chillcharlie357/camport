@@ -141,21 +141,16 @@ PreviewDownloadStatus resolvePreviewDownloadStatus({
         path: job.destinationPath,
       );
     }
-    switch (job.state) {
-      case TransferState.queued:
-      case TransferState.connecting:
-      case TransferState.copying:
-        active = job;
-      case TransferState.completed:
-        if (job.isSharedStorage) {
-          unverified = job;
-        } else {
-          failed = job;
-        }
-      case TransferState.failed:
-      case TransferState.cancelled:
-      case TransferState.interrupted:
+    if (job.state.isInFlight) {
+      active = job;
+    } else if (job.state == TransferState.completed) {
+      if (job.isSharedStorage) {
+        unverified = job;
+      } else {
         failed = job;
+      }
+    } else {
+      failed = job;
     }
   }
   if (active != null) {

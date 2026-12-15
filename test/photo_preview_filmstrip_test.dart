@@ -238,6 +238,29 @@ void main() {
     expect(harness.adapter.originalRequests, 0);
   });
 
+  testWidgets('semantic tap on a filmstrip tile jumps to that photo', (
+    tester,
+  ) async {
+    final semantics = tester.ensureSemantics();
+    final files = [
+      _file('a', 'A.JPG', capturedAt: DateTime(2026, 11, 12, 10)),
+      _file('b', 'B.JPG', capturedAt: DateTime(2026, 11, 12, 11)),
+      _file('c', 'C.JPG', capturedAt: DateTime(2026, 11, 12, 12)),
+    ];
+    final harness = await _createHarness(tester, files, merge: false);
+    await _showPreview(tester, harness);
+    expect(find.text('C.JPG'), findsOneWidget);
+
+    final tile = find.semantics.byLabel('胶片带第 2 张 B.JPG');
+    expect(tile, findsOne);
+    tester.semantics.tap(tile);
+    await tester.pumpAndSettle();
+
+    expect(find.text('B.JPG'), findsOneWidget);
+    expect(find.byKey(photoPreviewFilmstripCurrentKey('b')), findsOneWidget);
+    semantics.dispose();
+  });
+
   testWidgets('can hide and choose sizes; preference survives restart', (
     tester,
   ) async {
@@ -512,6 +535,52 @@ void main() {
     activity.ping();
     await tester.pump();
     expect(find.byKey(photoPreviewFilmstripSavedKey('other')), findsNothing);
+    expect(harness.adapter.originalRequests, 0);
+  });
+
+  testWidgets('saving only RAW does not mark the JPEG filmstrip entry saved', (
+    tester,
+  ) async {
+    final time = DateTime(2026, 11, 12, 16, 32);
+    final jpeg = _file(
+      'jpeg',
+      'PAIR.JPG',
+      capturedAt: time,
+      directory: 'card/DCIM',
+      megabytes: 5,
+    );
+    final raw = _file(
+      'raw',
+      'PAIR.ARW',
+      capturedAt: time,
+      directory: 'card/DCIM',
+      megabytes: 24,
+    );
+    final jobs = <TransferJob>[];
+    final activity = _ActivityNotifier();
+    addTearDown(activity.dispose);
+    final harness = await _createHarness(tester, [jpeg, raw], merge: true);
+    await _showPreview(
+      tester,
+      harness,
+      importedJobs: () => jobs,
+      activity: activity,
+    );
+
+    await tester.tap(find.byKey(photoPreviewFormatTabKey('raw')));
+    await tester.pumpAndSettle();
+    jobs.add(_jobFor(raw));
+    activity.ping();
+    await tester.pump();
+    expect(find.text('已保存原片'), findsOneWidget);
+    expect(find.byKey(photoPreviewFilmstripSavedKey('jpeg')), findsNothing);
+
+    await tester.tap(find.byKey(photoPreviewFormatTabKey('jpeg')));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('下载当前格式'), findsOneWidget);
+    expect(find.text('待下载'), findsOneWidget);
+    expect(find.byKey(photoPreviewFilmstripSavedKey('jpeg')), findsNothing);
+    expect(find.byKey(photoPreviewFilmstripCurrentKey('jpeg')), findsOneWidget);
     expect(harness.adapter.originalRequests, 0);
   });
 

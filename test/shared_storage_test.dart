@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart';
 import 'package:camport/data/local/shared_storage.dart';
 import 'package:camport/domain/models/transfer_job.dart';
 import 'package:camport/domain/ports/import_destination.dart';
@@ -13,10 +14,44 @@ class FakeSharedStorageBackend implements SharedStorageBackend {
 
   final String root;
   final names = <String>{};
+  final entries = <String, String>{};
+  int readPhotoCalls = 0;
+  int hashPhotoCalls = 0;
+
+  String? _uriForPath(String path) {
+    for (final entry in entries.entries) {
+      if (entry.value == path) return entry.key;
+    }
+    return null;
+  }
 
   @override
-  Future<Uint8List> readPhoto(String mediaStoreUri, int expectedSize) =>
-      throw const FileSystemException('No URI for legacy files');
+  Future<Uint8List> readPhoto(String mediaStoreUri, int expectedSize) async {
+    readPhotoCalls++;
+    final path = entries[mediaStoreUri];
+    if (path == null) {
+      throw const FileSystemException('Unknown MediaStore URI');
+    }
+    final bytes = await File(path).readAsBytes();
+    if (bytes.length != expectedSize) {
+      throw const FormatException('Shared photo length mismatch');
+    }
+    return bytes;
+  }
+
+  @override
+  Future<String> hashPhoto(String mediaStoreUri, int expectedSize) async {
+    hashPhotoCalls++;
+    final path = entries[mediaStoreUri];
+    if (path == null) {
+      throw const FileSystemException('Unknown MediaStore URI');
+    }
+    final file = File(path);
+    if (await file.length() != expectedSize) {
+      throw const FormatException('Shared photo length mismatch');
+    }
+    return (await sha256.bind(file.openRead()).first).toString();
+  }
 
   String _path(String displayName, String relativePath) =>
       '$root/$relativePath/$displayName';
@@ -38,7 +73,9 @@ class FakeSharedStorageBackend implements SharedStorageBackend {
     file.parent.createSync(recursive: true);
     File(sourcePath).copySync(path);
     names.add(displayName);
-    return const Publication();
+    final uri = 'content://fake/${entries.length + 1}';
+    entries[uri] = path;
+    return Publication(mediaStoreUri: uri);
   }
 
   @override
@@ -49,7 +86,7 @@ class FakeSharedStorageBackend implements SharedStorageBackend {
   }) async {
     final path = _path(displayName, relativePath);
     if (!File(path).existsSync()) return null;
-    return (size: File(path).lengthSync(), mediaStoreUri: null);
+    return (size: File(path).lengthSync(), mediaStoreUri: _uriForPath(path));
   }
 
   @override
@@ -67,12 +104,14 @@ class FakeSharedStorageBackend implements SharedStorageBackend {
 TransferJob _job({
   required String destinationPath,
   required int totalBytes,
+  String? mediaStoreUri,
   String? checksum =
       'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
 }) => TransferJob(
   id: 'job-1',
   cameraFileId: 'camera-file',
   destinationPath: destinationPath,
+  mediaStoreUri: mediaStoreUri,
   targetKind: SharedStorageImportDestination.pictures,
   targetId: '/storage/Pictures/CamPort',
   state: TransferState.copying,
@@ -212,4 +251,45 @@ void main() {
     final check = await destination.verifyContent(job);
     expect(check.status, PublicationStatus.unknown);
   });
+
+  test(
+    'content verification streams the published digest without readPhoto',
+    () async {
+      final backend = FakeSharedStorageBackend('${temp.path}/root');
+      final destination = SharedStorageImportDestination(
+        kind: SharedStorageImportDestination.pictures,
+        storageRoot: '/storage',
+        backend: backend,
+      );
+      final source = File('${temp.path}/source.jpg')
+        ..writeAsBytesSync([1, 2, 3, 4]);
+      final path = '/storage/Pictures/CamPort/DSC_0001.JPG';
+      final publication = await backend.publish(
+        sourcePath: source.path,
+        displayName: 'DSC_0001.JPG',
+        relativePath: 'Pictures/CamPort',
+        mimeType: 'image/jpeg',
+        isImage: true,
+      );
+      final job = _job(
+        destinationPath: path,
+        totalBytes: 4,
+        mediaStoreUri: publication!.mediaStoreUri,
+        checksum: sha256.convert([1, 2, 3, 4]).toString(),
+      );
+
+      final matched = await destination.verifyContent(job);
+      expect(matched.status, PublicationStatus.matched);
+      expect(matched.mediaStoreUri, publication.mediaStoreUri);
+      expect(backend.hashPhotoCalls, 1);
+      expect(backend.readPhotoCalls, 0);
+
+      await File(backend.entries[publication.mediaStoreUri]!)
+          .writeAsBytes([1, 2, 3, 5]);
+      final changed = await destination.verifyContent(job);
+      expect(changed.status, PublicationStatus.contentMismatch);
+      expect(backend.hashPhotoCalls, 2);
+      expect(backend.readPhotoCalls, 0);
+    },
+  );
 }

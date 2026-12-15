@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -104,6 +105,19 @@ class FakeSharedStorage implements SharedStorageBackend {
       throw const FormatException('Shared photo length mismatch');
     }
     return bytes;
+  }
+
+  @override
+  Future<String> hashPhoto(String mediaStoreUri, int expectedSize) async {
+    final path = entries[mediaStoreUri];
+    if (path == null) {
+      throw const FileSystemException('Unknown MediaStore URI');
+    }
+    final file = File(path);
+    if (await file.length() != expectedSize) {
+      throw const FormatException('Shared photo length mismatch');
+    }
+    return (await sha256.bind(file.openRead()).first).toString();
   }
 
   @override
@@ -743,6 +757,93 @@ void main() {
     expect(find.text('1'), findsOneWidget);
     expect(find.text('未校验'), findsOneWidget);
     expect(find.text(raw.name), findsOneWidget);
+    await closeWithPump(tester);
+  });
+
+  testWidgets('per-job retry only starts the selected failed job', (
+    tester,
+  ) async {
+    source.fail = true;
+    await tester.runAsync(() async {
+      await reopen(null);
+      await runtime.importFiles('camera-1', [raw]);
+      await waitFor(
+        () =>
+            runtime.queue.jobs.single.state == TransferState.failed &&
+            !runtime.queue.isRunning,
+      );
+    });
+    await tester.runAsync(
+      () => runtime.queue.add(
+        cameraId: 'camera-1',
+        files: [jpeg],
+        destination: runtime.importDirectory,
+      ),
+    );
+    final failed = runtime.queue.jobs.first;
+    final other = runtime.queue.jobs.last;
+    expect(failed.state, TransferState.failed);
+    expect(other.state, TransferState.queued);
+    await tester.pumpWidget(
+      MaterialApp(home: ImportQueueScreen(runtime: runtime)),
+    );
+    await tester.pump();
+    source.fail = false;
+    await tester.tap(find.byKey(Key('retry-${failed.id}')));
+    await pumpUntil(
+      tester,
+      () =>
+          runtime.queue.jobs.first.state == TransferState.completed &&
+          !runtime.queue.isRunning,
+    );
+    await tester.pump();
+    expect(runtime.queue.jobs.last.state, TransferState.queued);
+    expect(source.downloads, 2);
+    await closeWithPump(tester);
+  });
+
+  testWidgets('per-job pause and resume leave another job queued', (
+    tester,
+  ) async {
+    source.hold = true;
+    await tester.runAsync(() async {
+      await reopen(null);
+      await runtime.queue.add(
+        cameraId: 'camera-1',
+        files: [raw, jpeg],
+        destination: runtime.importDirectory,
+      );
+      await runtime.resumeTransfers();
+    });
+    await tester.pumpWidget(
+      MaterialApp(home: ImportQueueScreen(runtime: runtime)),
+    );
+    await pumpUntil(
+      tester,
+      () => runtime.queue.jobs.first.state == TransferState.copying,
+    );
+    final first = runtime.queue.jobs.first;
+    await tester.tap(find.byKey(Key('pause-${first.id}')));
+    await pumpUntil(
+      tester,
+      () =>
+          runtime.queue.jobs.first.state == TransferState.interrupted &&
+          !runtime.queue.isRunning,
+    );
+    await tester.pump();
+    expect(runtime.queue.jobs.last.state, TransferState.queued);
+    expect(source.downloads, 1);
+    source.hold = false;
+    await tester.tap(find.byKey(Key('resume-${first.id}')));
+    await pumpUntil(
+      tester,
+      () =>
+          runtime.queue.jobs.first.state == TransferState.completed &&
+          !runtime.queue.isRunning,
+    );
+    await tester.pump();
+    expect(runtime.queue.jobs.last.state, TransferState.queued);
+    expect(source.downloads, 2);
     await closeWithPump(tester);
   });
 

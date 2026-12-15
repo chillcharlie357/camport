@@ -37,8 +37,9 @@ Uint8List portraitPng({
   return output.getBytes();
 }
 
-Uint8List portraitJpeg() =>
-    img.encodeJpg(quadrants()..exif.imageIfd.orientation = 6);
+Uint8List portraitJpeg({int width = 96, int height = 64}) => img.encodeJpg(
+  quadrants(width: width, height: height)..exif.imageIfd.orientation = 6,
+);
 
 Future<void> expectPortrait(WidgetTester tester, {Finder? within}) async {
   for (var attempt = 0; attempt < 100; attempt++) {
