@@ -1,0 +1,16 @@
+{
+  "status": "design-baseline",
+  "frozen_on": "2026-12-15",
+  "platform": "Android",
+  "sha256": {
+    "CamPort-prototype.html": "890cc4566e67e3ce08d07eab2a04c5d80977c48d11797b9dc467e3e04c28dddb",
+    "README.md": "7017de67b9ee78f907d2c487f2c79738e8d8999826954942e0f74831863c0724",
+    "exports/CamPort-browse.png": "5c139e637b2b6f20d58aeb29303202ab95adf71f97c6fa3725a75cf42698bea3",
+    "exports/CamPort-landscape.png": "5daa8a2ec4a299871d3a915b0972a3d1d5a7128f0358dc1d4370f601e5160edf",
+    "exports/CamPort-recovery.png": "3c64db7966b64e9988dd8122a75f8281581d262988cbaf9dc7dd2a6b4bc7d3c5",
+    "exports/CamPort-transfer.png": "32516db4190f2caedf8e485da5b10ff825d847ccad5b49d31b0a12104fcdf9d6",
+    "exports/preview-v4-details.png": "8052bf5d12069c545b312852f130da126efd3ccc6ef95b362323e1c7f710ec11",
+    "exports/preview-v4-landscape.png": "ce52dbe1a30fa67053200eedc8e7836c606f0a9cd830f07cb309775c11dd1eaf",
+    "photo-preview-v4-prototype.html": "fa70ab30b5ff22e88c552bd6bcba82685d698cba95f95ce39b7bc464b11e3467"
+  }
+}

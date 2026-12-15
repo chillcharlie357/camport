@@ -158,7 +158,9 @@ scripts/check.sh
 ```
 
 `scripts/dev.sh` sets `JAVA_HOME`, the shared Android SDK, and shared caches.
-`tool/flutterw` resolves the pinned Flutter SDK and disables version checks.
+`tool/flutterw` resolves the shared Flutter SDK from `$FLUTTER_ROOT`, the
+repository root's `.tools/flutter`, or `$HOME/.tools/flutter`, and disables
+version checks.
 `scripts/check.sh` runs the CI format check, analysis, Flutter tests and Python
 tests. It prints a short summary and saves full output to `output/logs/check-*.log`.
 
@@ -281,14 +283,21 @@ preview and queue stages can therefore be analyzed without matching free-form
 text.
 
 ```sh
+scripts/device-acceptance.sh --events 50 --json
 scripts/device-status.sh --events 5 --summary
 scripts/capture-logs.sh --serial <adb-serial>
 python3 tool/summarize_logs.py output/logs/camport-<timestamp>.log
 python3 tool/summarize_logs.py --json output/logs/camport-*.log
 ```
 
-For multiple devices, use `--serial SERIAL`. Add `--screenshot output/screen.png`
-to `device-status.sh` only when you want to save the current device screen.
+`device-acceptance.sh` prints the device status, saves the last 50
+`CAMPORT_EVENT` records to `output/logs/device-acceptance-<timestamp>.log`, and
+summarizes them. Use `--events 0` for the full current logcat buffer,
+`--follow` to capture until Ctrl-C and then summarize, `--json` for a sidecar
+JSON summary, `--screenshot output/screen.png` to save the current device
+screen, and `--serial SERIAL` when multiple devices are attached. The granular
+`device-status.sh`, `capture-logs.sh`, and `summarize_logs.py` commands remain
+available for focused diagnostics.
 
 Exception messages and stacks require
 `--dart-define=CAMPORT_VERBOSE_LOG=true` and are redacted before output. The

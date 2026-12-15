@@ -19,11 +19,19 @@ CamPort 在 Debug/Profile 构建中输出带 `CAMPORT_EVENT ` 前缀的 JSON Lin
 ## 采集与摘要
 
 ```sh
+scripts/device-acceptance.sh --events 50 --json
 scripts/device-status.sh --events 5 --summary
 scripts/capture-logs.sh --serial <adb-serial>
 python3 tool/summarize_logs.py output/logs/camport-<timestamp>.log
 python3 tool/summarize_logs.py --json output/logs/camport-*.log
 ```
+
+`device-acceptance.sh` 一键打印设备状态、保存最近 50 条 `CAMPORT_EVENT` 到
+`output/logs/device-acceptance-<timestamp>.log` 并输出摘要。`--events 0` 采集
+完整当前缓冲区，`--follow` 持续采集到 Ctrl-C 后再摘要，`--json` 写入同名 JSON
+摘要，`--screenshot output/screen.png` 保存当前屏幕，多台设备时用
+`--serial SERIAL` 选择。`device-status.sh`、`capture-logs.sh` 和
+`summarize_logs.py` 仍可按需单独使用。
 
 摘要工具会校验事件 schema，按关联 ID 聚合，优先展示错误，并统计 P50/P95/最大耗时。坏 JSON、未知事件或未知字段会返回非零退出码。
 
@@ -53,7 +61,7 @@ debug 构建使用带 `DEBUG` 角标的独立图标，应用右下角也显示�
 
 ## 真机排查
 
-USB 调试连接的是手机，不是相机。抓日志前先看 `scripts/device-status.sh` 输出的包名、版本和前台窗口；USB 验收需要新装正式 `com.example.camport`，不能沿用诊断包。再用 `scripts/device-status.sh --summary` 查看已输出的事件。跨会话保留日志时运行 `scripts/capture-logs.sh --serial <adb-serial>`。
+USB 调试连接的是手机，不是相机。抓日志前先看 `scripts/device-status.sh` 输出的包名、版本和前台窗口；USB 验收需要新装正式 `com.example.camport`，不能沿用诊断包。再用 `scripts/device-status.sh --summary` 查看已输出的事件。一次完成设备快照、日志保存和摘要时运行 `scripts/device-acceptance.sh`；持续采集日志时运行 `scripts/capture-logs.sh --serial <adb-serial>`。
 
 按症状取最小证据：
 

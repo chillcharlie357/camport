@@ -1,3 +1,4 @@
+import json
 import os
 import shutil
 import subprocess
@@ -82,6 +83,83 @@ esac
         result = self.status("phone device", "--screenshot", path)
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(path.read_bytes(), b"existing")
+
+    def acceptance(self, devices, *args):
+        self.executable("platform-tools/adb", r'''
+if [[ "$*" == "devices -l" ]]; then
+    printf 'List of devices attached\n%s\n' "$DEVICES"
+    exit 0
+fi
+[[ "$1" == "-s" && "$2" == "phone" ]] || exit 90
+shift 2
+case "$*" in
+    "shell dumpsys package com.example.camport")
+        printf 'versionCode=7\nversionName=1.2\nlastUpdateTime=2026-12-14\n' ;;
+    "shell dumpsys window") echo 'mCurrentFocus=Window{u0 com.example.camport/.MainActivity}' ;;
+    "logcat -d -v raw"|"logcat -d -v threadtime")
+        echo 'CAMPORT_EVENT old'
+        echo 'CAMPORT_EVENT {"v":1,"seq":2,"ts":"2026-12-14T00:00:00Z","event":"network.joined","level":"info","status":"ok"}'
+        echo 'unrelated log' ;;
+    "logcat -v threadtime")
+        echo 'CAMPORT_EVENT {"v":1,"seq":2,"ts":"2026-12-14T00:00:00Z","event":"network.joined","level":"info","status":"ok"}' ;;
+    *) exit 91 ;;
+esac
+''')
+        return subprocess.run(
+            [ROOT / "scripts/device-acceptance.sh", *args],
+            cwd=self.work, env=dict(self.env, DEVICES=devices),
+            capture_output=True, text=True, timeout=10,
+        )
+
+    def test_device_acceptance_captures_log_and_json_summary(self):
+        output = self.work / "logs" / "accept.log"
+        result = self.acceptance(
+            "phone device", "--serial", "phone", "--events", "1",
+            "--output", str(output), "--json",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        captured = output.read_text()
+        self.assertIn("network.joined", captured)
+        self.assertNotIn("CAMPORT_EVENT old", captured)
+        self.assertNotIn("unrelated log", captured)
+        summary = json.loads(output.with_suffix(".json").read_text())
+        self.assertEqual(summary["records"], 1)
+        for value in ("versionName=1.2", "mCurrentFocus", "Records: 1",
+                      "JSON summary:"):
+            self.assertIn(value, result.stdout)
+        self.assertNotIn("unrelated log", result.stdout)
+
+    def test_device_acceptance_follow_summarizes_captured_log(self):
+        output = self.work / "logs" / "follow.log"
+        result = self.acceptance(
+            "phone device", "--serial", "phone", "--follow",
+            "--output", str(output),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("network.joined", result.stdout)
+        self.assertIn("Log:", result.stdout)
+
+    def test_device_acceptance_validates_device_and_events(self):
+        output = self.work / "logs" / "accept.log"
+        result = self.acceptance("", "--output", str(output))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("No Android device", result.stderr)
+
+        result = self.acceptance(
+            "phone device", "--serial", "phone", "--events", "abc",
+            "--output", str(output),
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("--events", result.stderr)
+
+    def test_device_acceptance_help(self):
+        result = subprocess.run(
+            [ROOT / "scripts/device-acceptance.sh", "--help"],
+            capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(result.returncode, 0)
+        for value in ("--events", "--follow", "--json", "--output"):
+            self.assertIn(value, result.stdout)
 
     def test_check_keeps_failure_and_exit_code_without_flooding_console(self):
         for path in ("scripts/dev.sh", "scripts/check.sh", "tool/flutterw"):

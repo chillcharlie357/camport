@@ -131,7 +131,8 @@ scripts/check.sh
 ```
 
 `scripts/dev.sh` 设置 `JAVA_HOME`、共享 Android SDK 和共享缓存；
-`tool/flutterw` 解析固定版本的 Flutter SDK 并关闭版本检查。
+`tool/flutterw` 依次从 `$FLUTTER_ROOT`、仓库根的 `.tools/flutter` 或
+`$HOME/.tools/flutter` 解析共享 Flutter SDK，并关闭版本检查。
 `scripts/check.sh` 依次运行 CI 的格式检查、静态分析、Flutter 测试和 Python 测试。
 终端只显示摘要，完整输出保存在 `output/logs/check-*.log`。
 
@@ -243,14 +244,19 @@ Debug/Profile 构建输出带稳定 `CAMPORT_EVENT ` 前缀的结构化 JSON Lin
 缩略图、预览与队列阶段不依赖自由文本匹配。
 
 ```sh
+scripts/device-acceptance.sh --events 50 --json
 scripts/device-status.sh --events 5 --summary
 scripts/capture-logs.sh --serial <adb-serial>
 python3 tool/summarize_logs.py output/logs/camport-<timestamp>.log
 python3 tool/summarize_logs.py --json output/logs/camport-*.log
 ```
 
-连接多台设备时用 `--serial SERIAL` 指定目标。仅在需要保存当前屏幕时给
-`device-status.sh` 加上 `--screenshot output/screen.png`。
+`device-acceptance.sh` 会打印设备状态，将最近 50 条 `CAMPORT_EVENT` 保存到
+`output/logs/device-acceptance-<timestamp>.log` 并运行摘要。`--events 0` 采集
+完整当前缓冲区，`--follow` 持续采集到 Ctrl-C 后再摘要，`--json` 在旁边写入
+同名 JSON 摘要，`--screenshot output/screen.png` 保存当前屏幕，连接多台设备时
+用 `--serial SERIAL` 指定目标。按需排查仍可单独使用 `device-status.sh`、
+`capture-logs.sh` 和 `summarize_logs.py`。
 
 异常 message 与 stack 需要 `--dart-define=CAMPORT_VERBOSE_LOG=true`，输出前会先
 脱敏；本机用 `flutter run` 热重载调试时也可以直接带上该参数。仓库中的
