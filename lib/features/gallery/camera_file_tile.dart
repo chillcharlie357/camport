@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../domain/models/camera_file.dart';
 import '../../domain/models/gallery_entry.dart';
 import 'camera_thumbnail.dart';
+import 'photo_preview_gestures.dart';
 import 'thumbnail_repository.dart';
 
 class CameraFileTile extends StatelessWidget {
@@ -33,6 +34,12 @@ class CameraFileTile extends StatelessWidget {
       false => '选择',
       null => '部分已选，选择全部',
     };
+    final thumbnail = CameraThumbnail(
+      file: file,
+      repository: thumbnails,
+      onVisibleFrame: onVisibleFrame,
+      compact: true,
+    );
 
     return Material(
       color: scheme.surface,
@@ -57,12 +64,20 @@ class CameraFileTile extends StatelessWidget {
                 child: Stack(
                   fit: StackFit.expand,
                   children: [
-                    CameraThumbnail(
-                      file: file,
-                      repository: thumbnails,
-                      onVisibleFrame: onVisibleFrame,
-                      compact: true,
-                    ),
+                    if (photoPreviewMotionDisabled(context))
+                      thumbnail
+                    else
+                      AnimatedBuilder(
+                        animation: thumbnails,
+                        child: thumbnail,
+                        builder: (context, child) =>
+                            thumbnails.stateFor(file).bytes == null
+                            ? child!
+                            : Hero(
+                                tag: photoPreviewHeroTag(file.id),
+                                child: child!,
+                              ),
+                      ),
                     Positioned(
                       right: 0,
                       top: 0,

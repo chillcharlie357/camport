@@ -20,6 +20,7 @@ import 'gallery_feed.dart';
 import 'gallery_import_dialog.dart';
 import 'gallery_selection.dart';
 import 'gallery_selection_bar.dart';
+import 'photo_preview_gestures.dart';
 import 'photo_preview_screen.dart';
 import 'preview_import_result.dart';
 import 'preview_service.dart';
@@ -449,6 +450,18 @@ class _GalleryScreenState extends State<GalleryScreen> {
     });
   }
 
+  bool _hasVisibleThumbnail(CameraFile file) {
+    final feed = _feed;
+    final row = feed?.rowFor(file.id);
+    if (feed == null || row == null || !_scroll.hasClients) return false;
+    final position = _scroll.position;
+    if (!position.hasContentDimensions) return false;
+    final top = feed.imageTop(row);
+    return top < position.pixels + position.viewportDimension &&
+        top + feed.tileHeight > position.pixels &&
+        _thumbnails.stateFor(file).bytes != null;
+  }
+
   Future<void> _openPreview(GalleryEntry entry) async {
     _previewOpen = true;
     _idle?.cancel();
@@ -457,12 +470,14 @@ class _GalleryScreenState extends State<GalleryScreen> {
     CameraFile? current;
     _thumbnails.setViewport(visible: const []);
     await Navigator.of(context).push<void>(
-      MaterialPageRoute(
+      photoPreviewRoute(
+        context: context,
         builder: (_) => PhotoPreviewScreen(
           entry: entry,
           controller: _controller,
           thumbnails: _thumbnails,
           previews: _previews,
+          hasVisibleThumbnail: _hasVisibleThumbnail,
           importedJobs: widget.importedJobs,
           activity: widget.activity,
           onCurrentChanged: (file) => current = file,

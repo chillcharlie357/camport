@@ -213,10 +213,15 @@ Future<void> _closeDetails(WidgetTester tester, {bool settle = true}) async {
   }
 }
 
-Finder _detailRow(String label, String value) =>
-    find.bySemanticsLabel('$label：$value');
+Finder _detailRow(String label, String value) => find.descendant(
+  of: find.byKey(photoDetailsPanelKey),
+  matching: find.bySemanticsLabel('$label：$value'),
+);
 
-Finder _anyDetailRow(String label) => find.bySemanticsLabel(RegExp('^$label：'));
+Finder _anyDetailRow(String label) => find.descendant(
+  of: find.byKey(photoDetailsPanelKey),
+  matching: find.bySemanticsLabel(RegExp('^$label：')),
+);
 
 void _expectSummary(WidgetTester tester, List<String> labels) {
   final summary = find.byKey(photoExposureSummaryKey);

@@ -18,6 +18,7 @@ import 'gallery_selection_bar.dart';
 import 'photo_details_panel.dart';
 import 'photo_metadata_loader.dart';
 import 'photo_preview_filmstrip.dart';
+import 'photo_preview_gestures.dart';
 import 'photo_preview_layout.dart';
 import 'preview_download_state.dart';
 import 'preview_import_result.dart';
@@ -33,6 +34,7 @@ class PhotoPreviewScreen extends StatefulWidget {
     required this.thumbnails,
     this.rawPreviews,
     this.previews,
+    this.hasVisibleThumbnail,
     this.loadCurrentPreview,
     this.onCurrentChanged,
     this.isDemo = true,
@@ -52,6 +54,9 @@ class PhotoPreviewScreen extends StatefulWidget {
 
   /// Shared service used for synchronous cache hits and default loading.
   final PreviewService? previews;
+
+  /// Whether the gallery can provide an on-screen thumbnail for a Hero flight.
+  final bool Function(CameraFile)? hasVisibleThumbnail;
 
   /// Optional scheduler entry point. It receives the file that is currently
   /// being requested, including nearby files prefetched ahead of a swipe, and
@@ -78,15 +83,28 @@ class PhotoPreviewScreen extends StatefulWidget {
   State<PhotoPreviewScreen> createState() => _PhotoPreviewScreenState();
 }
 
-class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
+class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
+    with TickerProviderStateMixin {
   static const int _previewWarnMs = 2500;
 
   late final PageController _pageController;
   late List<GalleryEntry> _entries;
   late int _currentIndex;
   late String _memberId;
+  final _layoutKey = GlobalKey();
+  final _canvasKey = GlobalKey();
   final _zoom = TransformationController();
+  late final AnimationController _verticalOffset;
+  late final AnimationController _zoomAnimation;
+  Matrix4Tween _zoomTween = Matrix4Tween(
+    begin: Matrix4.identity(),
+    end: Matrix4.identity(),
+  );
   bool _zoomed = false;
+  bool _chromeVisible = true;
+  bool _detailsOpen = false;
+  Offset? _doubleTapPosition;
+  Size? _viewportSize;
 
   late final PreviewService _previews;
   late final PhotoMetadataLoader _metadataLoader;
@@ -95,7 +113,6 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
   int _previewGeneration = 0;
   int _metadataGeneration = 0;
   PhotoExifMetadata? _metadata;
-  bool _detailsOpen = false;
   Offset? _infoSwipeStart;
   ValueChanged<PreviewOrigin>? _firstFrame;
   int _prefetchGeneration = 0;
@@ -123,6 +140,11 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
         );
     _metadataLoader = PhotoMetadataLoader(adapter: widget.thumbnails.adapter);
     _zoom.addListener(_zoomChanged);
+    _verticalOffset = AnimationController.unbounded(vsync: this, value: 0);
+    _zoomAnimation = AnimationController(
+      vsync: this,
+      duration: photoPreviewZoomDuration,
+    )..addListener(_onZoomAnimationTick);
     _memberId = widget.entry.representative.id;
     _entries = widget.controller.visibleEntries;
     _currentIndex = _indexOfMember();
@@ -158,6 +180,8 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
     _histogramGeneration++;
     if (widget.previews == null) _previews.dispose();
     _pageController.dispose();
+    _verticalOffset.dispose();
+    _zoomAnimation.dispose();
     _zoom.dispose();
     super.dispose();
   }
@@ -351,7 +375,11 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
   }
 
   Future<void> _loadPreview(CameraFile file) async {
+    _zoomAnimation.stop();
     _zoom.value = Matrix4.identity();
+    _verticalOffset
+      ..stop()
+      ..value = 0;
     final watch = Stopwatch()..start();
     final diagnostic = DiagnosticContext(
       operationId: DiagnosticIds.create('preview'),
@@ -682,6 +710,7 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
     if (index < 0 || index >= _entries.length || index == _currentIndex) {
       return;
     }
+    _zoomAnimation.stop();
     _zoom.value = Matrix4.identity();
     _currentIndex = index;
     if (_pageController.hasClients) _pageController.jumpToPage(index);
@@ -689,10 +718,23 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
   }
 
   void _goTo(int index) {
-    if (_zoomed || index < 0 || index >= _entries.length) return;
+    if (_zoomed ||
+        index < 0 ||
+        index >= _entries.length ||
+        !_pageController.hasClients) {
+      return;
+    }
+    final duration = photoPreviewMotionDuration(
+      context,
+      photoPreviewPageDuration,
+    );
+    if (duration == Duration.zero) {
+      _pageController.jumpToPage(index);
+      return;
+    }
     _pageController.animateToPage(
       index,
-      duration: const Duration(milliseconds: 220),
+      duration: duration,
       curve: Curves.easeInOut,
     );
   }
@@ -726,18 +768,123 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
     if (target != null) _goTo(target);
   }
 
-  void _onVerticalDragEnd(DragEndDetails details) {
-    if (_zoomed) return;
-    final velocity = details.primaryVelocity ?? 0;
-    if (velocity.abs() < 250) return;
-    _goToDate(previous: velocity > 0);
+  void _toggleChrome() {
+    if (_detailsOpen) return;
+    setState(() => _chromeVisible = !_chromeVisible);
+  }
+
+  void _onDoubleTapDown(TapDownDetails details) {
+    _doubleTapPosition = details.localPosition;
+  }
+
+  void _onDoubleTap(Size viewport) {
+    if (_zoom.value.getMaxScaleOnAxis() > 1.001) {
+      _animateZoom(Matrix4.identity());
+      return;
+    }
+    _animateZoom(
+      photoPreviewZoomMatrix(
+        focalPoint:
+            _doubleTapPosition ??
+            Offset(viewport.width / 2, viewport.height / 2),
+        viewport: viewport,
+      ),
+    );
   }
 
   void _toggleZoom(Size size) {
-    _zoom.value = _zoomed
-        ? Matrix4.identity()
-        : (Matrix4.diagonal3Values(2, 2, 1)
-            ..setTranslationRaw(-size.width / 2, -size.height / 2, 0));
+    _animateZoom(
+      _zoom.value.getMaxScaleOnAxis() > 1.001
+          ? Matrix4.identity()
+          : photoPreviewZoomMatrix(
+              focalPoint: size.center(Offset.zero),
+              viewport: size,
+            ),
+    );
+  }
+
+  void _animateZoom(Matrix4 target) {
+    _zoomAnimation.stop();
+    final current = _zoom.value.clone();
+    if (photoPreviewMotionDisabled(context) ||
+        !photoPreviewMatrixDiffers(current, target)) {
+      _zoom.value = target;
+      return;
+    }
+    _zoomTween = Matrix4Tween(begin: current, end: target);
+    _zoomAnimation.forward(from: 0);
+  }
+
+  void _onZoomAnimationTick() {
+    final curved = Curves.easeOutCubic.transform(_zoomAnimation.value);
+    _zoom.value = _zoomTween.transform(curved);
+  }
+
+  void _trackViewport(Size size) {
+    if (_viewportSize == size) return;
+    final hadViewport = _viewportSize != null;
+    _viewportSize = size;
+    if (!hadViewport || !_zoomed) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_zoomed) return;
+      _zoomAnimation.stop();
+      final viewport = _viewportSize;
+      if (viewport == null) return;
+      final clamped = photoPreviewClampMatrix(_zoom.value, viewport);
+      if (photoPreviewMatrixDiffers(clamped, _zoom.value)) {
+        _zoom.value = clamped;
+      }
+    });
+  }
+
+  void _onVerticalDragStart(DragStartDetails details) {
+    _zoomAnimation.stop();
+    _verticalOffset.stop();
+  }
+
+  void _onVerticalDragUpdate(DragUpdateDetails details) {
+    final limit = _viewportSize?.height ?? 1000;
+    _verticalOffset.value = photoPreviewFollowVerticalOffset(
+      _verticalOffset.value,
+      details.primaryDelta ?? 0,
+    ).clamp(-limit, limit).toDouble();
+  }
+
+  void _onVerticalDragEnd(DragEndDetails details) {
+    final velocity = details.primaryVelocity ?? 0;
+    switch (resolvePhotoPreviewVerticalGesture(
+      offset: _verticalOffset.value,
+      velocity: velocity,
+    )) {
+      case PhotoPreviewVerticalGesture.dismiss:
+        unawaited(_dismissPreview());
+      case PhotoPreviewVerticalGesture.showDetails:
+        _springVerticalBack(velocity: velocity);
+        _openDetails();
+      case PhotoPreviewVerticalGesture.cancel:
+        _springVerticalBack(velocity: velocity);
+    }
+  }
+
+  void _onVerticalDragCancel() {
+    _springVerticalBack();
+  }
+
+  Future<void> _dismissPreview() async {
+    final popped = await Navigator.of(context).maybePop();
+    if (!popped && mounted) _springVerticalBack();
+  }
+
+  void _springVerticalBack({double velocity = 0}) {
+    if (!mounted) return;
+    if (_verticalOffset.value == 0 && velocity == 0) return;
+    if (photoPreviewMotionDisabled(context)) {
+      _verticalOffset.value = 0;
+      return;
+    }
+    _verticalOffset.animateWith(
+      photoPreviewSpringBack(start: _verticalOffset.value, velocity: velocity),
+    );
   }
 
   Widget _image(CameraFile file, {PreviewImage? preview}) {
@@ -777,6 +924,17 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
       PreviewQuality.thumbnail => '缩略图',
     };
     final report = file.id == _memberId ? _firstFrame : null;
+    final hasThumbnail = widget.thumbnails.stateFor(file).bytes != null;
+    final fadeDuration = photoPreviewMotionDuration(
+      context,
+      photoPreviewImageTransitionDuration,
+    );
+    Widget thumbnailFallback() => Semantics(
+      container: true,
+      image: true,
+      label: '${file.name} $label',
+      child: ExcludeSemantics(child: thumbnail),
+    );
     return Image.memory(
       preview.bytes,
       key: file.format == CameraFileFormat.raw
@@ -785,22 +943,25 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
       fit: BoxFit.contain,
       semanticLabel: '${file.name} $label',
       frameBuilder: (context, child, frame, _) {
-        if (frame == null && widget.thumbnails.stateFor(file).bytes != null) {
-          return Semantics(
-            container: true,
-            image: true,
-            label: '${file.name} $label',
-            child: ExcludeSemantics(child: thumbnail),
-          );
+        if (frame == null) {
+          return hasThumbnail ? thumbnailFallback() : child;
         }
-        if (frame != null && report != null) {
+        if (report != null) {
           WidgetsBinding.instance.addPostFrameCallback((_) {
             if (context.mounted && ModalRoute.isCurrentOf(context) == true) {
               report(preview.source);
             }
           });
         }
-        return child;
+        if (!hasThumbnail) return child;
+        return PhotoPreviewFrameFade(
+          key: ValueKey(
+            'preview-frame-${file.id}-${preview.version}-${preview.source.name}',
+          ),
+          duration: fadeDuration,
+          fallback: thumbnail,
+          child: child,
+        );
       },
       errorBuilder: (_, _, _) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -971,12 +1132,36 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
           ? _thumbnail(file)
           : _image(file, preview: preview);
     }
-    return InteractiveViewer(
+    final motionDisabled = photoPreviewMotionDisabled(context);
+    Widget content = KeyedSubtree(
       key: ValueKey(file.id),
+      child: _image(file, preview: preview),
+    );
+    if (!motionDisabled) {
+      content = AnimatedSwitcher(
+        duration: photoPreviewImageTransitionDuration,
+        switchInCurve: Curves.easeOut,
+        switchOutCurve: Curves.easeIn,
+        layoutBuilder: (currentChild, previousChildren) => Stack(
+          fit: StackFit.expand,
+          children: [...previousChildren, ?currentChild],
+        ),
+        child: content,
+      );
+      content = HeroMode(
+        enabled: widget.hasVisibleThumbnail?.call(file) == true,
+        child: Hero(tag: photoPreviewHeroTag(file.id), child: content),
+      );
+    }
+    return InteractiveViewer(
       transformationController: _zoom,
-      maxScale: 4,
+      minScale: 1.0,
+      maxScale: photoPreviewMaxZoom,
       panEnabled: _zoomed,
-      child: SizedBox.expand(child: _image(file, preview: preview)),
+      child: Listener(
+        onPointerDown: (_) => _zoomAnimation.stop(),
+        child: SizedBox.expand(child: content),
+      ),
     );
   }
 
@@ -1000,14 +1185,18 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
   }
 
   Widget _viewer(BuildContext context, BoxConstraints constraints) {
+    final viewport = constraints.biggest;
+    _trackViewport(viewport);
     final hasPreviousDate = _dateTarget(previous: true) != null;
     final hasNextDate = _dateTarget(previous: false) != null;
+    final canVerticalDrag = !_zoomed && !_detailsOpen;
     return PhotoPreviewCanvas(
       overlay: [
-        if (!_zoomed && _currentIndex > 0) _edgeButton(previous: true),
-        if (!_zoomed && _currentIndex < _entries.length - 1)
+        if (_chromeVisible && !_zoomed && _currentIndex > 0)
+          _edgeButton(previous: true),
+        if (_chromeVisible && !_zoomed && _currentIndex < _entries.length - 1)
           _edgeButton(previous: false),
-        if (!_zoomed && (hasPreviousDate || hasNextDate))
+        if (_chromeVisible && !_zoomed && (hasPreviousDate || hasNextDate))
           Align(
             alignment: Alignment.bottomLeft,
             child: Padding(
@@ -1027,35 +1216,55 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
               ),
             ),
           ),
-        Align(
-          alignment: Alignment.bottomRight,
-          child: Padding(
-            padding: const EdgeInsets.all(13),
-            child: IconButton(
-              tooltip: _zoomed ? '缩小查看' : '放大查看',
-              onPressed: () => _toggleZoom(constraints.biggest),
-              style: IconButton.styleFrom(
-                minimumSize: const Size.square(48),
-                backgroundColor: Colors.black45,
-                foregroundColor: Colors.white,
-                side: const BorderSide(color: Colors.white30),
+        if (_chromeVisible)
+          Align(
+            alignment: Alignment.bottomRight,
+            child: Padding(
+              padding: const EdgeInsets.all(13),
+              child: IconButton(
+                tooltip: _zoomed ? '缩小查看' : '放大查看',
+                onPressed: () => _toggleZoom(viewport),
+                style: IconButton.styleFrom(
+                  minimumSize: const Size.square(48),
+                  backgroundColor: Colors.black45,
+                  foregroundColor: Colors.white,
+                  side: const BorderSide(color: Colors.white30),
+                ),
+                icon: Icon(_zoomed ? Icons.zoom_out : Icons.zoom_in),
               ),
-              icon: Icon(_zoomed ? Icons.zoom_out : Icons.zoom_in),
             ),
           ),
-        ),
       ],
       child: GestureDetector(
-        behavior: HitTestBehavior.translucent,
-        onVerticalDragEnd: _zoomed ? null : _onVerticalDragEnd,
-        child: PageView.builder(
-          controller: _pageController,
-          physics: _zoomed
-              ? const NeverScrollableScrollPhysics()
-              : const ClampingScrollPhysics(),
-          itemCount: _entries.length,
-          onPageChanged: _onPageChanged,
-          itemBuilder: (context, index) => _page(index),
+        behavior: HitTestBehavior.opaque,
+        onTap: _detailsOpen ? null : _toggleChrome,
+        onDoubleTapDown: _onDoubleTapDown,
+        onDoubleTap: () => _onDoubleTap(viewport),
+        onVerticalDragStart: canVerticalDrag ? _onVerticalDragStart : null,
+        onVerticalDragUpdate: canVerticalDrag ? _onVerticalDragUpdate : null,
+        onVerticalDragEnd: canVerticalDrag ? _onVerticalDragEnd : null,
+        onVerticalDragCancel: canVerticalDrag ? _onVerticalDragCancel : null,
+        child: AnimatedBuilder(
+          animation: _verticalOffset,
+          child: PageView.builder(
+            controller: _pageController,
+            physics: _zoomed
+                ? const NeverScrollableScrollPhysics()
+                : const ClampingScrollPhysics(),
+            itemCount: _entries.length,
+            onPageChanged: _onPageChanged,
+            itemBuilder: (context, index) => _page(index),
+          ),
+          builder: (context, child) {
+            final offset = _verticalOffset.value;
+            if (offset.abs() < 0.01) return child!;
+            final height = viewport.height <= 0 ? 1.0 : viewport.height;
+            final opacity = (1 - offset.abs() / height * .55).clamp(.45, 1.0);
+            return Transform.translate(
+              offset: Offset(0, offset),
+              child: Opacity(opacity: opacity, child: child),
+            );
+          },
         ),
       ),
     );
@@ -1236,10 +1445,11 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
     }
     final landscape = isPhotoPreviewLandscape(constraints);
     final file = _currentFile;
-    final base = PhotoPreviewLayout(
-      canvas: LayoutBuilder(builder: _viewer),
-      filmstrip: widget.controller.filmstripVisible
-          ? PhotoPreviewFilmstrip(
+    final filmstrip = widget.controller.filmstripVisible
+        ? Visibility(
+            visible: _chromeVisible,
+            maintainState: true,
+            child: PhotoPreviewFilmstrip(
               entries: _entries,
               currentIndex: _currentIndex,
               size: widget.controller.filmstripSize,
@@ -1248,16 +1458,25 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
               selectionFor: widget.controller.selectionFor,
               isSaved: _entryIsSaved,
               onSelected: _selectFromFilmstrip,
-            )
-          : null,
-      panel: _detailsOpen && landscape
-          ? _detailsPanel(
-              file,
-              borderRadius: const BorderRadius.horizontal(
-                left: Radius.circular(16),
-              ),
-            )
-          : _infoPanel(file, _currentEntry.members),
+            ),
+          )
+        : null;
+    final Widget? panel;
+    if (_detailsOpen && landscape) {
+      panel = _detailsPanel(
+        file,
+        borderRadius: const BorderRadius.horizontal(left: Radius.circular(16)),
+      );
+    } else if (_chromeVisible) {
+      panel = _infoPanel(file, _currentEntry.members);
+    } else {
+      panel = null;
+    }
+    final base = PhotoPreviewLayout(
+      key: _layoutKey,
+      canvas: LayoutBuilder(key: _canvasKey, builder: _viewer),
+      filmstrip: filmstrip,
+      panel: panel,
     );
     if (!_detailsOpen || landscape) return base;
     return Stack(
@@ -1319,34 +1538,40 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
       },
       child: Scaffold(
         backgroundColor: photoPreviewCanvasColor,
-        appBar: AppBar(
-          backgroundColor: photoPreviewCanvasColor,
-          foregroundColor: Colors.white,
-          title: Text(title, overflow: TextOverflow.ellipsis),
-          actions: [
-            _downloadAction(context),
-            IconButton(
-              key: photoPreviewDetailsButtonKey,
-              tooltip: '拍摄详情',
-              onPressed: _entries.isEmpty || _detailsOpen ? null : _openDetails,
-              icon: const Icon(Icons.info_outline),
-            ),
-            GalleryOverflowMenu(
-              controller: widget.controller,
-              isDemo: widget.isDemo,
-              showFilmstripSettings: true,
-            ),
-          ],
-        ),
+        appBar: _chromeVisible
+            ? AppBar(
+                backgroundColor: photoPreviewCanvasColor,
+                foregroundColor: Colors.white,
+                title: Text(title, overflow: TextOverflow.ellipsis),
+                actions: [
+                  _downloadAction(context),
+                  IconButton(
+                    key: photoPreviewDetailsButtonKey,
+                    tooltip: '拍摄详情',
+                    onPressed: _entries.isEmpty || _detailsOpen
+                        ? null
+                        : _openDetails,
+                    icon: const Icon(Icons.info_outline),
+                  ),
+                  GalleryOverflowMenu(
+                    controller: widget.controller,
+                    isDemo: widget.isDemo,
+                    showFilmstripSettings: true,
+                  ),
+                ],
+              )
+            : null,
         body: SafeArea(
           top: false,
           bottom: false,
           child: LayoutBuilder(builder: _body),
         ),
-        bottomNavigationBar: GallerySelectionSummary(
-          selection: widget.controller.selection,
-          entry: _entries.isEmpty ? null : _currentEntry,
-        ),
+        bottomNavigationBar: _chromeVisible
+            ? GallerySelectionSummary(
+                selection: widget.controller.selection,
+                entry: _entries.isEmpty ? null : _currentEntry,
+              )
+            : null,
       ),
     );
   }

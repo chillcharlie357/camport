@@ -71,12 +71,20 @@ the first release.
   thumbnail concurrency to one. Rotation and returning from the preview keep
   the scrolled photo anchored; changing time order, merge, or page size does
   too. Browsing never requests original files.
-- **Single-photo preview** opens from the gallery, swipes horizontally between
-  adjacent files, supports zoom, and prefetches neighboring previews on both
-  sides. It uses a fixed black canvas in both light and dark themes, shows the
+- **Single-photo preview** opens from the gallery and prefetches neighboring
+  previews. Tap the photo to hide or restore controls. Double-tap to zoom around
+  that point or reset, and pinch to zoom and pan. At fit scale, swipe sideways
+  to change photos, down to return to the gallery, or up to open shooting
+  details. The gallery returns to the viewed photo, and the filmstrip still
+  scrolls independently. The preview uses a fixed black canvas in both light
+  and dark themes, shows the
   complete image with `contain` (no crop or stretch), places metadata below the
   photo in portrait and to its right in landscape, and keeps the current file
   and selection state across rotation.
+- Opening and closing the preview animate from or to a visible gallery
+  thumbnail when available, with a fade as fallback. Format changes and preview
+  upgrades crossfade when the corresponding images are available. The system's
+  reduced motion setting skips preview transitions and snap-back animation.
 - The preview metadata row follows the current member: file name, position,
   format, size, capture time, and preview source. Lightweight format tabs
   appear only for merged multi-member entries; single-format entries have no
