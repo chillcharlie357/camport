@@ -444,6 +444,8 @@ class _GalleryScreenState extends State<GalleryScreen> {
           controller: _controller,
           thumbnails: _thumbnails,
           previews: _previews,
+          importedJobs: widget.importedJobs,
+          activity: widget.activity,
           onCurrentChanged: (file) => current = file,
           isDemo: !_connected || widget.cameraName == null,
           onImport: _connected ? widget.onImportForView : null,

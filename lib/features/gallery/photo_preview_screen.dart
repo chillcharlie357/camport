@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 
 import '../../domain/models/camera_file.dart';
 import '../../domain/models/gallery_entry.dart';
+import '../../domain/models/transfer_job.dart';
 import '../../domain/ports/raw_preview_source.dart';
 import '../../data/dev_log.dart';
 import '../saved_photo.dart';
@@ -13,6 +14,7 @@ import 'camera_thumbnail.dart';
 import 'format_filter_row.dart';
 import 'gallery_controller.dart';
 import 'gallery_selection_bar.dart';
+import 'photo_preview_filmstrip.dart';
 import 'photo_preview_layout.dart';
 import 'preview_import_result.dart';
 import 'preview_service.dart';
@@ -30,6 +32,8 @@ class PhotoPreviewScreen extends StatefulWidget {
     this.isDemo = true,
     this.onImport,
     this.readSavedPhoto,
+    this.importedJobs,
+    this.activity,
     super.key,
   });
   final GalleryEntry entry;
@@ -51,6 +55,8 @@ class PhotoPreviewScreen extends StatefulWidget {
   final bool isDemo;
   final Future<PreviewImportResult> Function(List<CameraFile>)? onImport;
   final Future<Uint8List> Function(String path)? readSavedPhoto;
+  final Iterable<TransferJob> Function()? importedJobs;
+  final Listenable? activity;
 
   @override
   State<PhotoPreviewScreen> createState() => _PhotoPreviewScreenState();
@@ -97,12 +103,23 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
       keepPage: false,
     );
     widget.controller.addListener(_syncEntries);
+    widget.activity?.addListener(_activityChanged);
     if (_entries.isNotEmpty) _loadPreview(_currentFile);
+  }
+
+  @override
+  void didUpdateWidget(covariant PhotoPreviewScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.activity != widget.activity) {
+      oldWidget.activity?.removeListener(_activityChanged);
+      widget.activity?.addListener(_activityChanged);
+    }
   }
 
   @override
   void dispose() {
     widget.controller.removeListener(_syncEntries);
+    widget.activity?.removeListener(_activityChanged);
     if (widget.previews == null) _previews.dispose();
     _pageController.dispose();
     _zoom.dispose();
@@ -110,6 +127,10 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
   }
 
   GalleryEntry get _currentEntry => _entries[_currentIndex];
+
+  void _activityChanged() {
+    if (mounted) setState(() {});
+  }
 
   int _indexOfMember() {
     final index = _entries.indexWhere(
@@ -120,7 +141,12 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
 
   void _syncEntries() {
     final entries = widget.controller.visibleEntries;
-    if (identical(entries, _entries)) return;
+    if (identical(entries, _entries)) {
+      // Selection, saved and filmstrip preference changes keep the same entry
+      // list but still alter visible markers or the strip itself.
+      if (mounted) setState(() {});
+      return;
+    }
     final previous = _memberId;
     final wasEmpty = _entries.isEmpty;
     final index = _currentIndex;
@@ -426,6 +452,16 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
     _loadPreview(_currentEntry.representative);
   }
 
+  void _selectFromFilmstrip(int index) {
+    if (index < 0 || index >= _entries.length || index == _currentIndex) {
+      return;
+    }
+    _zoom.value = Matrix4.identity();
+    _currentIndex = index;
+    if (_pageController.hasClients) _pageController.jumpToPage(index);
+    _loadPreview(_currentEntry.representative);
+  }
+
   void _goTo(int index) {
     if (_zoomed || index < 0 || index >= _entries.length) return;
     _pageController.animateToPage(
@@ -527,7 +563,12 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
       semanticLabel: '${file.name} $label',
       frameBuilder: (context, child, frame, _) {
         if (frame == null && widget.thumbnails.stateFor(file).bytes != null) {
-          return thumbnail;
+          return Semantics(
+            container: true,
+            image: true,
+            label: '${file.name} $label',
+            child: ExcludeSemantics(child: thumbnail),
+          );
         }
         if (frame != null && report != null) {
           WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -649,6 +690,46 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
 
   bool _isSaving(List<CameraFile> members) =>
       members.any((file) => _saveStates[file.id]?.status == _SaveStatus.saving);
+
+  Iterable<TransferJob> get _importedJobs =>
+      widget.importedJobs?.call() ??
+      _previews.jobs?.call() ??
+      const <TransferJob>[];
+
+  bool _jobMarksSaved(CameraFile file, TransferJob job) {
+    if (job.state != TransferState.completed ||
+        job.publishState != PublishState.published ||
+        (job.verification != null &&
+            job.verification != PublicationStatus.matched) ||
+        job.cameraId != (widget.controller.cameraId ?? '') ||
+        job.cameraFileId != file.id ||
+        job.totalBytes != file.byteLength) {
+      return false;
+    }
+    if (job.sourceName != null && job.sourceName != file.name) return false;
+    if (job.sourceVersion != null && job.sourceVersion != file.thumbnailKey) {
+      return false;
+    }
+    if (job.sourceDirectory != null && job.sourceDirectory != file.directory) {
+      return false;
+    }
+    if (job.sourceCapturedAt != null &&
+        job.sourceCapturedAt!.toUtc() != file.capturedAt?.toUtc()) {
+      return false;
+    }
+    return true;
+  }
+
+  bool _entryIsSaved(GalleryEntry entry) {
+    final jobs = _importedJobs;
+    for (final member in entry.members) {
+      if (_saveStates[member.id]?.status == _SaveStatus.saved) return true;
+      for (final job in jobs) {
+        if (_jobMarksSaved(member, job)) return true;
+      }
+    }
+    return false;
+  }
 
   String _saveStatusLabel(CameraFile file) {
     final state = _saveStates[file.id];
@@ -881,8 +962,21 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
         ),
       );
     }
+    final landscape = isPhotoPreviewLandscape(constraints);
     return PhotoPreviewLayout(
       canvas: LayoutBuilder(builder: _viewer),
+      filmstrip: widget.controller.filmstripVisible
+          ? PhotoPreviewFilmstrip(
+              entries: _entries,
+              currentIndex: _currentIndex,
+              size: widget.controller.filmstripSize,
+              landscape: landscape,
+              thumbnails: widget.thumbnails,
+              selectionFor: widget.controller.selectionFor,
+              isSaved: _entryIsSaved,
+              onSelected: _selectFromFilmstrip,
+            )
+          : null,
       panel: _infoPanel(_currentFile, _currentEntry.members),
     );
   }
@@ -902,6 +996,7 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
           GalleryOverflowMenu(
             controller: widget.controller,
             isDemo: widget.isDemo,
+            showFilmstripSettings: true,
           ),
         ],
       ),
