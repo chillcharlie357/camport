@@ -103,7 +103,7 @@ void main() {
     },
   );
 
-  Future<GalleryController> open(PagingAdapter adapter) async {
+  Future<GalleryController> open(ListingAdapter adapter) async {
     final prefs = GalleryPreferences(store: MemoryStore());
     await prefs.ready;
     prefs.setMergeRawJpeg(true);
@@ -150,6 +150,28 @@ void main() {
       await Future<void>.delayed(Duration.zero);
       expect(controller.visibleFiles.map((f) => f.id), ['raw', 'fresh']);
       expect(controller.isLoadingMore, isFalse);
+    },
+  );
+
+  test(
+    'a repeated cursor stops scanning without dropping the last page',
+    () async {
+      final adapter = CyclingCursorAdapter();
+      final controller = await open(adapter);
+      for (var index = 0; index < 10; index++) {
+        await Future<void>.delayed(Duration.zero);
+      }
+
+      expect(adapter.requests, [null, 'page-a', 'page-b']);
+      expect(controller.visibleFiles.map((file) => file.id), [
+        'first',
+        'second',
+        'third',
+      ]);
+      expect(controller.hasMore, isFalse);
+      expect(controller.isLoadingMore, isFalse);
+      expect(controller.loadMoreError, isA<StateError>());
+      expect(controller.scanStatus, contains('扫描暂停'));
     },
   );
 
@@ -349,6 +371,35 @@ class DirectionRecordingAdapter extends ListingAdapter {
     if (cursor != null) return lastPage.future;
     newestFirstCalls.add(newestFirst);
     return CameraPage(items: files, nextCursor: morePages ? 'next' : null);
+  }
+}
+
+class CyclingCursorAdapter extends ListingAdapter {
+  CyclingCursorAdapter() : super([]);
+  final requests = <String?>[];
+
+  @override
+  Future<CameraPage<CameraFile>> listFiles({
+    String? cursor,
+    bool newestFirst = false,
+  }) async {
+    requests.add(cursor);
+    if (requests.length > 4) throw StateError('cursor cycle was not stopped');
+    return switch (cursor) {
+      null => CameraPage(
+        items: [file('first', 'DSC_1.JPG')],
+        nextCursor: 'page-a',
+      ),
+      'page-a' => CameraPage(
+        items: [file('second', 'DSC_2.JPG')],
+        nextCursor: 'page-b',
+      ),
+      'page-b' => CameraPage(
+        items: [file('third', 'DSC_3.JPG')],
+        nextCursor: 'page-a',
+      ),
+      _ => throw StateError('unexpected cursor'),
+    };
   }
 }
 

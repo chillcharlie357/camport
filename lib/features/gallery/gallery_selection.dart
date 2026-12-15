@@ -64,6 +64,23 @@ final class GallerySelection extends ChangeNotifier {
     notifyListeners();
   }
 
+  void setSelected(Iterable<CameraFile> files, {required bool selected}) {
+    var changed = false;
+    for (final file in files) {
+      if (selected) {
+        changed = _ids.add(file.id) || changed;
+        if (!identical(_snapshots[file.id], file)) {
+          _snapshots[file.id] = file;
+          changed = true;
+        }
+      } else {
+        changed = _ids.remove(file.id) || changed;
+        changed = _snapshots.remove(file.id) != null || changed;
+      }
+    }
+    if (changed) notifyListeners();
+  }
+
   void remove(String id) => _removeAll([id]);
 
   void removeIds(Iterable<String> ids) => _removeAll(ids);
