@@ -69,12 +69,14 @@ void main() {
   ThumbnailRepository create({
     int concurrency = 2,
     int budget = 32 * 1024 * 1024,
+    void Function(CameraFile)? onFileMissing,
   }) {
     final result = ThumbnailRepository(
       adapter: adapter,
       namespace: 'camera/card-A',
       maxConcurrent: concurrency,
       maxMemoryBytes: budget,
+      onFileMissing: onFileMissing,
     );
     addTearDown(result.dispose);
     return result;
@@ -132,6 +134,23 @@ void main() {
     },
   );
 
+  test('a missing camera object reports reconciliation once', () async {
+    CameraFile? missing;
+    repository = create(onFileMissing: (file) => missing = file);
+    final file = photo('gone');
+
+    final first = repository.loadForPreview(file);
+    adapter.fail(file.id, CameraFileMissingException(file.id));
+    expect(await first, isNull);
+    await settle();
+
+    expect(missing?.id, file.id);
+    expect(repository.stateFor(file).status, ThumbnailStatus.unavailable);
+    await repository.loadForPreview(file);
+    await settle();
+    expect(adapter.calls, ['gone']);
+  });
+
   test(
     'replaces old queued work and keeps uncancellable requests in the limit',
     () async {
@@ -158,6 +177,32 @@ void main() {
       adapter.complete('next', data(2));
       await settle();
       expect(repository.stateFor(next).status, ThumbnailStatus.ready);
+    },
+  );
+
+  test(
+    'stale preview thumbnails yield to current and shared requests',
+    () async {
+      final single = create(concurrency: 1);
+      final active = single.loadForPreview(photo('active'));
+      var wanted = true;
+      final stale = single.loadForPreview(
+        photo('stale'),
+        isNeeded: () => wanted,
+      );
+      final shared = single.loadForPreview(
+        photo('shared'),
+        isNeeded: () => wanted,
+      );
+      final current = single.loadForPreview(photo('shared'));
+      wanted = false;
+      adapter.complete('active', data(1));
+      await active;
+      expect(await stale, isNull);
+      expect(adapter.calls, ['active', 'shared']);
+      adapter.complete('shared', data(2));
+      expect(await shared, await current);
+      expect(single.stateFor(photo('stale')).status, ThumbnailStatus.idle);
     },
   );
 

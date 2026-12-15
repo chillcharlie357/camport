@@ -7,6 +7,7 @@ import '../../domain/models/gallery_entry.dart';
 import '../../data/local/gallery_preferences.dart';
 import '../../domain/ports/camera_adapter.dart';
 import '../../data/dev_log.dart';
+import 'gallery_selection.dart';
 
 final class GalleryFormatFilter {
   const GalleryFormatFilter({required this.format, required this.count});
@@ -42,6 +43,9 @@ String? cameraDateKey(CameraFile file) {
   return '${date.year.toString().padLeft(4, '0')}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')}';
 }
 
+String galleryEntryDateKey(GalleryEntry entry) =>
+    cameraDateKey(entry.representative) ?? 'unknown';
+
 // Compare the recorded calendar fields even when only some timestamps carry Z.
 int? _cameraClock(DateTime? date) => date == null
     ? null
@@ -61,14 +65,76 @@ final class GalleryController extends ChangeNotifier {
     required this._adapter,
     this.cameraId,
     GalleryPreferences? preferences,
-  }) : preferences = preferences ?? GalleryPreferences.shared {
+    GallerySelection? selection,
+    List<CameraFile>? initialFiles,
+    bool autoLoad = true,
+    this.usePreferencesDate = true,
+    this.fixedDate,
+    CameraFileFormat? initialFormat,
+  }) : preferences = preferences ?? GalleryPreferences.shared,
+       selection = selection ?? GallerySelection(),
+       _ownsSelection = selection == null,
+       _activeFormat = initialFormat {
     this.preferences.addListener(_preferencesChanged);
-    loadFiles();
+    this.selection.addListener(_selectionChanged);
+    if (initialFiles != null) {
+      // A date page receives only its cached subset. Treat it as partial so
+      // selections made on other dates remain intact.
+      _replaceAll(initialFiles, complete: false);
+      _isLoading = false;
+    } else if (autoLoad) {
+      loadFiles();
+    }
   }
 
   final GalleryPreferences preferences;
   final String? cameraId;
+  final GallerySelection selection;
+  final bool _ownsSelection;
+  final bool usePreferencesDate;
+  String? fixedDate;
   final _identities = <String, String>{};
+  Map<(String, DateTime), CameraFile?>? _rawByCapture;
+
+  CameraFile? pairedRawFor(CameraFile jpeg) {
+    final capturedAt = jpeg.capturedAt;
+    final identity = _identities[jpeg.id];
+    final current = _byId[jpeg.id];
+    if (jpeg.format != CameraFileFormat.jpeg ||
+        capturedAt == null ||
+        identity == null ||
+        jpeg.directory?.trim().isNotEmpty != true ||
+        jpeg.thumbnailKey?.isNotEmpty != true ||
+        current == null ||
+        current.format != jpeg.format ||
+        current.byteLength != jpeg.byteLength ||
+        current.thumbnailKey != jpeg.thumbnailKey ||
+        current.capturedAt != capturedAt ||
+        current.directory != jpeg.directory ||
+        current.name != jpeg.name) {
+      return null;
+    }
+    final index = _rawByCapture ??= _indexRawFiles();
+    return index[(identity, capturedAt.toUtc())];
+  }
+
+  Map<(String, DateTime), CameraFile?> _indexRawFiles() {
+    final index = <(String, DateTime), CameraFile?>{};
+    for (final file in _files) {
+      final capturedAt = file.capturedAt;
+      if (file.format != CameraFileFormat.raw ||
+          capturedAt == null ||
+          file.directory?.trim().isNotEmpty != true) {
+        continue;
+      }
+      final key = (_identities[file.id]!, capturedAt.toUtc());
+      final ambiguous = index.containsKey(key);
+      index[key] = ambiguous || file.thumbnailKey?.isNotEmpty != true
+          ? null
+          : file;
+    }
+    return index;
+  }
 
   void _preferencesChanged() {
     _invalidateView();
@@ -77,10 +143,19 @@ final class GalleryController extends ChangeNotifier {
 
   bool get mergeRawJpeg => preferences.mergeRawJpeg;
   void setMergeRawJpeg(bool value) => preferences.setMergeRawJpeg(value);
-  String? get selectedDate =>
-      preferences.dateCameraId == cameraId ? preferences.selectedDate : null;
+  String? get selectedDate => usePreferencesDate
+      ? (preferences.dateCameraId == cameraId ? preferences.selectedDate : null)
+      : fixedDate;
   void selectDate(String? value) {
-    if (!_isDisposed) preferences.setSelectedDate(value, cameraId: cameraId);
+    if (_isDisposed) return;
+    if (!usePreferencesDate) {
+      if (fixedDate == value) return;
+      fixedDate = value;
+      _invalidateView();
+      notifyListeners();
+      return;
+    }
+    preferences.setSelectedDate(value, cameraId: cameraId);
   }
 
   GalleryTimeOrder get timeOrder => preferences.timeOrder;
@@ -102,6 +177,7 @@ final class GalleryController extends ChangeNotifier {
   List<GalleryEntry>? _entries;
 
   void _invalidateView() {
+    _rawByCapture = null;
     _visibleFiles = null;
     _entries = null;
   }
@@ -113,29 +189,9 @@ final class GalleryController extends ChangeNotifier {
   );
 
   /// true = all, false = none, null = a partially selected merged entry.
-  bool? selectionFor(GalleryEntry entry) {
-    final count = entry.members.where(isSelected).length;
-    return count == 0
-        ? false
-        : count == entry.members.length
-        ? true
-        : null;
-  }
+  bool? selectionFor(GalleryEntry entry) => selection.selectionFor(entry);
 
-  void toggleEntrySelection(GalleryEntry entry) {
-    if (selectionFor(entry) == true) {
-      _selectedIds.removeAll(entry.members.map((file) => file.id));
-      for (final file in entry.members) {
-        _selectedSnapshots.remove(file.id);
-      }
-    } else {
-      _selectedIds.addAll(entry.members.map((file) => file.id));
-      for (final file in entry.members) {
-        _selectedSnapshots[file.id] = file;
-      }
-    }
-    notifyListeners();
-  }
+  void toggleEntrySelection(GalleryEntry entry) => selection.toggleEntry(entry);
 
   /// Members with the same photo filename key, even when the gallery is split or
   /// format-filtered. Inspecting these does not add hidden files to selection.
@@ -143,13 +199,13 @@ final class GalleryController extends ChangeNotifier {
     _files.where((file) => _identities[file.id] == entry.identity),
   );
 
-  Set<String> get selectedFileIds => Set.unmodifiable(_selectedIds);
+  Set<String> get selectedFileIds => selection.ids;
   List<CameraFile> get selectedFiles {
     final loaded = _files.map((f) => f.id).toSet();
     return List.unmodifiable([
       ..._files.where(isSelected),
-      ..._selectedSnapshots.values.where(
-        (f) => _selectedIds.contains(f.id) && !loaded.contains(f.id),
+      ...selection.snapshots.where(
+        (f) => selection.contains(f.id) && !loaded.contains(f.id),
       ),
     ]);
   }
@@ -157,8 +213,6 @@ final class GalleryController extends ChangeNotifier {
   final CameraAdapter _adapter;
   final _byId = <String, CameraFile>{};
   Iterable<CameraFile> get _files => _byId.values;
-  final Set<String> _selectedIds = {};
-  final _selectedSnapshots = <String, CameraFile>{};
   String? _nextCursor;
   bool _isLoadingMore = false;
   Object? _loadMoreError;
@@ -285,8 +339,12 @@ final class GalleryController extends ChangeNotifier {
   bool get isLoadingMore => _isLoadingMore;
   Object? get loadMoreError => _loadMoreError;
   Object? get loadError => _loadError;
-  int get selectedCount => _selectedIds.length;
-  bool isSelected(CameraFile file) => _selectedIds.contains(file.id);
+  int get selectedCount => selection.count;
+  bool isSelected(CameraFile file) => selection.isSelected(file);
+
+  void _selectionChanged() {
+    if (!_isDisposed) notifyListeners();
+  }
 
   void interruptScan() {
     if (_isDisposed || (!isLoading && !hasMore)) return;
@@ -316,6 +374,7 @@ final class GalleryController extends ChangeNotifier {
     _scanClock
       ..reset()
       ..start();
+    final pageWatch = Stopwatch();
     _hasDate = false;
     _hasImage = false;
     _pageIndex = 0;
@@ -348,6 +407,7 @@ final class GalleryController extends ChangeNotifier {
     try {
       await preferences.ready;
       if (!_isCurrentRequest(requestGeneration)) return;
+      pageWatch.start();
       final page = await _adapter.listFiles(
         newestFirst: timeOrder == GalleryTimeOrder.newestFirst,
       );
@@ -359,7 +419,7 @@ final class GalleryController extends ChangeNotifier {
           () => DiagnosticEvent(
             event: DiagnosticEvents.galleryPageLoaded,
             context: _diagnostic,
-            duration: _scanClock.elapsed,
+            duration: pageWatch.elapsed,
             fields: {
               'page': _pageIndex,
               'items': page.items.length,
@@ -383,7 +443,7 @@ final class GalleryController extends ChangeNotifier {
                 : DiagnosticStatus.error,
             level: DiagnosticLogLevel.error,
             context: _diagnostic,
-            duration: _scanClock.elapsed,
+            duration: pageWatch.elapsed,
             fields: {'page': _pageIndex + 1, 'scanned': scannedCount},
             error: DiagnosticError.from(
               error,
@@ -410,24 +470,15 @@ final class GalleryController extends ChangeNotifier {
     for (final file in items) {
       _byId[file.id] = file;
       _identities[file.id] = photoIdentity(file, cameraId: cameraId);
-      final old = _selectedSnapshots[file.id];
-      if (old != null &&
-          old.thumbnailKey != null &&
-          file.thumbnailKey != old.thumbnailKey) {
-        _selectedIds.remove(file.id);
-        _selectedSnapshots.remove(file.id);
-      } else if (_selectedIds.contains(file.id)) {
-        _selectedSnapshots[file.id] = file;
-      }
     }
+    selection.reconcile(items, complete: false);
     if (!_hasDate && items.any((file) => file.capturedAt != null)) {
       _hasDate = true;
       _recordTime('firstDate');
     }
     if (!hasMore) {
       _recordTime('complete');
-      _selectedIds.retainAll(_byId.keys);
-      _selectedSnapshots.removeWhere((id, _) => !_selectedIds.contains(id));
+      selection.reconcile(_byId.values, complete: true);
     }
   }
 
@@ -437,9 +488,11 @@ final class GalleryController extends ChangeNotifier {
     _isLoadingMore = true;
     _loadMoreError = null;
     notifyListeners();
+    Stopwatch? pageWatch;
     try {
       while (_isCurrentRequest(generation) && hasMore) {
         final cursor = _nextCursor;
+        final watch = pageWatch = Stopwatch()..start();
         final page = await _adapter.listFiles(
           cursor: cursor,
           newestFirst: timeOrder == GalleryTimeOrder.newestFirst,
@@ -453,7 +506,7 @@ final class GalleryController extends ChangeNotifier {
             () => DiagnosticEvent(
               event: DiagnosticEvents.galleryPageLoaded,
               context: _diagnostic,
-              duration: _scanClock.elapsed,
+              duration: watch.elapsed,
               fields: {
                 'page': _pageIndex,
                 'items': page.items.length,
@@ -480,7 +533,7 @@ final class GalleryController extends ChangeNotifier {
                   : DiagnosticStatus.error,
               level: DiagnosticLogLevel.error,
               context: _diagnostic,
-              duration: _scanClock.elapsed,
+              duration: pageWatch?.elapsed,
               fields: {'page': _pageIndex + 1, 'scanned': scannedCount},
               error: DiagnosticError.from(
                 error,
@@ -506,21 +559,65 @@ final class GalleryController extends ChangeNotifier {
     notifyListeners();
   }
 
-  void toggleSelection(CameraFile file) {
-    if (!_selectedIds.add(file.id)) {
-      _selectedIds.remove(file.id);
-      _selectedSnapshots.remove(file.id);
-    } else {
-      _selectedSnapshots[file.id] = file;
-    }
+  void toggleSelection(CameraFile file) => selection.toggleFile(file);
+
+  void clearSelection() => selection.clear();
+
+  /// Replaces the in-memory set with a complete metadata snapshot.
+  ///
+  /// Returns ids that disappeared so the screen can show a non-blocking notice.
+  /// Selection is reconciled immediately, but scroll position and an open
+  /// preview are preserved because this does not rebuild the route.
+  Set<String> replaceFiles(List<CameraFile> files, {bool complete = true}) {
+    if (_isDisposed) return const {};
+    _requestGeneration++;
+    _isLoading = false;
+    _isLoadingMore = false;
+    _nextCursor = null;
+    _loadMoreError = null;
+    _loadError = null;
+    final previous = _byId.keys.toSet();
+    _replaceAll(files, complete: complete);
     notifyListeners();
+    return previous.difference(_byId.keys.toSet());
   }
 
-  void clearSelection() {
-    if (_selectedIds.isEmpty) return;
-    _selectedIds.clear();
-    _selectedSnapshots.clear();
+  /// Merges updated metadata without interrupting gallery pagination.
+  ///
+  /// Existing ids keep their position, new ids are appended, and old ids are
+  /// removed only when [complete] is true. Returns the removed ids so the
+  /// screen can show a non-blocking deletion notice.
+  Set<String> mergeFiles(List<CameraFile> files, {bool complete = false}) {
+    if (_isDisposed) return const {};
+    _invalidateView();
+    final incoming = {for (final file in files) file.id: file};
+    final removed = <String>{};
+    if (complete) {
+      for (final id in _byId.keys.toList()) {
+        if (incoming.containsKey(id)) continue;
+        _byId.remove(id);
+        _identities.remove(id);
+        removed.add(id);
+      }
+    }
+    for (final file in files) {
+      _byId[file.id] = file;
+      _identities[file.id] = photoIdentity(file, cameraId: cameraId);
+    }
+    selection.reconcile(_byId.values, complete: complete);
     notifyListeners();
+    return removed;
+  }
+
+  void _replaceAll(List<CameraFile> files, {required bool complete}) {
+    _invalidateView();
+    _byId.clear();
+    _identities.clear();
+    for (final file in files) {
+      _byId[file.id] = file;
+      _identities[file.id] = photoIdentity(file, cameraId: cameraId);
+    }
+    selection.reconcile(_byId.values, complete: complete);
   }
 
   bool _isCurrentRequest(int generation) =>
@@ -529,6 +626,8 @@ final class GalleryController extends ChangeNotifier {
   @override
   void dispose() {
     preferences.removeListener(_preferencesChanged);
+    selection.removeListener(_selectionChanged);
+    if (_ownsSelection) selection.dispose();
     _isDisposed = true;
     _requestGeneration++;
     super.dispose();

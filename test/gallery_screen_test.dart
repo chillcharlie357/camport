@@ -4,17 +4,23 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:crypto/crypto.dart';
 import 'package:camport/app/app_theme.dart';
 import 'package:camport/data/adapters/fixture_camera_adapter.dart';
 import 'package:camport/data/local/gallery_preferences.dart';
+import 'package:camport/domain/ports/camera_metadata_source.dart';
 import 'package:camport/domain/ports/import_destination.dart';
+import 'package:camport/features/gallery/camera_calendar_controller.dart';
 import 'package:camport/features/gallery/gallery_screen.dart';
 import 'package:camport/features/gallery/preview_import_result.dart';
 import 'package:camport/domain/ports/camera_adapter.dart';
 import 'package:camport/domain/models/camera_page.dart';
 import 'package:camport/domain/models/camera_file.dart';
+import 'package:camport/domain/models/transfer_job.dart';
+import 'package:image/image.dart' as img;
 
 import 'gallery_paging_test.dart' show dated;
+import 'calendar_fixtures.dart';
 
 import 'gallery_test.dart' show MemoryStore, ListingAdapter;
 
@@ -24,9 +30,12 @@ Future<GalleryPreferences> openGallery(
   double textScale = 1,
   CameraAdapter? adapter,
   String? cameraName,
+  String? cameraId,
   Future<void> Function(List<CameraFile>, ImportDestination)? onImport,
   Future<PreviewImportResult> Function(List<CameraFile>)? onImportForView,
   Future<Uint8List> Function(String path)? onReadSavedPhoto,
+  Iterable<TransferJob> Function()? importedJobs,
+  Future<Uint8List> Function(TransferJob job)? readImportedPhoto,
   ImportDestination Function(String kind)? resolveDestination,
   bool hasSharedStorage = false,
 }) async {
@@ -50,9 +59,12 @@ Future<GalleryPreferences> openGallery(
         adapter: adapter ?? FixtureCameraAdapter(),
         preferences: prefs,
         cameraName: cameraName,
+        cameraId: cameraId,
         onImport: onImport,
         onImportForView: onImportForView,
         onReadSavedPhoto: onReadSavedPhoto,
+        importedJobs: importedJobs,
+        readImportedPhoto: readImportedPhoto,
         resolveDestination:
             resolveDestination ??
             (_) => PrivateImportDestination(Directory.systemTemp),
@@ -72,6 +84,82 @@ Future<void> openFilters(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets('partial calendar progress does not cancel the gallery scan', (
+    tester,
+  ) async {
+    final date = DateTime.now();
+    final first = calendarPhoto('calendar-first', date);
+    final second = calendarPhoto('calendar-second', date);
+    final firstGate = Completer<CameraMetadataRefresh>();
+    final calendarAdapter = FakeCalendarAdapter(files: [first])
+      ..metadataSignature = 'sig'
+      ..sourceSignature = 'sig'
+      ..progress = CameraMetadataRefresh(
+        files: [first],
+        complete: false,
+        sourceSignature: 'sig',
+      )
+      ..gate = firstGate;
+    final calendar = CameraCalendarController(
+      adapter: calendarAdapter,
+      cameraId: 'camera-1',
+      store: MemoryMetadataStore(),
+    );
+    addTearDown(calendar.dispose);
+    final calendarRun = calendar.ready;
+    await tester.runAsync(() async {
+      for (var index = 0; index < 8; index++) {
+        await Future<void>.delayed(Duration.zero);
+      }
+    });
+    firstGate.completeError(StateError('scan interrupted'));
+    await tester.runAsync(() => calendarRun);
+    expect(calendar.totalCount, 1);
+
+    final adapter = ScreenDatedAdapter();
+    final prefs = GalleryPreferences(store: MemoryStore());
+    addTearDown(prefs.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: GalleryScreen(
+          adapter: adapter,
+          calendar: calendar,
+          preferences: prefs,
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump();
+    expect(adapter.cursors, [null, 'page-2']);
+
+    final nextGate = Completer<CameraMetadataRefresh>();
+    calendarAdapter
+      ..files = [first, second]
+      ..progress = CameraMetadataRefresh(
+        files: [first, second],
+        complete: false,
+        sourceSignature: 'sig',
+      )
+      ..gate = nextGate;
+    final refresh = calendar.refresh();
+    await tester.runAsync(() async {
+      for (var index = 0; index < 8; index++) {
+        await Future<void>.delayed(Duration.zero);
+      }
+    });
+    await tester.pump();
+    expect(calendar.totalCount, 2);
+
+    adapter.complete();
+    await tester.pumpAndSettle();
+    expect(find.text('4 项 · 4 个文件'), findsOneWidget);
+
+    nextGate.complete(
+      CameraMetadataRefresh(files: [first, second], sourceSignature: 'sig'),
+    );
+    await tester.runAsync(() => refresh);
+  });
+
   testWidgets('a new session restarts scanning even inside preview', (
     tester,
   ) async {
@@ -418,6 +506,290 @@ void main() {
       await tester.pumpAndSettle();
       expect(chosen, ['downloads']);
       expect(imported, hasLength(1));
+    },
+  );
+
+  testWidgets('successful import clears the files added to the queue', (
+    tester,
+  ) async {
+    final adapter = ListingAdapter([dated('photo', 12)]);
+    await openGallery(
+      tester,
+      adapter: adapter,
+      cameraName: '相机',
+      onImport: (_, _) async {},
+    );
+    await tester.tap(find.byKey(const ValueKey('select-photo')));
+    await tester.pumpAndSettle();
+    expect(find.text('已选 1 个文件'), findsOneWidget);
+
+    await tester.tap(find.text('导入'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('加入导入队列'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('已选 0 个文件'), findsOneWidget);
+  });
+
+  testWidgets('failed import keeps the selection for retry', (tester) async {
+    final adapter = ListingAdapter([dated('photo', 12)]);
+    await openGallery(
+      tester,
+      adapter: adapter,
+      cameraName: '相机',
+      onImport: (_, _) async => throw StateError('camera busy'),
+    );
+    await tester.tap(find.byKey(const ValueKey('select-photo')));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('导入'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('加入导入队列'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('已选 1 个文件'), findsOneWidget);
+    expect(find.textContaining('选择已保留'), findsOneWidget);
+  });
+
+  testWidgets('verified local imports feed the compressed preview path', (
+    tester,
+  ) async {
+    final semantics = tester.ensureSemantics();
+    final bytes = img.encodeJpg(img.Image(width: 640, height: 360));
+    final file = CameraFile(
+      id: 'local',
+      name: 'local.JPG',
+      extension: 'JPG',
+      format: CameraFileFormat.jpeg,
+      byteLength: bytes.length,
+      capturedAt: DateTime(2026, 12, 12),
+      thumbnailKey: 'local-v1',
+      directory: 'card/DCIM',
+    );
+    final job = TransferJob(
+      id: 'job',
+      cameraId: 'body',
+      cameraFileId: file.id,
+      sourceVersion: file.thumbnailKey,
+      sourceName: file.name,
+      sourceDirectory: file.directory,
+      sourceCapturedAt: file.capturedAt!.toUtc(),
+      checksum: sha256.convert(bytes).toString(),
+      destinationPath: 'saved/local.JPG',
+      state: TransferState.completed,
+      publishState: PublishState.published,
+      bytesTransferred: bytes.length,
+      totalBytes: bytes.length,
+      attemptCount: 1,
+    );
+    var reads = 0;
+    await openGallery(
+      tester,
+      adapter: ListingAdapter([file]),
+      cameraName: '相机',
+      cameraId: 'body',
+      importedJobs: () => [job],
+      readImportedPhoto: (_) async {
+        reads++;
+        return bytes;
+      },
+    );
+
+    await tester.tap(find.byKey(const ValueKey('preview-local')));
+    await tester.pumpAndSettle();
+
+    expect(reads, 1);
+    final previewImage = find.byKey(const ValueKey('compressed-preview-image'));
+    for (var i = 0; i < 200 && previewImage.evaluate().isEmpty; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 5)),
+      );
+      await tester.pump();
+    }
+    expect(previewImage, findsOneWidget);
+    expect(find.bySemanticsLabel('local.JPG 压缩预览'), findsOneWidget);
+    expect(find.text('压缩预览'), findsOneWidget);
+    semantics.dispose();
+  });
+
+  testWidgets(
+    'calendar deletion during scan shows one notice after completion',
+    (tester) async {
+      final date = DateTime.now();
+      final first = calendarPhoto('scan-first', date);
+      final second = calendarPhoto('scan-second', date);
+      final calendarAdapter = FakeCalendarAdapter(files: [first, second]);
+      final calendar = CameraCalendarController(
+        adapter: calendarAdapter,
+        cameraId: 'camera-1',
+        store: MemoryMetadataStore(),
+      );
+      addTearDown(calendar.dispose);
+      await tester.runAsync(() => calendar.ready);
+      expect(calendar.hasSnapshot, isTrue);
+
+      final gate = Completer<CameraMetadataRefresh>();
+      calendarAdapter.gate = gate;
+      final refresh = calendar.refresh(forceFull: true);
+      expect(calendar.isScanning, isTrue);
+
+      final prefs = GalleryPreferences(store: MemoryStore());
+      addTearDown(prefs.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: GalleryScreen(
+            adapter: ListingAdapter([first, second]),
+            preferences: prefs,
+            cameraId: 'camera-1',
+            initialFiles: [first, second],
+            autoLoad: false,
+            calendar: calendar,
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(find.byKey(const ValueKey('preview-scan-second')), findsOneWidget);
+
+      await tester.runAsync(
+        () =>
+            calendar.removeFile(second.id, sourceVersion: second.thumbnailKey),
+      );
+      await tester.pump();
+      expect(find.byKey(const ValueKey('preview-scan-second')), findsNothing);
+      expect(find.textContaining('相机上已删除'), findsNothing);
+
+      gate.complete(
+        CameraMetadataRefresh(
+          files: [first],
+          sourceSignature: calendarAdapter.metadataSignature,
+        ),
+      );
+      await tester.runAsync(() => refresh);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(find.text('相机上已删除 1 个文件，图库已更新'), findsOneWidget);
+
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+      expect(find.text('相机上已删除 1 个文件，图库已更新'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'same-session calendar refresh keeps pagination and scroll position',
+    (tester) async {
+      final date = DateTime.now();
+      final first = calendarPhoto('calendar-first', date);
+      final added = calendarPhoto('calendar-added', date);
+      final calendarAdapter = FakeCalendarAdapter(files: [first]);
+      final calendar = CameraCalendarController(
+        adapter: calendarAdapter,
+        cameraId: 'camera-1',
+        store: MemoryMetadataStore(),
+      );
+      addTearDown(calendar.dispose);
+      await tester.runAsync(() => calendar.ready);
+
+      final firstPage = List.generate(20, (index) => dated('photo-$index', 10));
+      final adapter = ScreenDatedAdapter(firstPage: firstPage);
+      final prefs = GalleryPreferences(store: MemoryStore());
+      addTearDown(prefs.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: GalleryScreen(
+            adapter: adapter,
+            preferences: prefs,
+            cameraId: 'camera-1',
+            calendar: calendar,
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump();
+      expect(adapter.cursors, [null, 'page-2']);
+
+      final scrollable = find
+          .descendant(
+            of: find.byType(GalleryScreen),
+            matching: find.byType(Scrollable),
+          )
+          .first;
+      await tester.drag(scrollable, const Offset(0, -400));
+      await tester.pump();
+      final position = tester.state<ScrollableState>(scrollable).position;
+      expect(position.pixels, greaterThan(0));
+      final offset = position.pixels;
+
+      calendarAdapter.files = [first, added, ...firstPage];
+      await tester.runAsync(calendar.refresh);
+      await tester.pump();
+      expect(adapter.cursors, [null, 'page-2']);
+      expect(position.pixels, closeTo(offset, 0.1));
+      expect(find.text('22 项 · 已载入 22 个文件'), findsOneWidget);
+
+      adapter.page.complete(CameraPage(items: [dated('older', 9)]));
+      await tester.pumpAndSettle();
+      expect(find.text('23 项 · 23 个文件'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'calendar session change resets the feed and ignores its old page',
+    (tester) async {
+      final date = DateTime.now();
+      final first = calendarPhoto('calendar-first', date);
+      final next = calendarPhoto('session-new', date);
+      final calendarAdapter = FakeCalendarAdapter(files: [first]);
+      final calendar = CameraCalendarController(
+        adapter: calendarAdapter,
+        cameraId: 'camera-1',
+        store: MemoryMetadataStore(),
+      );
+      addTearDown(calendar.dispose);
+      await tester.runAsync(() => calendar.ready);
+
+      final adapter = ScreenDatedAdapter(
+        firstPage: List.generate(20, (index) => dated('photo-$index', 10)),
+      );
+      final prefs = GalleryPreferences(store: MemoryStore());
+      addTearDown(prefs.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: GalleryScreen(
+            adapter: adapter,
+            preferences: prefs,
+            cameraId: 'camera-1',
+            calendar: calendar,
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump();
+      final scrollable = find
+          .descendant(
+            of: find.byType(GalleryScreen),
+            matching: find.byType(Scrollable),
+          )
+          .first;
+      await tester.drag(scrollable, const Offset(0, -400));
+      await tester.pump();
+      final position = tester.state<ScrollableState>(scrollable).position;
+      expect(position.pixels, greaterThan(0));
+      final oldPage = adapter.page;
+
+      calendarAdapter
+        ..metadataSession = 'session-2'
+        ..files = [next];
+      await tester.runAsync(calendar.refresh);
+      await tester.pump();
+      await tester.pump();
+      expect(position.pixels, 0);
+      expect(find.byKey(const ValueKey('preview-session-new')), findsOneWidget);
+
+      oldPage.complete(CameraPage(items: [dated('stale', 9)]));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('preview-stale')), findsNothing);
+      expect(find.byKey(const ValueKey('preview-session-new')), findsOneWidget);
     },
   );
 }

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -12,7 +13,9 @@ import '../saved_photo.dart';
 import 'camera_thumbnail.dart';
 import 'format_filter_row.dart';
 import 'gallery_controller.dart';
+import 'gallery_selection_bar.dart';
 import 'preview_import_result.dart';
+import 'preview_service.dart';
 import 'thumbnail_repository.dart';
 
 class PhotoPreviewScreen extends StatefulWidget {
@@ -21,6 +24,9 @@ class PhotoPreviewScreen extends StatefulWidget {
     required this.controller,
     required this.thumbnails,
     this.rawPreviews,
+    this.previews,
+    this.loadCurrentPreview,
+    this.onCurrentChanged,
     this.isDemo = true,
     this.onImport,
     this.readSavedPhoto,
@@ -30,6 +36,18 @@ class PhotoPreviewScreen extends StatefulWidget {
   final GalleryController controller;
   final ThumbnailRepository thumbnails;
   final RawPreviewSource? rawPreviews;
+
+  /// Shared service used for synchronous cache hits and default loading.
+  final PreviewService? previews;
+
+  /// Optional scheduler entry point. It receives the file that is currently
+  /// being requested, including nearby files prefetched ahead of a swipe, and
+  /// must resolve to a preview for the same file version.
+  final Future<PreviewImage?> Function(CameraFile)? loadCurrentPreview;
+
+  /// Reports every member the viewer makes current, including a fallback after
+  /// the previous file disappears from the camera.
+  final ValueChanged<CameraFile>? onCurrentChanged;
   final bool isDemo;
   final Future<PreviewImportResult> Function(List<CameraFile>)? onImport;
   final Future<Uint8List> Function(String path)? readSavedPhoto;
@@ -40,6 +58,7 @@ class PhotoPreviewScreen extends StatefulWidget {
 
 class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
   static const _viewerBackground = Color(0xFF15181B);
+  static const int _previewWarnMs = 2500;
 
   late final PageController _pageController;
   late List<GalleryEntry> _entries;
@@ -48,14 +67,28 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
   final _zoom = TransformationController();
   bool _zoomed = false;
 
-  RawPreview? _rawPreview;
-  bool _rawPreviewLoading = false;
+  late final PreviewService _previews;
+  bool _previewLoading = false;
+  String? _loadedVersion;
   int _previewGeneration = 0;
+  ValueChanged<PreviewOrigin>? _firstFrame;
+  int _prefetchGeneration = 0;
+  bool _prefetchRunning = false;
+  final _prefetchQueue = <CameraFile>[];
+  final _previewCache = <String, PreviewImage>{};
   final Map<String, _MemberSaveState> _saveStates = {};
 
   @override
   void initState() {
     super.initState();
+    _previews =
+        widget.previews ??
+        PreviewService(
+          thumbnails: widget.thumbnails,
+          pairedRawFor: widget.controller.pairedRawFor,
+          cameraId: widget.controller.cameraId,
+          rawPreviews: widget.rawPreviews,
+        );
     _zoom.addListener(_zoomChanged);
     _memberId = widget.entry.representative.id;
     _entries = widget.controller.visibleEntries;
@@ -71,6 +104,7 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
   @override
   void dispose() {
     widget.controller.removeListener(_syncEntries);
+    if (widget.previews == null) _previews.dispose();
     _pageController.dispose();
     _zoom.dispose();
     super.dispose();
@@ -88,25 +122,51 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
   void _syncEntries() {
     final entries = widget.controller.visibleEntries;
     if (identical(entries, _entries)) return;
+    final previous = _memberId;
     final wasEmpty = _entries.isEmpty;
-    final previousIndex = _currentIndex;
+    final index = _currentIndex;
     setState(() {
       _entries = entries;
-      _currentIndex = _indexOfMember();
+      if (entries.isEmpty) return;
+      final memberIndex = entries.indexWhere(
+        (entry) => entry.members.any((member) => member.id == _memberId),
+      );
+      if (memberIndex >= 0) {
+        _currentIndex = memberIndex;
+        if (!_currentEntry.members.any((member) => member.id == _memberId)) {
+          _memberId = _currentEntry.representative.id;
+        }
+      } else {
+        _currentIndex = index.clamp(0, entries.length - 1);
+        _memberId = _currentEntry.representative.id;
+      }
     });
+    final liveIds = {
+      for (final entry in entries)
+        for (final member in entry.members) member.id,
+    };
+    _previewCache.removeWhere((id, _) => !liveIds.contains(id));
     if (entries.isEmpty) {
       _previewGeneration++;
+      _prefetchGeneration++;
+      _prefetchQueue.clear();
+      _previewLoading = false;
       return;
     }
     final file = _currentFile;
-    if (wasEmpty || file.id != _memberId) _loadPreview(file);
+    if (wasEmpty ||
+        file.id != previous ||
+        _previews.versionFor(file) != _loadedVersion) {
+      _loadPreview(file);
+    }
+    final moved = _currentIndex != index;
     if (wasEmpty) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted && _pageController.hasClients) {
           _pageController.jumpToPage(_currentIndex);
         }
       });
-    } else if (_currentIndex != previousIndex && _pageController.hasClients) {
+    } else if (moved && _pageController.hasClients) {
       _pageController.jumpToPage(_currentIndex);
     }
   }
@@ -123,6 +183,7 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
 
   Future<void> _loadPreview(CameraFile file) async {
     _zoom.value = Matrix4.identity();
+    final watch = Stopwatch()..start();
     final diagnostic = DiagnosticContext(
       operationId: DiagnosticIds.create('preview'),
     );
@@ -134,63 +195,73 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
           fields: {
             'file_id': file.id,
             'file_format': file.format.name,
-            'quality': 'thumbnail',
+            'quality': 'compressed',
           },
         ),
       ),
     );
-    final thumbnail = widget.thumbnails.loadForPreview(file);
     final generation = ++_previewGeneration;
+    assert(() {
+      _firstFrame = (origin) {
+        if (!mounted ||
+            generation != _previewGeneration ||
+            _firstFrame == null) {
+          return;
+        }
+        _firstFrame = null;
+        assert(
+          devLog(
+            () => DiagnosticEvent(
+              event: DiagnosticEvents.previewStage,
+              context: diagnostic,
+              fields: {
+                'file_id': file.id,
+                'stage': 'first_frame',
+                'source': origin.name,
+                'elapsed_ms': watch.elapsedMilliseconds,
+              },
+            ),
+            verboseOnly: true,
+          ),
+        );
+      };
+      return true;
+    }());
+    final cached = _previewFor(file);
     setState(() {
       _memberId = file.id;
-      _rawPreview = null;
-      _rawPreviewLoading =
-          file.format == CameraFileFormat.raw && widget.rawPreviews != null;
+      _previewLoading = cached == null;
+      _loadedVersion = _previews.versionFor(file);
     });
-    final thumbnailBytes = await thumbnail;
-    if (!mounted || generation != _previewGeneration) return;
-    if (!_rawPreviewLoading) {
-      assert(
-        devLog(
-          () => DiagnosticEvent(
-            event: thumbnailBytes == null
-                ? DiagnosticEvents.previewFailed
-                : DiagnosticEvents.previewLoaded,
-            status: thumbnailBytes == null
-                ? DiagnosticStatus.error
-                : DiagnosticStatus.ok,
-            level: thumbnailBytes == null
-                ? DiagnosticLogLevel.warning
-                : DiagnosticLogLevel.info,
-            context: diagnostic,
-            fields: {
-              'file_id': file.id,
-              'file_format': file.format.name,
-              'quality': 'thumbnail',
-              if (thumbnailBytes != null) 'bytes': thumbnailBytes.lengthInBytes,
-            },
-          ),
-          verboseOnly: true,
-        ),
-      );
-      return;
-    }
-    RawPreview? preview;
+    widget.onCurrentChanged?.call(file);
+    _prefetchGeneration++;
+    _prefetchQueue.clear();
+    PreviewImage? preview;
     Object? previewError;
     StackTrace? previewStack;
     try {
-      preview = await widget.rawPreviews!.loadRawPreview(file);
+      preview =
+          cached ??
+          await _requestPreview(
+            file,
+            priority: PreviewPriority.current,
+            isNeeded: () => mounted && generation == _previewGeneration,
+          );
     } catch (error, stack) {
       previewError = error;
       previewStack = stack;
-      // A failed optional preview must not block the cached thumbnail or import.
     }
     if (!mounted || generation != _previewGeneration) return;
+    if (preview?.version != _previews.versionFor(file)) preview = null;
+    final resolved = preview;
+    if (resolved != null) _storePreview(file, resolved);
     setState(() {
-      _rawPreview = preview?.bytes.isNotEmpty == true ? preview : null;
-      _rawPreviewLoading = false;
+      _previewLoading = false;
     });
-    final loaded = preview?.bytes.isNotEmpty == true;
+    _scheduleNearbyPreviews();
+    final loaded = resolved != null;
+    final elapsedMs = watch.elapsedMilliseconds;
+    final slow = elapsedMs > _previewWarnMs;
     assert(
       devLog(
         () => DiagnosticEvent(
@@ -198,25 +269,156 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
               ? DiagnosticEvents.previewLoaded
               : DiagnosticEvents.previewFailed,
           status: loaded ? DiagnosticStatus.ok : DiagnosticStatus.error,
-          level: loaded ? DiagnosticLogLevel.info : DiagnosticLogLevel.warning,
+          level: loaded
+              ? slow
+                    ? DiagnosticLogLevel.warning
+                    : DiagnosticLogLevel.info
+              : DiagnosticLogLevel.warning,
           context: diagnostic,
           fields: {
             'file_id': file.id,
             'file_format': file.format.name,
-            'quality': preview?.quality.name ?? 'thumbnail',
-            if (preview != null) 'bytes': preview.bytes.lengthInBytes,
+            'quality': resolved?.quality.name ?? 'thumbnail',
+            'elapsed_ms': elapsedMs,
+            'cached': cached != null,
+            if (slow) ...{'slow': true, 'threshold_ms': _previewWarnMs},
+            if (resolved != null) ...{
+              'bytes': resolved.bytes.lengthInBytes,
+              'source': resolved.source.name,
+              'image_width': resolved.width,
+              'image_height': resolved.height,
+            },
           },
           error: previewError == null
               ? null
               : DiagnosticError.from(
                   previewError,
                   previewStack,
-                  stage: 'raw_preview',
+                  stage: 'preview',
                 ),
         ),
         verboseOnly: true,
       ),
     );
+  }
+
+  Future<PreviewImage?> _requestPreview(
+    CameraFile file, {
+    required PreviewPriority priority,
+    required bool Function() isNeeded,
+  }) =>
+      widget.loadCurrentPreview?.call(file) ??
+      _previews.loadPreview(file, priority: priority, isNeeded: isNeeded);
+
+  void _storePreview(CameraFile file, PreviewImage preview) {
+    _previewCache.remove(file.id);
+    _previewCache[file.id] = preview;
+    while (_previewCache.length > 16) {
+      _previewCache.remove(_previewCache.keys.first);
+    }
+  }
+
+  PreviewImage? _previewFor(CameraFile file) {
+    final version = _previews.versionFor(file);
+    final cached = _previewCache[file.id];
+    if (cached != null) {
+      if (cached.version == version) return cached;
+      _previewCache.remove(file.id);
+    }
+    final shared = _previews.cached(file);
+    if (shared != null) _storePreview(file, shared);
+    return shared;
+  }
+
+  void _forgetPreview(CameraFile file) {
+    _previewCache.remove(file.id);
+    _previews.invalidate(file);
+  }
+
+  /// Keeps at most the current photo and three neighbours on either side.
+  void _scheduleNearbyPreviews() {
+    if (!mounted || _entries.isEmpty) return;
+    _prefetchQueue
+      ..clear()
+      ..addAll(_nearbyFiles());
+    _startNearbyPreviews();
+  }
+
+  void _startNearbyPreviews() {
+    if (!mounted || _prefetchRunning || _prefetchQueue.isEmpty) return;
+    _prefetchRunning = true;
+    unawaited(_runNearbyPreviews());
+  }
+
+  Iterable<CameraFile> _nearbyFiles() sync* {
+    final seen = <String>{_currentFile.id};
+    for (var distance = 1; distance <= 3; distance++) {
+      for (final index in [
+        _currentIndex - distance,
+        _currentIndex + distance,
+      ]) {
+        if (index < 0 || index >= _entries.length) continue;
+        final file = _entries[index].representative;
+        if (seen.add(file.id)) yield file;
+      }
+    }
+  }
+
+  Future<void> _runNearbyPreviews() async {
+    try {
+      while (mounted) {
+        if (_prefetchQueue.isEmpty) break;
+        final generation = _prefetchGeneration;
+        final file = _prefetchQueue.removeAt(0);
+        final watch = Stopwatch()..start();
+        var result = 'miss';
+        final cached = _previewFor(file) != null;
+        if (cached) result = 'cache_hit';
+        try {
+          if (!cached) {
+            final preview = await _requestPreview(
+              file,
+              priority: PreviewPriority.nearby,
+              isNeeded: () => mounted && generation == _prefetchGeneration,
+            );
+            if (!mounted) return;
+            if (generation == _prefetchGeneration &&
+                preview != null &&
+                preview.version == _previews.versionFor(file)) {
+              _storePreview(file, preview);
+              setState(() {});
+              result = 'hit';
+            } else {
+              result = 'stale';
+            }
+          }
+        } catch (_) {
+          // Nearby prefetch is best effort; the visible photo keeps priority.
+          result = 'error';
+        }
+        final elapsedMs = watch.elapsedMilliseconds;
+        assert(
+          devLog(
+            () => DiagnosticEvent(
+              event: DiagnosticEvents.previewPrefetch,
+              context: widget.thumbnails.diagnostic,
+              fields: {
+                'file_id': file.id,
+                'prefetched': true,
+                'cached': cached,
+                'result': result,
+                'elapsed_ms': elapsedMs,
+                'prefetch_count': _prefetchQueue.length,
+              },
+            ),
+            verboseOnly: true,
+          ),
+        );
+      }
+    } finally {
+      _prefetchRunning = false;
+      if (mounted && _prefetchQueue.isNotEmpty) _startNearbyPreviews();
+    }
   }
 
   void _onPageChanged(int index) {
@@ -226,12 +428,48 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
   }
 
   void _goTo(int index) {
-    if (index < 0 || index >= _entries.length) return;
+    if (_zoomed || index < 0 || index >= _entries.length) return;
     _pageController.animateToPage(
       index,
       duration: const Duration(milliseconds: 220),
       curve: Curves.easeInOut,
     );
+  }
+
+  int? _dateTarget({required bool previous}) {
+    if (_entries.isEmpty) return null;
+    final date = _dateKeyAt(_currentIndex);
+    if (previous) {
+      for (var index = _currentIndex - 1; index >= 0; index--) {
+        if (_dateKeyAt(index) != date) {
+          while (index > 0 && _dateKeyAt(index - 1) == _dateKeyAt(index)) {
+            index--;
+          }
+          return index;
+        }
+      }
+      return null;
+    }
+    for (var index = _currentIndex + 1; index < _entries.length; index++) {
+      if (_dateKeyAt(index) != date) return index;
+    }
+    return null;
+  }
+
+  String _dateKeyAt(int index) =>
+      cameraDateKey(_entries[index].members.first) ?? 'unknown';
+
+  void _goToDate({required bool previous}) {
+    if (_zoomed) return;
+    final target = _dateTarget(previous: previous);
+    if (target != null) _goTo(target);
+  }
+
+  void _onVerticalDragEnd(DragEndDetails details) {
+    if (_zoomed) return;
+    final velocity = details.primaryVelocity ?? 0;
+    if (velocity.abs() < 250) return;
+    _goToDate(previous: velocity > 0);
   }
 
   void _toggleZoom(Size size) {
@@ -241,7 +479,7 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
             ..setTranslationRaw(-size.width / 2, -size.height / 2, 0));
   }
 
-  Widget _image(CameraFile file) {
+  Widget _image(CameraFile file, {PreviewImage? preview}) {
     final state = _saveStates[file.id];
     final saved = state?.path;
     if (_isViewable(file) &&
@@ -251,33 +489,61 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
         key: ValueKey(file.id),
         path: saved,
         read: widget.readSavedPhoto,
-        fallback: _fallbackImage(file),
+        fallback: _fallbackImage(file, preview ?? _previewFor(file)),
       );
     }
-    return _fallbackImage(file);
+    return _fallbackImage(file, preview ?? _previewFor(file));
   }
 
-  Widget _thumbnail(CameraFile file) => CameraThumbnail(
-    file: file,
-    repository: widget.thumbnails,
-    darkBackground: true,
-  );
+  Widget _thumbnail(CameraFile file) {
+    final report = file.id == _memberId ? _firstFrame : null;
+    return CameraThumbnail(
+      file: file,
+      repository: widget.thumbnails,
+      darkBackground: true,
+      compact: _previewLoading && file.id == _memberId,
+      onVisibleFrame: report == null
+          ? null
+          : (_) => report(PreviewOrigin.thumbnail),
+    );
+  }
 
-  Widget _fallbackImage(CameraFile file) {
+  Widget _fallbackImage(CameraFile file, PreviewImage? preview) {
     final thumbnail = _thumbnail(file);
-    final preview = _rawPreview;
-    if (preview == null) return thumbnail;
+    if (preview == null || preview.source == PreviewOrigin.thumbnail) {
+      return thumbnail;
+    }
+    final label = switch (preview.quality) {
+      PreviewQuality.embeddedPreview => '内嵌预览',
+      PreviewQuality.compressed => '压缩预览',
+      PreviewQuality.thumbnail => '缩略图',
+    };
+    final report = file.id == _memberId ? _firstFrame : null;
     return Image.memory(
       preview.bytes,
-      key: const ValueKey('raw-preview-image'),
+      key: file.format == CameraFileFormat.raw
+          ? const ValueKey('raw-preview-image')
+          : const ValueKey('compressed-preview-image'),
       fit: BoxFit.contain,
-      semanticLabel: preview.quality == RawPreviewQuality.embeddedPreview
-          ? '${file.name} 内嵌预览'
-          : '${file.name} 缩略图',
+      semanticLabel: '${file.name} $label',
+      frameBuilder: (context, child, frame, _) {
+        if (frame == null && widget.thumbnails.stateFor(file).bytes != null) {
+          return thumbnail;
+        }
+        if (frame != null && report != null) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (context.mounted && ModalRoute.isCurrentOf(context) == true) {
+              report(preview.source);
+            }
+          });
+        }
+        return child;
+      },
       errorBuilder: (_, _, _) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted && identical(_rawPreview, preview)) {
-            setState(() => _rawPreview = null);
+          if (mounted && identical(_previewFor(file), preview)) {
+            setState(() => _forgetPreview(file));
+            widget.thumbnails.loadForPreview(file);
           }
         });
         return thumbnail;
@@ -304,7 +570,16 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
     }
     setState(() {});
     try {
+      final selection = widget.controller.selection;
       final result = await widget.onImport!(members);
+      selection.removeImported(
+        members.where(
+          (file) =>
+              result.completed.containsKey(file.id) ||
+              (result.queued.contains(file.id) &&
+                  !result.failed.containsKey(file.id)),
+        ),
+      );
       if (!mounted) return;
       _applyImportResult(members, result);
     } catch (error) {
@@ -335,23 +610,29 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
           ..status = _SaveStatus.failed
           ..path = null
           ..error = result.failed[file.id];
-      } else {
+      } else if (result.queued.contains(file.id)) {
         state
           ..status = _SaveStatus.queued
           ..error = null;
+      } else {
+        state.status = _SaveStatus.idle;
       }
     }
   }
 
   String _qualityLabel(CameraFile file) {
-    if (file.format != CameraFileFormat.raw) return '缩略图预览';
-    if (_rawPreview != null) {
-      return switch (_rawPreview!.quality) {
-        RawPreviewQuality.embeddedPreview => '内嵌预览 · 非 RAW 原图',
-        RawPreviewQuality.thumbnail => '缩略图预览 · 画质有限',
+    final raw = file.format == CameraFileFormat.raw;
+    final preview = _previewFor(file);
+    if (preview?.source == PreviewOrigin.pairedRaw) return '同拍 RAW 内嵌预览';
+    if (preview != null) {
+      return switch (preview.quality) {
+        PreviewQuality.embeddedPreview => raw ? '内嵌预览 · 非 RAW 原图' : '内嵌预览',
+        PreviewQuality.compressed => '压缩预览',
+        PreviewQuality.thumbnail => raw ? '缩略图预览 · 画质有限' : '缩略图预览',
       };
     }
-    if (_rawPreviewLoading) return '正在获取相机预览';
+    if (_previewLoading) return '正在获取相机预览';
+    if (!raw) return '缩略图预览';
     final thumbnail = widget.thumbnails.stateFor(file);
     if (thumbnail.status == ThumbnailStatus.unavailable ||
         thumbnail.status == ThumbnailStatus.error) {
@@ -395,15 +676,21 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
   }
 
   Widget _page(int index) {
+    final file = index == _currentIndex
+        ? _currentFile
+        : _entries[index].representative;
+    final preview = _previewFor(file);
     if (index != _currentIndex) {
-      return _thumbnail(_entries[index].representative);
+      return preview == null
+          ? _thumbnail(file)
+          : _image(file, preview: preview);
     }
-    final file = _currentFile;
     return InteractiveViewer(
       key: ValueKey(file.id),
       transformationController: _zoom,
       maxScale: 4,
-      child: SizedBox.expand(child: _image(file)),
+      panEnabled: _zoomed,
+      child: SizedBox.expand(child: _image(file, preview: preview)),
     );
   }
 
@@ -427,17 +714,23 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
   }
 
   Widget _viewer(BuildContext context, BoxConstraints constraints) {
+    final hasPreviousDate = _dateTarget(previous: true) != null;
+    final hasNextDate = _dateTarget(previous: false) != null;
     return Stack(
       children: [
         Positioned.fill(
-          child: PageView.builder(
-            controller: _pageController,
-            physics: _zoomed
-                ? const NeverScrollableScrollPhysics()
-                : const ClampingScrollPhysics(),
-            itemCount: _entries.length,
-            onPageChanged: _onPageChanged,
-            itemBuilder: (context, index) => _page(index),
+          child: GestureDetector(
+            behavior: HitTestBehavior.translucent,
+            onVerticalDragEnd: _zoomed ? null : _onVerticalDragEnd,
+            child: PageView.builder(
+              controller: _pageController,
+              physics: _zoomed
+                  ? const NeverScrollableScrollPhysics()
+                  : const ClampingScrollPhysics(),
+              itemCount: _entries.length,
+              onPageChanged: _onPageChanged,
+              itemBuilder: (context, index) => _page(index),
+            ),
           ),
         ),
         Align(
@@ -457,8 +750,29 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
             ),
           ),
         ),
-        if (_currentIndex > 0) _edgeButton(previous: true),
-        if (_currentIndex < _entries.length - 1) _edgeButton(previous: false),
+        if (!_zoomed && _currentIndex > 0) _edgeButton(previous: true),
+        if (!_zoomed && _currentIndex < _entries.length - 1)
+          _edgeButton(previous: false),
+        if (!_zoomed && (hasPreviousDate || hasNextDate))
+          Align(
+            alignment: Alignment.bottomLeft,
+            child: Padding(
+              padding: const EdgeInsets.only(left: 13, bottom: 13),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (hasPreviousDate)
+                    _dateButton(previous: true, icon: Icons.keyboard_arrow_up),
+                  if (hasPreviousDate && hasNextDate) const SizedBox(height: 8),
+                  if (hasNextDate)
+                    _dateButton(
+                      previous: false,
+                      icon: Icons.keyboard_arrow_down,
+                    ),
+                ],
+              ),
+            ),
+          ),
         Positioned(
           right: 13,
           bottom: 13,
@@ -475,6 +789,20 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
           ),
         ),
       ],
+    );
+  }
+
+  Widget _dateButton({required bool previous, required IconData icon}) {
+    return IconButton(
+      tooltip: previous ? '上一个拍摄日期' : '下一个拍摄日期',
+      onPressed: () => _goToDate(previous: previous),
+      style: IconButton.styleFrom(
+        minimumSize: const Size.square(44),
+        backgroundColor: Colors.black45,
+        foregroundColor: Colors.white,
+        side: const BorderSide(color: Colors.white30),
+      ),
+      icon: Icon(icon, size: 20),
     );
   }
 
@@ -663,6 +991,10 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
         top: false,
         bottom: false,
         child: LayoutBuilder(builder: _body),
+      ),
+      bottomNavigationBar: GallerySelectionSummary(
+        selection: widget.controller.selection,
+        entry: _entries.isEmpty ? null : _currentEntry,
       ),
     );
   }

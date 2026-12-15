@@ -25,12 +25,13 @@
 - 解析相机屏幕上显示的二维码，支持 Sony `W1:S:<prefix>:C:<name>:P:<password>:` 与标准 `WIFI:` 两种格式。
 - 从 Sony 负载推导 `DIRECT-<prefix>:<name>` 形式的 SSID，区分 WPA 与开放网络，并正确处理 `\;` 等转义。
 - 得到 SSID/密码后调用平台能力加入相机 Wi-Fi（Android 用 `WifiNetworkSpecifier`；iOS/macOS 无自动加入 API，退回手动连接提示），随后进入 SSDP 发现。
-- 二维码中的 Wi-Fi 密码不落盘、不写日志，只作为一次性参数传给平台。
+- 扫码连接成功并核实相机身份后，CamPort 将重连凭据交给[系统凭证库](../adr/0002-credential-store-for-reconnect.md)。普通配置和日志不保存密码或二维码原文。无法核实身份或保存失败时，下次可能需要重新扫码。
 
 ## PTP/IP 连接
 
-- 建立命令连接和数据连接，完成握手后才发送命令。
-- 先按 PTP 标准会话尝试读取存储卡；若机型需要 Sony `SDIO_*` 内容传输扩展，再使用 Sony 专属协商。零存储返回会与 PC Remote、协议错误区分显示。
+- 建立命令/数据通道和事件通道，完成握手后才发送命令。
+- `GetDeviceInfo (0x1001)` 返回本次会话声明的操作。支持 `OpenSession (0x1002)` 时，先开标准会话并调用 `GetStorageIDs (0x1004)`。第一代 ZV-E10 固件 `2.02` 实测 `session.ready` 中 `contents=false`、`storage_count=1`，此时已能浏览卡内文件。
+- 标准路径没有可用存储且存在 Sony 内容传输线索时，再尝试[内容会话协商](../research/sony-ptpip-protocol.md#内容会话协商)。`GetStorageIDs` 成功但列表为空，说明相机响应了命令，下一步应核对会话模式和卡的可见性。强制改用内容会话能否改善预览仍待验证。
 - 校验会话、GUID、事务 ID、长度、phase 和 EndData。
 - 命令串行执行；`tid=0` 不消耗从 1 开始的默认事务 ID。
 - 设置 I/O 进展等待和 `sink.flush` 上限超时、可选保活间隔、最大包大小。
@@ -40,22 +41,47 @@
 ## 对象枚举与元数据
 
 - 通过 ObjectInfo 获取文件名、格式、大小和可用拍摄时间等元数据。
-- 目录分页读取，首页只读本页，避免一次拉取整卡元数据。
+- 日历只读文件元信息，按拍摄日期统计物理文件。同拍 RAW 和 JPEG 各计一次，即使图库将它们合并显示。`GetObjectHandles` 返回的对象还可能包含目录，不能直接用作文件数。
+- 首扫默认先报告 8 个文件，再继续分批更新。返回日历或扫描重试时，保留已显示的较完整结果。已有[完整快照](../adr/0004-cached-metadata-snapshot.md)时，后台校准成功后再替换，只有完整结果能确认文件已删除。
+- ZV-E10 真机已确认 `GetObjectHandles (0x1007)` 会返回 association（目录）句柄，媒体句柄跨会话稳定。快照以已核实的相机序列号加存储信息指纹为键（空卷标不可靠）；复用快照时只对新增句柄调用 `GetObjectInfo (0x1008)`，目录句柄描述后跳过。同一句柄内容被替换且句柄与存储指纹未变时，当前只能靠手动完整刷新检测。
 - 用稳定的存储信息哈希构建缩略图缓存键，避免错配缓存。
-- 竖拍方向来自原片 EXIF `orientation (0x0112)`：分页扫描时对每页 RAW/JPEG 各读取 8 KiB 头部（Sony `0x9211`，退回标准 `0x101B`），批量解析并按文件缓存。ObjectInfo 的宽高与标准对象属性都不包含方向。
+- 分页扫描只取文件元信息。展示时按需解析并缓存[拍摄方向](../research/sony-ptpip-protocol.md#拍摄方向)，不根据 ObjectInfo 宽高猜测。
 
 ## 缩略图
 
 - 使用 `GetThumb` 按需请求。
 - 只解码 JPEG/PNG 缩略图，限制头部像素尺寸；RAW 不作为缩略图解码。
-- ZV-E10 实测 `GetThumb` 返回约 160×120、无 EXIF 的 JPEG，因此缩略图本身没有方向；显示时套用预取到的原片方向，只在转码时归正一次。
-- 原图预览在用户明确载入或导入时才请求，不使用原图生成图库缩略图。
+- ZV-E10 实测 `GetThumb` 返回约 160×120、无 EXIF 的 JPEG，转码时按原片方向归正一次。
+- 磁盘缩略图缓存带版本（当前 `thumbnail-v3`）；方向修复后旧版本中未归正的缩略图会被淘汰，重载时重新归正。
+- 竖拍样本的 `ObjectInfo` 仍为 6000×4000，`0xDCD3` 是位深。需要时读取原片开头 8 KiB 的 EXIF `0x0112`。解码器已经处理过方向的 JPEG 直接显示，避免重复旋转。
+
+## 单图预览与分段读取
+
+打开单图时先查预览缓存和已导入、版本匹配的本地 JPEG。远端来源由适配器能力决定。浏览时禁止为了生成预览自动下载完整 JPEG 或 RAW。当前内嵌预览累计读取上限为 `min(2 MiB, 文件字节数 ÷ 4)`，从头重读的部分也消耗预算。纯 JPEG 的 `PreviewMethod.cameraJpeg` 走同一预览服务；相机侧压缩预览不计入前缀读取预算，但单次响应仍受 `maxBytes` 限制。
+
+以下结果限于第一代 ZV-E10、固件 `2.02`、Android 普通 PTP 会话。每次重连都要重新核对能力。
+
+| 操作 | 本次观测 | 排查要点 |
+| --- | --- | --- |
+| `GetThumb (0x100A)` | 约 160×120 的 JPEG | 可先展示。单图加载成功也可能只得到这张缩略图 |
+| `GetObjectPropsSupported (0x9801)` / `GetObjectPropValue (0x9803)` | ZV-E10 对 JPEG 格式 `0x3801` 支持 `0xD8B0`；按 `[handle, 0xD8B0]` 返回相机生成的 1616×1080 JPEG | 标准 PTP 操作查询 Sony 属性；15/15 纯 JPEG 样本可解码。适配器连接时探测该能力，校验 4 字节小端长度与 JPEG 后返回预览 |
+| Sony `0x9211` | 偏移 0 可读。部分非零偏移请求返回与文件头相同的字节 | 请求参数为 `[handle, offsetLow, offsetHigh, count]`。除长度外还要核对内容，重复头只影响本次预览的偏移读取 |
+| `GetPartialObject (0x101B)` | 对上述样本改用 `[handle, offset, count]`，非零偏移返回 `0x2009` | 先核验对象版本和偏移 0 的可读性，单次分段失败不足以判定文件已删除 |
+| `0x9219`、`0x1022`、`0x923E` | 本次 `GetDeviceInfo` 均未声明 | 不能据其他机型的抓包启用这些命令 |
+| `GetObject (0x1009)` | 已声明，可以请求整个对象 | 仅供用户明确请求原片的流程使用，预览失败时回退缩略图 |
+
+**纯 JPEG 端到端实测（2026-12-15，debug 构建）。** `DSC05688.JPG` 冷加载 `source=cameraJpeg`、1080×1616、`elapsed_ms=969`（`0x9803` 命令约 540 ms，响应约 932,293 字节）；`DSC03478.JPG`（orientation 6）冷加载 1080×1616、方向正确、`elapsed_ms=766`；`DSC03477.JPG`（orientation 1）缓存/预取命中 `elapsed_ms=0`、`first_frame=18 ms`。冷加载没有请求 `GetObject 0x1009`、`0x9211`、`0x9219` 或 `0x101B`。
+
+**有同拍 RAW 时**，在已扫描的文件元信息中按相机、存储、目录、忽略大小写的文件名主干和准确拍摄时间查找唯一匹配。即使只筛选 JPEG 也不额外扫描。双方版本有效时，从 RAW 的 TIFF 目录定位内嵌 JPEG，按 RAW 的读取预算取图并归正方向。切换同拍 JPEG 和 RAW 共享同一份内嵌图。借用失败时保留 JPEG 的缩略图，不能把 RAW 缺失当成 JPEG 已删除。
+
+**只有 JPEG 时**，由会话适配器提供读取能力，上层只请求 `PreviewMethod.cameraJpeg`。ZV-E10 已真机验证并对接：连接时查询 JPEG 格式的 `0x9801` 确认支持 `0xD8B0`，再用 `0x9803` 取回相机生成的 1616×1080 压缩 JPEG 并归正方向，无需原片下载。不支持该属性、超出预算或响应损坏时回退缩略图，不自动 `GetObject`。对支持随机读取的其他设备，可继续按 APP2 MPF 索引取第二图；只能在偏移 0 读取的设备（包括本次 ZV-E10 普通会话）不要扩读尾部。三张实测 JPEG 的第二图虽均小于 2 MiB，但都在 13–20 MB 原片尾部，普通会话的非零偏移会重复返回文件头。详见[纯 JPEG 真机记录](../research/zve10-jpeg-only.md)和[样片偏移与配对验证](Compatibility-and-Validation#单图预览实测)。
+
+[Sony ZV-E10 帮助指南](https://helpguide.sony.net/ilc/2070/v1/zh-cn/contents/TP1000432932.html)中的「2M」是相机端发送影像的尺寸选项，官方文档未说明第三方可按文件请求该设置。本次实测的 `0xD8B0` 属性返回 1616×1080 压缩 JPEG，是独立验证的对象属性路径，不直接等同于官方 2M。CamPort 的 `2 MiB` 是读取字节预算，两者没有换算关系。
 
 ## 原片下载
 
 - 先 `describeFile` 再用 `expectFile` 校验源版本和预期长度。
-- 优先使用相机在 `GetDeviceInfo` 中实际报告的 Sony 分块读取：ZV-E10 / Creators' App 为 `SDIO_GetPartialLargeObject (0x9219)`，旧 IEM 固件为 `0x9211`，参数都是对象句柄、低位偏移、高位偏移、单块不超过 1 MiB。
-- 退回标准 `GetPartialObject (0x101b)` 或 `GetObject (0x1009)`；不符合期望字节数时回滚到已提交进度。
+- 根据当前会话声明的能力选择[分块读取](../research/sony-ptpip-protocol.md#分块读取)操作，单块不超过 1 MiB。字节数不符合预期时回滚到已提交进度。
 - 仅支持 `GetObject` 的相机重头下载，不声称支持断点续传。
 - 下载过程进行字节计数与校验，成功校验后才发布最终文件。
 

@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 
 import '../../domain/models/camera_file.dart';
 import '../../domain/ports/camera_adapter.dart';
+import '../../domain/ports/camera_metadata_source.dart';
 import '../../domain/ports/versioned_thumbnail_source.dart';
 import '../../data/local/thumbnail_disk_cache.dart';
 import '../../data/dev_log.dart';
@@ -23,12 +24,14 @@ final class ThumbnailState {
 typedef _ThumbnailKey = (String, String, String?, int, DateTime?);
 
 final class _Request {
-  _Request(this.key, this.file, {this.preview = false});
+  _Request(this.key, this.file);
 
   final _ThumbnailKey key;
   final CameraFile file;
   final result = Completer<Uint8List?>();
-  bool preview;
+  final totalWatch = Stopwatch()..start();
+  final viewers = <bool Function()>[];
+  bool get preview => viewers.any((needed) => needed());
 }
 
 /// Schedules encoded thumbnails only, with preview > visible > prefetch priority.
@@ -60,6 +63,7 @@ class ThumbnailRepository extends ChangeNotifier {
     this.maxMemoryBytes = 32 * 1024 * 1024,
     this.diskCache,
     this.diagnostic = const DiagnosticContext(),
+    this.onFileMissing,
   }) {
     if (maxConcurrent != 1 && maxConcurrent != 2) {
       throw ArgumentError.value(
@@ -78,6 +82,8 @@ class ThumbnailRepository extends ChangeNotifier {
   }
 
   static const int maxEntryBytes = 2 * 1024 * 1024;
+  static const int _slowThresholdMs = 1500;
+  static const int _queueDepthThreshold = 8;
   static const _idle = ThumbnailState(status: ThumbnailStatus.idle);
   static const _queued = ThumbnailState(status: ThumbnailStatus.queued);
   static const _loading = ThumbnailState(status: ThumbnailStatus.loading);
@@ -91,6 +97,7 @@ class ThumbnailRepository extends ChangeNotifier {
   final int maxMemoryBytes;
   final ThumbnailDiskCache? diskCache;
   final DiagnosticContext diagnostic;
+  final ValueChanged<CameraFile>? onFileMissing;
   final _bypassDisk = <_ThumbnailKey>{};
 
   final _cache = <_ThumbnailKey, Uint8List>{};
@@ -110,6 +117,33 @@ class ThumbnailRepository extends ChangeNotifier {
 
   _ThumbnailKey _key(CameraFile file) =>
       (namespace, file.id, file.thumbnailKey, file.byteLength, file.capturedAt);
+
+  bool get _scanActive {
+    final source = adapter;
+    return source is CameraMetadataActivity &&
+        (source as CameraMetadataActivity).metadataScanActive;
+  }
+
+  ({int ready, int failed, int unavailable}) get _visibleHealth {
+    var ready = 0;
+    var failed = 0;
+    var unavailable = 0;
+    for (final key in _visible.keys) {
+      if (_cache.containsKey(key)) {
+        ready++;
+        continue;
+      }
+      switch (_terminal[key]?.status) {
+        case ThumbnailStatus.error:
+          failed++;
+        case ThumbnailStatus.unavailable:
+          unavailable++;
+        default:
+          break;
+      }
+    }
+    return (ready: ready, failed: failed, unavailable: unavailable);
+  }
 
   /// Reads synchronously without requesting data. Cache hits refresh LRU order.
   /// Bytes are immutable, owned copies of the adapter's encoded thumbnail.
@@ -137,29 +171,60 @@ class ThumbnailRepository extends ChangeNotifier {
       for (final file in prefetch)
         if (!_visible.containsKey(_key(file))) _key(file): file,
     };
-    for (final request in _queue.values.toList()) {
-      if (!request.preview && !_observed(request.key)) {
-        _queue.remove(request.key);
-        request.result.complete(null);
-        _changed();
-      }
-    }
     for (final file in [..._visible.values, ..._prefetch.values]) {
       _enqueue(file);
     }
     _pump();
+    final health = _visibleHealth;
+    final allFailed =
+        _visible.isNotEmpty &&
+        health.ready == 0 &&
+        health.failed + health.unavailable == _visible.length;
+    final queueSlow = _queue.length > _queueDepthThreshold;
+    assert(
+      devLog(
+        () => DiagnosticEvent(
+          event: DiagnosticEvents.thumbnailViewport,
+          level: queueSlow || allFailed
+              ? DiagnosticLogLevel.warning
+              : DiagnosticLogLevel.trace,
+          context: diagnostic,
+          fields: {
+            'visible_count': _visible.length,
+            'ready_count': health.ready,
+            'failed_count': health.failed,
+            'unavailable_count': health.unavailable,
+            'prefetch_count': _prefetch.length,
+            'queued_count': _queue.length,
+            'in_flight': _inFlight.length,
+            'max_concurrent': maxConcurrent,
+            'import_active': _importActive,
+            'scan_active': _scanActive,
+            if (queueSlow) ...{
+              'slow': true,
+              'threshold_count': _queueDepthThreshold,
+            },
+            if (allFailed) 'all_failed': true,
+          },
+        ),
+        verboseOnly: true,
+      ),
+    );
   }
 
   /// Shares cached, queued or running work and promotes it above viewport work.
   /// Returns null on unavailable/error/disposal; consult [stateFor] for details.
   /// A terminal failure is retried only by an explicit call to [retry].
-  Future<Uint8List?> loadForPreview(CameraFile file) {
-    if (_disposed) return Future.value(null);
+  Future<Uint8List?> loadForPreview(
+    CameraFile file, {
+    bool Function()? isNeeded,
+  }) {
+    if (_disposed || isNeeded?.call() == false) return Future.value(null);
     final key = _key(file);
     final bytes = _cached(key);
     if (bytes != null) return Future.value(bytes);
     if (_terminal.containsKey(key)) return Future.value(null);
-    final request = _enqueue(file, preview: true)!;
+    final request = _enqueue(file, viewer: isNeeded ?? _alwaysNeeded)!;
     _pump();
     return request.result.future;
   }
@@ -175,12 +240,16 @@ class ThumbnailRepository extends ChangeNotifier {
     _bypassDisk.add(key);
     unawaited(_removeDisk(key));
     _terminal.remove(key);
-    _enqueue(file, preview: true);
+    _enqueue(file, viewer: _alwaysNeeded);
     _pump();
   }
 
+  // Bump when the rendered thumbnail pipeline changes (for example EXIF
+  // orientation handling) so stale local images cannot survive the fix.
+  static const _thumbnailCacheVersion = 'thumbnail-v3';
+
   String _diskKey(_ThumbnailKey key) => jsonEncode([
-    'thumbnail-v2',
+    _thumbnailCacheVersion,
     key.$1,
     key.$2,
     key.$3,
@@ -219,15 +288,18 @@ class ThumbnailRepository extends ChangeNotifier {
     return bytes;
   }
 
-  _Request? _enqueue(CameraFile file, {bool preview = false}) {
+  static bool _alwaysNeeded() => true;
+
+  _Request? _enqueue(CameraFile file, {bool Function()? viewer}) {
     final key = _key(file);
     if (_cache.containsKey(key) || _terminal.containsKey(key)) return null;
     final existing = _inFlight[key] ?? _queue[key];
     if (existing != null) {
-      existing.preview |= preview;
+      if (viewer != null) existing.viewers.add(viewer);
       return existing;
     }
-    final request = _Request(key, file, preview: preview);
+    final request = _Request(key, file);
+    if (viewer != null) request.viewers.add(viewer);
     _queue[key] = request;
     _changed();
     return request;
@@ -254,6 +326,12 @@ class ThumbnailRepository extends ChangeNotifier {
     if (_disposed || _pumping) return;
     _pumping = true;
     try {
+      _queue.removeWhere((key, request) {
+        if (_observed(key) || request.preview) return false;
+        request.result.complete(null);
+        _changed();
+        return true;
+      });
       final limit = _importActive ? 1 : maxConcurrent;
       while (!_disposed && _inFlight.length < limit) {
         final request = _next();
@@ -270,12 +348,17 @@ class ThumbnailRepository extends ChangeNotifier {
 
   Future<void> _load(_Request request) async {
     Uint8List? bytes;
+    final queueWaitMs = request.totalWatch.elapsedMilliseconds;
+    var diskReadMs = 0;
+    var cameraMs = 0;
     try {
       Uint8List? cached;
       final bypass = _bypassDisk.remove(request.key);
       if (diskCache != null && !bypass) {
         try {
+          final diskWatch = Stopwatch()..start();
           cached = await diskCache?.read(_diskKey(request.key));
+          diskReadMs = diskWatch.elapsedMilliseconds;
         } catch (_) {
           // Missing/corrupt/unwritable caches do not make the gallery unusable.
         }
@@ -298,6 +381,12 @@ class ThumbnailRepository extends ChangeNotifier {
                 'cached': true,
                 'disk_cache': true,
                 'source': 'disk',
+                'stage': 'repository',
+                'queue_wait_ms': queueWaitMs,
+                'disk_read_ms': diskReadMs,
+                'camera_ms': cameraMs,
+                'total_ms': request.totalWatch.elapsedMilliseconds,
+                'scan_active': _scanActive,
               },
             ),
             verboseOnly: true,
@@ -305,14 +394,23 @@ class ThumbnailRepository extends ChangeNotifier {
         );
         return;
       }
+      if (request.viewers.isNotEmpty &&
+          !request.preview &&
+          !_observed(request.key)) {
+        return;
+      }
       final source = adapter;
+      final cameraWatch = Stopwatch()..start();
       final response = source is VersionedThumbnailSource
           ? await (source as VersionedThumbnailSource).loadVersionedThumbnail(
               request.file,
             )
           : await source.loadThumbnail(request.file.id);
+      cameraMs = cameraWatch.elapsedMilliseconds;
       if (_disposed) return;
       if (response == null || response.isEmpty) {
+        final totalMs = request.totalWatch.elapsedMilliseconds;
+        final slow = totalMs > _slowThresholdMs;
         _terminal[request.key] = _unavailable;
         assert(
           devLog(
@@ -323,6 +421,13 @@ class ThumbnailRepository extends ChangeNotifier {
               fields: {
                 'file_id': request.file.id,
                 'reason': response == null ? 'not_provided' : 'empty',
+                'stage': 'repository',
+                'queue_wait_ms': queueWaitMs,
+                'disk_read_ms': diskReadMs,
+                'camera_ms': cameraMs,
+                'total_ms': totalMs,
+                'scan_active': _scanActive,
+                if (slow) ...{'slow': true, 'threshold_ms': _slowThresholdMs},
               },
             ),
             verboseOnly: true,
@@ -346,6 +451,12 @@ class ThumbnailRepository extends ChangeNotifier {
                 'file_id': request.file.id,
                 'reason': 'too_large',
                 'thumbnail_bytes': response.lengthInBytes,
+                'stage': 'repository',
+                'queue_wait_ms': queueWaitMs,
+                'disk_read_ms': diskReadMs,
+                'camera_ms': cameraMs,
+                'total_ms': request.totalWatch.elapsedMilliseconds,
+                'scan_active': _scanActive,
               },
             ),
             verboseOnly: true,
@@ -357,10 +468,15 @@ class ThumbnailRepository extends ChangeNotifier {
         bytes = Uint8List.fromList(response).asUnmodifiableView();
         _store(request.key, bytes);
         if (diskCache != null) unawaited(_writeDisk(request.key, bytes));
+        final totalMs = request.totalWatch.elapsedMilliseconds;
+        final slow = totalMs > _slowThresholdMs;
         assert(
           devLog(
             () => DiagnosticEvent(
               event: DiagnosticEvents.thumbnailLoaded,
+              level: slow
+                  ? DiagnosticLogLevel.warning
+                  : DiagnosticLogLevel.info,
               context: diagnostic,
               fields: {
                 'file_id': request.file.id,
@@ -368,6 +484,13 @@ class ThumbnailRepository extends ChangeNotifier {
                 'cached': false,
                 'disk_cache': diskCache != null,
                 'source': 'camera',
+                'stage': 'repository',
+                'queue_wait_ms': queueWaitMs,
+                'disk_read_ms': diskReadMs,
+                'camera_ms': cameraMs,
+                'total_ms': totalMs,
+                'scan_active': _scanActive,
+                if (slow) ...{'slow': true, 'threshold_ms': _slowThresholdMs},
               },
             ),
             verboseOnly: true,
@@ -376,10 +499,26 @@ class ThumbnailRepository extends ChangeNotifier {
       }
     } catch (error, stack) {
       if (!_disposed) {
-        _terminal[request.key] = ThumbnailState(
-          status: ThumbnailStatus.error,
-          error: error,
-        );
+        final totalMs = request.totalWatch.elapsedMilliseconds;
+        final slow = totalMs > _slowThresholdMs;
+        final failureReason = switch (error) {
+          CameraFileVersionChangedException(:final reason) =>
+            reason.loggingName,
+          _ => null,
+        };
+        if (error is CameraFileMissingException) {
+          _terminal[request.key] = _unavailable;
+          try {
+            onFileMissing?.call(request.file);
+          } catch (_) {
+            // Reconciliation is best effort and must not break the scheduler.
+          }
+        } else {
+          _terminal[request.key] = ThumbnailState(
+            status: ThumbnailStatus.error,
+            error: error,
+          );
+        }
         assert(
           devLog(
             () => DiagnosticEvent(
@@ -387,7 +526,17 @@ class ThumbnailRepository extends ChangeNotifier {
               status: DiagnosticStatus.error,
               level: DiagnosticLogLevel.warning,
               context: diagnostic,
-              fields: {'file_id': request.file.id},
+              fields: {
+                'file_id': request.file.id,
+                'stage': 'repository',
+                'queue_wait_ms': queueWaitMs,
+                'disk_read_ms': diskReadMs,
+                'camera_ms': cameraMs,
+                'total_ms': totalMs,
+                'scan_active': _scanActive,
+                'reason': ?failureReason,
+                if (slow) ...{'slow': true, 'threshold_ms': _slowThresholdMs},
+              },
               error: DiagnosticError.from(
                 error,
                 stack,

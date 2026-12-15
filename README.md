@@ -43,9 +43,8 @@ the first release.
   capture-date calendar.
 - Full-screen swipe preview with zoom, position counter, and per-file import
   state.
-- Upright display for portrait shots: orientation is read in batches from the
-  original EXIF headers and baked once into the rendered preview. Original file
-  bytes are never modified.
+- Thumbnails and previews resolve [orientation](docs/research/sony-ptpip-protocol.md#拍摄方向)
+  on demand and apply it once. Original file bytes stay unchanged.
 
 ### Import
 
@@ -53,12 +52,14 @@ the first release.
   (no resize, transcode, or re-encode).
 - Verified `.part` writes with rollback; a persistent queue supports pause,
   cancel, retry, and restart recovery.
-- Shared-storage verification on Android and folder-based saving on desktop.
+- Shared-storage verification on Android.
 - Android and iOS background transfer through native channels.
 
 ## Status
 
-CamPort is Android-first. The first-generation Sony ZV-E10 is the reference
+CamPort is Android-first and keeps iOS as a compile check only. Desktop builds
+(macOS and Windows) are no longer part of the build or release pipeline. The
+first-generation Sony ZV-E10 is the reference
 device. Protocol, queue, and UI behavior are covered by automated tests, and the
 connection, metadata, thumbnail, and orientation paths have been verified on a
 real ZV-E10. Full hardware acceptance and performance baselines are still in
@@ -84,7 +85,7 @@ full evidence and implementation notes.
 
 ## Architecture
 
-- Flutter UI for Android, iOS, macOS, and Windows.
+- Flutter UI for Android and iOS (Android is the primary target).
 - `CameraSession` / `CameraAdapter` ports decouple capabilities from protocol.
 - `PtpIpTransport` and `SonyPtpCameraAdapter` implement PTP/IP and Sony vendor
   operations.
@@ -100,7 +101,7 @@ full evidence and implementation notes.
 | Dart package | `camport` |
 | Current version | `0.1.0+1` |
 | Android applicationId / namespace | `com.example.camport` |
-| iOS / macOS bundle identifier | `com.example.camport` |
+| iOS bundle identifier | `com.example.camport` |
 | Native method channel | `camport/transfer_background` |
 
 The package and application identifiers are unified under `camport`; CamPort does
@@ -118,13 +119,25 @@ not use Sony or Imaging Edge trademarks.
 ```sh
 source scripts/dev.sh
 tool/flutterw --no-version-check pub get
-tool/flutterw --no-version-check analyze
-tool/flutterw --no-version-check test
+scripts/check.sh
 tool/flutterw --no-version-check build apk --debug
 ```
 
 `scripts/dev.sh` sets `JAVA_HOME`, the shared Android SDK, and shared caches.
 `tool/flutterw` resolves the pinned Flutter SDK and disables version checks.
+`scripts/check.sh` runs the CI format check, analysis, Flutter tests and Python
+tests. It prints a short summary and saves full output to `output/logs/check-*.log`.
+
+For a verbose debug build on Android:
+
+```sh
+source scripts/dev.sh
+tool/flutterw --no-version-check build apk --debug \
+  --dart-define=CAMPORT_VERBOSE_LOG=true
+```
+
+Debug builds use a separate launcher icon and a subtle in-app `DEBUG` corner
+badge; both are absent from release builds.
 
 ### Shared toolchain across worktrees
 
@@ -194,10 +207,14 @@ preview and queue stages can therefore be analyzed without matching free-form
 text.
 
 ```sh
+scripts/device-status.sh --events 5 --summary
 scripts/capture-logs.sh --serial <adb-serial>
 python3 tool/summarize_logs.py output/logs/camport-<timestamp>.log
-python3 tool/summarize_logs.py --json output/logs/*.log
+python3 tool/summarize_logs.py --json output/logs/camport-*.log
 ```
+
+For multiple devices, use `--serial SERIAL`. Add `--screenshot output/screen.png`
+to `device-status.sh` only when you want to save the current device screen.
 
 Exception messages and stacks require
 `--dart-define=CAMPORT_VERBOSE_LOG=true` and are redacted before output. The

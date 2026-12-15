@@ -353,6 +353,141 @@ void main() {
   );
 
   test(
+    'repeated importForPreview reuses the completed JPEG without downloading',
+    () async {
+      final jpeg = CameraFile(
+        id: '1:jpeg-reuse',
+        name: 'DSC_0003.JPG',
+        extension: 'JPG',
+        format: CameraFileFormat.jpeg,
+        byteLength: 4096,
+        thumbnailKey: 'jpeg-reuse-v1',
+      );
+      final first = await runtime.importForPreview('camera-1', [jpeg]);
+      final path = first.pathFor('1:jpeg-reuse');
+      expect(path, isNotNull);
+      expect(source.downloads, 1);
+
+      final second = await runtime.importForPreview('camera-1', [jpeg]);
+      expect(second.pathFor('1:jpeg-reuse'), path);
+      expect(second.queued, isEmpty);
+      expect(second.failed, isEmpty);
+      expect(runtime.queue.jobs, hasLength(1));
+      expect(source.downloads, 1);
+    },
+  );
+
+  test(
+    'repeated preview import maps a changed camera handle to the reused path',
+    () async {
+      final firstFile = CameraFile(
+        id: 'old-handle',
+        name: 'DSC_0010.JPG',
+        extension: 'JPG',
+        format: CameraFileFormat.jpeg,
+        byteLength: 4096,
+        capturedAt: DateTime.utc(2026, 11, 10),
+        thumbnailKey: 'reconnect-stable-v1',
+        directory: 'camera/storage/dcim',
+      );
+      final first = await runtime.importForPreview('camera-1', [firstFile]);
+      final path = first.pathFor('old-handle');
+      expect(path, isNotNull);
+      expect(source.downloads, 1);
+
+      await reopen(null);
+      final secondFile = CameraFile(
+        id: 'new-handle',
+        name: firstFile.name,
+        extension: firstFile.extension,
+        format: firstFile.format,
+        byteLength: firstFile.byteLength,
+        capturedAt: firstFile.capturedAt,
+        thumbnailKey: firstFile.thumbnailKey,
+        directory: firstFile.directory,
+      );
+      final second = await runtime.importForPreview('camera-1', [secondFile]);
+      expect(second.pathFor('new-handle'), path);
+      expect(second.completed, contains('new-handle'));
+      expect(second.queued, isEmpty);
+      expect(second.failed, isEmpty);
+      expect(runtime.queue.jobs, hasLength(1));
+      expect(source.downloads, 1);
+    },
+  );
+
+  test('repeated merged preview import returns both completed members without downloading', () async {
+    final raw = CameraFile(
+      id: '1:raw-reuse',
+      name: 'DSC_0004.ARW',
+      extension: 'ARW',
+      format: CameraFileFormat.raw,
+      byteLength: 4096,
+      thumbnailKey: 'raw-reuse-v1',
+    );
+    final jpeg = CameraFile(
+      id: '1:jpeg-reuse-pair',
+      name: 'DSC_0004.JPG',
+      extension: 'JPG',
+      format: CameraFileFormat.jpeg,
+      byteLength: 4096,
+      thumbnailKey: 'jpeg-reuse-pair-v1',
+    );
+    final first = await runtime.importForPreview('camera-1', [raw, jpeg]);
+    for (
+      var i = 0;
+      i < 1000 &&
+          runtime.queue.jobs.any((j) => j.state != TransferState.completed);
+      i++
+    ) {
+      await Future<void>.delayed(const Duration(milliseconds: 2));
+    }
+    expect(source.downloads, 2);
+
+    final second = await runtime.importForPreview('camera-1', [raw, jpeg]);
+    expect(
+      second.pathFor('1:jpeg-reuse-pair'),
+      first.pathFor('1:jpeg-reuse-pair'),
+    );
+    expect(second.completed, contains('1:raw-reuse'));
+    expect(second.queued, isEmpty);
+    expect(second.failed, isEmpty);
+    expect(runtime.queue.jobs, hasLength(2));
+    expect(source.downloads, 2);
+  });
+
+  test(
+    'changed source version imports a new copy instead of reusing the old path',
+    () async {
+      final firstFile = CameraFile(
+        id: '1:jpeg-versioned',
+        name: 'DSC_0005.JPG',
+        extension: 'JPG',
+        format: CameraFileFormat.jpeg,
+        byteLength: 4096,
+        thumbnailKey: 'version-1',
+      );
+      final first = await runtime.importForPreview('camera-1', [firstFile]);
+      final changedFile = CameraFile(
+        id: '1:jpeg-versioned',
+        name: 'DSC_0005.JPG',
+        extension: 'JPG',
+        format: CameraFileFormat.jpeg,
+        byteLength: 4096,
+        thumbnailKey: 'version-2',
+      );
+      final second = await runtime.importForPreview('camera-1', [changedFile]);
+      expect(
+        second.pathFor('1:jpeg-versioned'),
+        isNot(first.pathFor('1:jpeg-versioned')),
+      );
+      expect(second.pathFor('1:jpeg-versioned'), contains('DSC_0005 (1).JPG'));
+      expect(runtime.queue.jobs, hasLength(2));
+      expect(source.downloads, 2);
+    },
+  );
+
+  test(
     'a changed length at the valid URI takes priority over the old name',
     () async {
       final storage = FakeSharedStorageBackend('${root.path}/shared');

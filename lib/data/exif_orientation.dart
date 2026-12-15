@@ -11,13 +11,21 @@ import 'dart:typed_data';
 /// Returns an EXIF orientation in 1..8 (1 = normal) or 1 when the header is
 /// absent, malformed, or not a supported container.
 int readExifOrientation(Uint8List bytes) {
+  return readExifOrientationOrNull(bytes) ?? 1;
+}
+
+/// Like [readExifOrientation], but returns null when the header carries no
+/// orientation tag so callers can distinguish "normal" from "unknown".
+int? readExifOrientationOrNull(Uint8List bytes) {
   try {
     final tiff = _tiffHeader(bytes);
-    if (tiff == null) return 1;
+    if (tiff == null) return null;
     final orientation = _orientation(bytes, tiff.start, tiff.bigEndian);
-    return orientation >= 1 && orientation <= 8 ? orientation : 1;
+    return orientation != null && orientation >= 1 && orientation <= 8
+        ? orientation
+        : null;
   } catch (_) {
-    return 1;
+    return null;
   }
 }
 
@@ -109,12 +117,12 @@ bool _isTiff(Uint8List bytes, int start) {
       (a == 0x4d && b == 0x4d && c == 0x00 && d == 0x2a);
 }
 
-int _orientation(Uint8List bytes, int start, bool bigEndian) {
+int? _orientation(Uint8List bytes, int start, bool bigEndian) {
   final view = ByteData.sublistView(bytes);
   final magic = bigEndian
       ? view.getUint16(start + 2)
       : view.getUint16(start + 2, Endian.little);
-  if (magic != 42) return 1;
+  if (magic != 42) return null;
   final ifd0 =
       start +
       (bigEndian
@@ -127,7 +135,7 @@ int _orientation(Uint8List bytes, int start, bool bigEndian) {
     final nested = _readIfd(bytes, view, start + exifIfd, bigEndian);
     if (nested != null) return nested;
   }
-  return 1;
+  return null;
 }
 
 int? _readIfd(Uint8List bytes, ByteData view, int ifd, bool bigEndian) {

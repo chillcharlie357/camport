@@ -183,6 +183,16 @@ void main() {
     },
   );
 
+  test('calendar controller is reused until the camera session changes', () {
+    final first = runtime.calendarController('camera-1');
+    expect(runtime.calendarController('camera-1'), same(first));
+
+    runtime.connectionEpoch++;
+    final next = runtime.calendarController('camera-1');
+    expect(next, isNot(same(first)));
+    expect(runtime.calendarController('camera-1'), same(next));
+  });
+
   testWidgets(
     'manual form rejects public IP and invalid port before network work',
     (tester) async {
@@ -432,6 +442,33 @@ void main() {
     await tester.tap(find.text('导入队列'));
     await tester.pumpAndSettle();
     expect(find.text('暂无导入任务'), findsOneWidget);
+    await tester.runAsync(() => runtime.close());
+    await tester.pumpWidget(const SizedBox());
+    await waitFor(tester, () => background.disposed.isCompleted);
+  });
+
+  testWidgets('debug builds show a non-interactive corner marker', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      CameraTransferApp(runtimeFactory: () async => runtime),
+    );
+    await tester.pumpAndSettle();
+    final badge = find.byKey(const ValueKey('debug-corner-badge'));
+    expect(badge, findsOneWidget);
+    expect(find.text('DEBUG'), findsOneWidget);
+    expect(
+      tester
+          .widget<IgnorePointer>(
+            find.ancestor(of: badge, matching: find.byType(IgnorePointer)),
+          )
+          .ignoring,
+      isTrue,
+    );
+    expect(
+      find.ancestor(of: badge, matching: find.byType(ExcludeSemantics)),
+      findsOneWidget,
+    );
     await tester.runAsync(() => runtime.close());
     await tester.pumpWidget(const SizedBox());
     await waitFor(tester, () => background.disposed.isCompleted);

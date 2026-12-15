@@ -180,6 +180,8 @@ void main() {
     expect(adapter.requests, isNot(contains('4')));
     adapter.second.complete(CameraPage(items: adapter.files.skip(8).toList()));
     await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.pumpAndSettle();
     expect(adapter.requests, contains('4'));
     expect(adapter.originalRequests, 0);
   });
@@ -201,7 +203,12 @@ void main() {
     final initial = List<String>.of(adapter.requests);
     position.jumpTo(6000);
     await tester.pumpAndSettle();
-    final later = adapter.requests.skip(initial.length);
+    position.jumpTo(position.maxScrollExtent);
+    await tester.pumpAndSettle();
+    final beforeBottom = adapter.requests.length;
+    position.jumpTo(position.maxScrollExtent);
+    await tester.pumpAndSettle();
+    final later = adapter.requests.skip(beforeBottom);
     expect(later, isNotEmpty);
     expect(later.every((id) => int.parse(id) > 20), isTrue);
     expect(later.length, lessThanOrEqualTo(8));

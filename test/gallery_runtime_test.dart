@@ -1,6 +1,9 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
+import 'package:camport/data/dev_log.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:camport/app/app_runtime.dart';
@@ -11,6 +14,7 @@ import 'package:camport/domain/models/camera_file.dart';
 import 'package:camport/domain/models/camera_page.dart';
 import 'package:camport/domain/models/camera_profile.dart';
 import 'package:camport/domain/models/transfer_progress.dart';
+import 'package:camport/domain/ports/camera_adapter.dart';
 import 'package:camport/domain/ports/camera_session.dart';
 import 'package:camport/domain/ports/versioned_thumbnail_source.dart';
 import 'package:camport/features/gallery/gallery_controller.dart';
@@ -69,6 +73,7 @@ class _PagingSession implements CameraSession {
   int originalRequests = 0;
   bool _connected = false;
   CameraProfile? _profile;
+  Completer<void>? thumbnailGate;
 
   @override
   bool get connected => _connected;
@@ -115,8 +120,11 @@ class _PagingSession implements CameraSession {
   }
 
   @override
-  Future<Uint8List?> loadThumbnail(String fileId) async =>
-      Uint8List.fromList([1, 2, 3]);
+  Future<Uint8List?> loadThumbnail(String fileId) async {
+    final gate = thumbnailGate;
+    if (gate != null) await gate.future;
+    return Uint8List.fromList([1, 2, 3]);
+  }
 
   @override
   Stream<TransferProgress> downloadOriginal(
@@ -164,6 +172,30 @@ class _GeneratedSession extends _PagingSession {
       nextCursor: end == total ? null : '$end',
     );
   }
+}
+
+Future<List<Map<String, Object?>>> _captureEvents(
+  Future<void> Function() action,
+) async {
+  final output = <Map<String, Object?>>[];
+  final previous = debugPrint;
+  debugPrint = (message, {wrapWidth}) {
+    final start = message?.indexOf(DiagnosticEvent.prefix) ?? -1;
+    if (start >= 0) {
+      output.add(
+        jsonDecode(message!.substring(start + DiagnosticEvent.prefix.length))
+            as Map<String, Object?>,
+      );
+      return;
+    }
+    previous(message, wrapWidth: wrapWidth);
+  };
+  try {
+    await action();
+  } finally {
+    debugPrint = previous;
+  }
+  return output;
 }
 
 void main() {
@@ -285,6 +317,187 @@ void main() {
     expect(gallery.visibleFiles.first.id, 'fresh');
     expect(gallery.scanStatus, '全库结果 · 共 2 个文件');
   });
+
+  test(
+    'calendar snapshot thumbnails load before the first listing completes',
+    () async {
+      final session = _PagingSession();
+      final (runtime, _) = await open(session);
+      final adapter = runtime.galleryAdapter(_profileId);
+      final file = _photo('calendar-file', DateTime(2026, 11, 12));
+
+      expect(
+        await (adapter as VersionedThumbnailSource).loadVersionedThumbnail(
+          file,
+        ),
+        [1, 2, 3],
+      );
+      expect(session.listings, 1);
+    },
+  );
+
+  test('thumbnail version changes carry a stable diagnostic reason', () async {
+    final session = _GeneratedSession(20);
+    final (runtime, gallery) = await open(session);
+    await gallery.loadFiles();
+    final adapter = runtime.galleryAdapter(_profileId);
+    final original = gallery.visibleFiles.first;
+    final changed = CameraFile(
+      id: original.id,
+      name: original.name,
+      extension: original.extension,
+      format: original.format,
+      byteLength: original.byteLength,
+      capturedAt: original.capturedAt,
+      thumbnailKey: 'changed-version',
+    );
+
+    await expectLater(
+      (adapter as VersionedThumbnailSource).loadVersionedThumbnail(changed),
+      throwsA(
+        isA<CameraFileVersionChangedException>().having(
+          (error) => error.reason,
+          'reason',
+          CameraFileVersionChangeReason.versionChanged,
+        ),
+      ),
+    );
+  });
+
+  test(
+    'version changes log changed field names without file contents',
+    () async {
+      final session = _GeneratedSession(20);
+      final (runtime, gallery) = await open(session);
+      await gallery.loadFiles();
+      final adapter = runtime.galleryAdapter(_profileId);
+      final original = gallery.visibleFiles.first;
+      final changed = CameraFile(
+        id: original.id,
+        name: 'private-renamed.jpg',
+        extension: 'JPG',
+        format: CameraFileFormat.jpeg,
+        byteLength: original.byteLength + 7,
+        capturedAt: original.capturedAt!.add(const Duration(hours: 2)),
+        duration: const Duration(seconds: 4),
+        thumbnailKey: 'changed-version',
+        directory: '/private/DCIM',
+      );
+
+      final events = await _captureEvents(() async {
+        await expectLater(
+          (adapter as VersionedThumbnailSource).loadVersionedThumbnail(changed),
+          throwsA(
+            isA<CameraFileVersionChangedException>().having(
+              (error) => error.reason,
+              'reason',
+              CameraFileVersionChangeReason.versionChanged,
+            ),
+          ),
+        );
+      });
+      final event = events.singleWhere(
+        (event) =>
+            event['event'] == DiagnosticEvents.metadataFileVersionChanged,
+      );
+      expect(event['status'], 'error');
+      expect(event['level'], 'warning');
+      expect(event['fields'], {
+        'file_id': original.id,
+        'reason': 'version_changed',
+        'changed_fields': [
+          'thumbnail_key',
+          'byte_length',
+          'captured_at',
+          'name',
+          'directory',
+          'duration',
+        ],
+      });
+      final encoded = jsonEncode(event);
+      expect(encoded, isNot(contains('private-renamed')));
+      expect(encoded, isNot(contains('/private/DCIM')));
+    },
+  );
+
+  test('files outside the current listing emit listing_changed', () async {
+    final session = _GeneratedSession(20);
+    final (runtime, gallery) = await open(session);
+    await gallery.loadFiles();
+    final adapter = runtime.galleryAdapter(_profileId);
+    final unlisted = _photo('not-in-listing', DateTime(2026, 11, 12));
+
+    final events = await _captureEvents(() async {
+      await expectLater(
+        (adapter as VersionedThumbnailSource).loadVersionedThumbnail(unlisted),
+        throwsA(
+          isA<CameraFileVersionChangedException>().having(
+            (error) => error.reason,
+            'reason',
+            CameraFileVersionChangeReason.listingChanged,
+          ),
+        ),
+      );
+    });
+    final event = events.singleWhere(
+      (event) => event['event'] == DiagnosticEvents.metadataFileVersionChanged,
+    );
+    expect(event['fields'], {
+      'file_id': unlisted.id,
+      'reason': 'listing_changed',
+      'changed_fields': const [],
+    });
+  });
+
+  test(
+    'a session change during thumbnail load emits session_changed',
+    () async {
+      final session = _GeneratedSession(20);
+      final (runtime, gallery) = await open(session);
+      await gallery.loadFiles();
+      final adapter = runtime.galleryAdapter(_profileId);
+      final file = gallery.visibleFiles.first;
+      session.thumbnailGate = Completer<void>();
+      final pending = (adapter as VersionedThumbnailSource)
+          .loadVersionedThumbnail(file);
+      await Future<void>.delayed(Duration.zero);
+
+      final events = await _captureEvents(() async {
+        await runtime.disconnect();
+        await runtime.connectProfile(
+          CameraProfile(
+            id: _profileId,
+            displayName: 'Test camera',
+            connectionKind: ConnectionKind.cameraAccessPoint,
+            connectionConfiguration: const {'adapter': 'test-camera'},
+          ),
+        );
+        final expectation = expectLater(
+          pending,
+          throwsA(
+            isA<CameraFileVersionChangedException>().having(
+              (error) => error.reason,
+              'reason',
+              CameraFileVersionChangeReason.sessionChanged,
+            ),
+          ),
+        );
+        session.thumbnailGate!.complete();
+        await expectation;
+      });
+      final event = events.singleWhere(
+        (event) =>
+            event['event'] == DiagnosticEvents.metadataFileVersionChanged,
+      );
+      expect(event['status'], 'error');
+      expect(event['level'], 'warning');
+      expect(event['fields'], {
+        'file_id': file.id,
+        'reason': 'session_changed',
+        'changed_fields': const [],
+      });
+    },
+  );
 
   test('runtime gallery ignores a late page and only reads metadata and thumbnails', () async {
     final session = _PagingSession();

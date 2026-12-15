@@ -326,19 +326,16 @@ class ThumbnailDiskCache {
         ancestor.path,
         followLinks: false,
       );
-      // macOS exposes system temp paths through these OS-owned aliases.
-      final systemAlias =
-          Platform.isMacOS &&
-          (ancestor.path == '/var' || ancestor.path == '/tmp');
-      if (type == FileSystemEntityType.link && !systemAlias) {
-        throw FileSystemException(
-          'Cache directory must not traverse symbolic links',
-          ancestor.path,
-        );
-      }
-      if (type != FileSystemEntityType.notFound &&
-          type != FileSystemEntityType.directory &&
-          !(type == FileSystemEntityType.link && systemAlias)) {
+      if (type == FileSystemEntityType.link) {
+        if (!await _isSystemAlias(ancestor)) {
+          throw FileSystemException(
+            'Cache directory must not traverse symbolic links '
+            '(depth ${ancestor.uri.pathSegments.length})',
+            ancestor.path,
+          );
+        }
+      } else if (type != FileSystemEntityType.notFound &&
+          type != FileSystemEntityType.directory) {
         throw FileSystemException(
           'Cache ancestor is not a directory',
           ancestor.path,
@@ -351,6 +348,18 @@ class ThumbnailDiskCache {
     await _directory.create(recursive: true);
     _directory = Directory(await _directory.resolveSymbolicLinks());
     await _checkRoot();
+  }
+
+  Future<bool> _isSystemAlias(Directory ancestor) async {
+    final path = ancestor.path;
+    if (Platform.isMacOS) return path == '/var' || path == '/tmp';
+    if (!Platform.isAndroid) return false;
+    final target = switch (path) {
+      '/data/user/0' => '/data/data',
+      '/data/data' => '/data/user/0',
+      _ => null,
+    };
+    return target != null && await ancestor.resolveSymbolicLinks() == target;
   }
 
   Future<void> _checkRoot() async {

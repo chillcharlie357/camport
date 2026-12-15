@@ -25,6 +25,94 @@ Future<void> swipe(WidgetTester tester, double distance) async {
 }
 
 void main() {
+  const selection = ValueKey('preview-selection');
+  testWidgets('preview shares merged, partial and hidden selections', (
+    tester,
+  ) async {
+    final camera = ThumbnailListingAdapter();
+    camera.files
+      ..clear()
+      ..addAll([
+        photo('raw', 'PAIR.ARW'),
+        photo('jpeg', 'PAIR.JPG'),
+        photo('next', 'NEXT.JPG'),
+      ]);
+    await openGallery(tester, adapter: camera);
+    await tester.tap(find.byKey(const ValueKey('select-raw')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('preview-raw')));
+    await tester.pumpAndSettle();
+    final toggle = find.byKey(selection);
+    expect(tester.widget<Checkbox>(toggle).value, isTrue);
+    expect(find.text('已选 2 个文件'), findsOneWidget);
+    await swipe(tester, -280);
+    expect(tester.widget<Checkbox>(toggle).value, isFalse);
+    await tester.tap(toggle);
+    await tester.pump();
+    expect(find.text('已选 3 个文件'), findsOneWidget);
+    await swipe(tester, 280);
+    await openFilters(tester);
+    await tester.tap(find.widgetWithText(ListTile, 'JPEG'));
+    await tester.tap(find.byTooltip('关闭筛选'));
+    await tester.pumpAndSettle();
+    expect(find.text('已选 3 个文件'), findsOneWidget);
+    await tester.tap(toggle);
+    await tester.pump();
+    expect(find.text('已选 2 个文件'), findsOneWidget);
+    await openFilters(tester);
+    await tester.tap(find.widgetWithText(ListTile, '全部'));
+    await tester.tap(find.byTooltip('关闭筛选'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<Checkbox>(toggle).value, isNull);
+    await tester.tap(toggle);
+    await tester.pump();
+    expect(find.text('已选 3 个文件'), findsOneWidget);
+    await tester.tap(find.text('清除'));
+    await tester.pumpAndSettle();
+    expect(find.text('已选 0 个文件'), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.text('已选 0 个文件'), findsOneWidget);
+    expect(camera.originalRequests, 0);
+  });
+
+  testWidgets('late queued result removes only its original selection', (
+    tester,
+  ) async {
+    final camera = ThumbnailListingAdapter();
+    camera.files
+      ..clear()
+      ..addAll([photo('a', 'A.JPG'), photo('b', 'B.JPG')]);
+    final gate = Completer<PreviewImportResult>();
+    await openGallery(
+      tester,
+      adapter: camera,
+      onImportForView: (_) => gate.future,
+    );
+    await tester.tap(find.byKey(const ValueKey('select-b')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('preview-a')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(selection));
+    await tester.pump();
+    await tester.ensureVisible(find.text('查看并保存原图'));
+    await tester.tap(find.text('查看并保存原图'));
+    await tester.pump();
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.text('已选 2 个文件'), findsOneWidget);
+    gate.complete(
+      const PreviewImportResult(completed: {}, queued: ['a'], failed: {}),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('已选 1 个文件'), findsOneWidget);
+    final selected = find.descendant(
+      of: find.byKey(const ValueKey('select-b')),
+      matching: find.byType(Checkbox),
+    );
+    expect(tester.widget<Checkbox>(selected).value, isTrue);
+  });
+
   testWidgets('merged card lists its members and total size before import', (
     tester,
   ) async {
@@ -110,11 +198,15 @@ void main() {
     );
     await tester.tap(find.byKey(const ValueKey('preview-raw')));
     await tester.pumpAndSettle();
+    await tester.tap(find.byKey(selection));
+    await tester.pump();
+    expect(find.text('已选 2 个文件'), findsOneWidget);
     await tester.ensureVisible(find.text('查看并保存原图'));
     await tester.tap(find.text('查看并保存原图'));
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('saved-original-image')), findsOneWidget);
     expect(find.text('已保存原片'), findsOneWidget);
+    expect(find.text('已选 0 个文件'), findsOneWidget);
     expect(find.text('保存位置：${saved.path}'), findsOneWidget);
 
     await tester.tap(find.widgetWithText(OutlinedButton, 'PAIR.ARW'));
@@ -192,11 +284,15 @@ void main() {
     );
     await tester.tap(find.byKey(const ValueKey('preview-raw')));
     await tester.pumpAndSettle();
+    await tester.tap(find.byKey(selection));
+    await tester.pump();
     await tester.ensureVisible(find.text('查看并保存原图'));
     await tester.tap(find.text('查看并保存原图'));
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('saved-original-image')), findsOneWidget);
     expect(find.text('已保存原片'), findsOneWidget);
+    expect(find.text('已选 1 个文件'), findsOneWidget);
+    expect(tester.widget<Checkbox>(find.byKey(selection)).value, isNull);
 
     await tester.tap(find.widgetWithText(OutlinedButton, 'PAIR.ARW'));
     await tester.pumpAndSettle();

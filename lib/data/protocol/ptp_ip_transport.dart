@@ -7,8 +7,14 @@ import 'ptp_codec.dart';
 import '../dev_log.dart';
 
 class PtpResponse {
-  PtpResponse(this.code, List<int> parameters, this.data, this.receivedBytes)
-    : parameters = List<int>.unmodifiable(parameters);
+  PtpResponse(
+    this.code,
+    List<int> parameters,
+    this.data,
+    this.receivedBytes, {
+    this.queueWait = Duration.zero,
+    this.commandDuration = Duration.zero,
+  }) : parameters = List<int>.unmodifiable(parameters);
 
   final int code;
   final List<int> parameters;
@@ -16,6 +22,8 @@ class PtpResponse {
   /// Empty when a caller-owned sink received the data.
   final Uint8List data;
   final int receivedBytes;
+  final Duration queueWait;
+  final Duration commandDuration;
 }
 
 /// PTP/IP command + event channels. Supports no-data/data-in operations only.
@@ -231,15 +239,18 @@ class PtpIpTransport {
     final previous = c.tail;
     final release = Completer<void>();
     c.tail = release.future;
+    final queueStopwatch = Stopwatch()..start();
     try {
       // Queue waits have no independent timeout. The active operation owns its
       // I/O deadline, and close/failure releases every waiter immediately.
       await c.wait(previous, timed: false);
+      final queueWait = queueStopwatch.elapsed;
       c.check();
       final wire = c.command!;
       if (wire.available > 0) {
         throw const FormatException('Unsolicited command packet');
       }
+      final commandStopwatch = Stopwatch()..start();
       wire.idle = false;
       final tid = transactionId ?? c.nextTransactionId++;
       if (tid > 0xffffffff) {
@@ -322,6 +333,8 @@ class PtpIpTransport {
             responseParams,
             memory?.takeBytes() ?? Uint8List(0),
             received,
+            queueWait: queueWait,
+            commandDuration: commandStopwatch.elapsed,
           );
         } else {
           throw FormatException('Unexpected command packet ${h.type}');

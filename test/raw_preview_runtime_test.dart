@@ -8,6 +8,7 @@ import 'package:camport/domain/models/camera_file.dart';
 import 'package:camport/domain/models/camera_page.dart';
 import 'package:camport/domain/models/camera_profile.dart';
 import 'package:camport/domain/models/transfer_job.dart';
+import 'package:camport/domain/ports/camera_adapter.dart';
 import 'package:camport/domain/ports/camera_session.dart';
 import 'package:camport/domain/ports/raw_preview_source.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -114,8 +115,15 @@ void main() {
     camera.response.complete(
       RawPreview(bytes: image, quality: RawPreviewQuality.embeddedPreview),
     );
-    await expectLater(pending, throwsStateError);
-    await expectLater(previews.loadRawPreview(old), throwsStateError);
+    final versionChanged = throwsA(
+      isA<CameraFileVersionChangedException>().having(
+        (error) => error.reason,
+        'reason',
+        CameraFileVersionChangeReason.versionChanged,
+      ),
+    );
+    await expectLater(pending, versionChanged);
+    await expectLater(previews.loadRawPreview(old), versionChanged);
     expect((await previews.loadRawPreview(current))?.bytes, image);
     expect(camera.downloads, 0);
     expect(runtime.importDirectory.listSync(), isEmpty);
@@ -139,6 +147,6 @@ void main() {
     final unversioned = (await gallery.listFiles()).items.single;
     camera.size = 8192;
     await gallery.listFiles();
-    await expectLater(previews.loadRawPreview(unversioned), throwsStateError);
+    await expectLater(previews.loadRawPreview(unversioned), versionChanged);
   });
 }
