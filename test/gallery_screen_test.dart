@@ -28,10 +28,12 @@ Future<GalleryPreferences> openGallery(
   WidgetTester tester, {
   Size size = const Size(390, 844),
   double textScale = 1,
+  ThemeData? theme,
   CameraAdapter? adapter,
   String? cameraName,
   String? cameraId,
   Future<void> Function(List<CameraFile>, ImportDestination)? onImport,
+  VoidCallback? onOpenQueue,
   Future<PreviewImportResult> Function(List<CameraFile>)? onImportForView,
   Future<Uint8List> Function(String path)? onReadSavedPhoto,
   Iterable<TransferJob> Function()? importedJobs,
@@ -49,7 +51,7 @@ Future<GalleryPreferences> openGallery(
   prefs.setMergeRawJpeg(true);
   await tester.pumpWidget(
     MaterialApp(
-      theme: AppTheme.light,
+      theme: theme ?? AppTheme.light,
       builder: (context, child) => MediaQuery(
         data: MediaQuery.of(context)
             .copyWith(textScaler: TextScaler.linear(textScale)),
@@ -61,6 +63,7 @@ Future<GalleryPreferences> openGallery(
         cameraName: cameraName,
         cameraId: cameraId,
         onImport: onImport,
+        onOpenQueue: onOpenQueue,
         onImportForView: onImportForView,
         onReadSavedPhoto: onReadSavedPhoto,
         importedJobs: importedJobs,
@@ -531,6 +534,178 @@ void main() {
     expect(find.text('已选 0 个文件'), findsOneWidget);
   });
 
+  testWidgets(
+    'confirmation summarizes pending originals and reports skipped jobs',
+    (tester) async {
+      final pendingJpeg = CameraFile(
+        id: 'pending-jpeg',
+        name: 'DSC_1001.JPG',
+        extension: 'JPG',
+        format: CameraFileFormat.jpeg,
+        byteLength: 2 * 1024 * 1024,
+        capturedAt: DateTime(2026, 11, 12),
+        thumbnailKey: 'pending-jpeg-v1',
+        directory: 'card/DCIM',
+      );
+      final pendingRaw = CameraFile(
+        id: 'pending-raw',
+        name: 'DSC_1002.ARW',
+        extension: 'ARW',
+        format: CameraFileFormat.raw,
+        byteLength: 4 * 1024 * 1024,
+        capturedAt: DateTime(2026, 11, 12),
+        thumbnailKey: 'pending-raw-v1',
+        directory: 'card/DCIM',
+      );
+      final savedPng = CameraFile(
+        id: 'saved-png',
+        name: 'DSC_1003.PNG',
+        extension: 'PNG',
+        format: CameraFileFormat.png,
+        byteLength: 1024 * 1024,
+        capturedAt: DateTime(2026, 11, 12),
+        thumbnailKey: 'saved-png-v1',
+        directory: 'card/DCIM',
+      );
+      final queuedMp4 = CameraFile(
+        id: 'queued-mp4',
+        name: 'CLIP_1004.MP4',
+        extension: 'MP4',
+        format: CameraFileFormat.mp4,
+        byteLength: 3 * 1024 * 1024,
+        capturedAt: DateTime(2026, 11, 12),
+        thumbnailKey: 'queued-mp4-v1',
+        directory: 'card/DCIM',
+      );
+      TransferJob jobFor(
+        CameraFile source, {
+        required String id,
+        required TransferState state,
+      }) => TransferJob(
+        id: id,
+        cameraId: 'body',
+        cameraFileId: source.id,
+        sourceVersion: source.thumbnailKey,
+        sourceName: source.name,
+        sourceDirectory: source.directory,
+        sourceCapturedAt: source.capturedAt?.toUtc(),
+        checksum: state == TransferState.completed ? 'a' * 64 : null,
+        destinationPath: '/storage/CamPort/${source.name}',
+        targetKind: 'appPrivate',
+        targetId: '/storage/CamPort',
+        publishState: state == TransferState.completed
+            ? PublishState.published
+            : PublishState.pending,
+        state: state,
+        bytesTransferred: state == TransferState.completed
+            ? source.byteLength
+            : 0,
+        totalBytes: source.byteLength,
+        attemptCount: state == TransferState.completed ? 1 : 0,
+      );
+      final imported = <String>[];
+      final adapter = ListingAdapter([
+        pendingJpeg,
+        pendingRaw,
+        savedPng,
+        queuedMp4,
+      ]);
+      await openGallery(
+        tester,
+        adapter: adapter,
+        cameraName: '相机',
+        cameraId: 'body',
+        hasSharedStorage: true,
+        importedJobs: () => [
+          jobFor(savedPng, id: 'saved-job', state: TransferState.completed),
+          jobFor(queuedMp4, id: 'queued-job', state: TransferState.queued),
+        ],
+        resolveDestination: (_) =>
+            PrivateImportDestination(Directory.systemTemp),
+        onImport: (files, _) async {
+          imported.addAll(files.map((file) => file.id));
+        },
+      );
+      for (final file in [pendingJpeg, pendingRaw, savedPng, queuedMp4]) {
+        await tester.tap(find.byKey(ValueKey('select-${file.id}')));
+        await tester.pump();
+      }
+      await tester.tap(find.text('导入'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('导入 2 个原始文件？'), findsOneWidget);
+      expect(find.text('6.0 MB'), findsOneWidget);
+      expect(find.textContaining('JPEG × 1'), findsOneWidget);
+      expect(find.textContaining('RAW × 1'), findsOneWidget);
+      expect(find.text('跳过 2 个已保存或已在队列的文件。'), findsOneWidget);
+
+      await tester.tap(find.text('加入导入队列'));
+      await tester.pumpAndSettle();
+
+      expect(imported, unorderedEquals(['pending-jpeg', 'pending-raw']));
+      expect(find.text('已选 0 个文件'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'zero pending originals opens the queue without clearing selection',
+    (tester) async {
+      final saved = CameraFile(
+        id: 'saved',
+        name: 'DSC_2001.JPG',
+        extension: 'JPG',
+        format: CameraFileFormat.jpeg,
+        byteLength: 1000000,
+        capturedAt: DateTime(2026, 11, 12),
+        thumbnailKey: 'saved-v1',
+        directory: 'card/DCIM',
+      );
+      final job = TransferJob(
+        id: 'saved-job',
+        cameraId: 'body',
+        cameraFileId: saved.id,
+        sourceVersion: saved.thumbnailKey,
+        sourceName: saved.name,
+        sourceDirectory: saved.directory,
+        sourceCapturedAt: saved.capturedAt?.toUtc(),
+        checksum: 'b' * 64,
+        destinationPath: '/storage/CamPort/${saved.name}',
+        targetKind: 'appPrivate',
+        targetId: '/storage/CamPort',
+        publishState: PublishState.published,
+        state: TransferState.completed,
+        bytesTransferred: saved.byteLength,
+        totalBytes: saved.byteLength,
+        attemptCount: 1,
+      );
+      var imported = 0;
+      var queueOpened = 0;
+      await openGallery(
+        tester,
+        adapter: ListingAdapter([saved]),
+        cameraName: '相机',
+        cameraId: 'body',
+        importedJobs: () => [job],
+        onOpenQueue: () => queueOpened++,
+        onImport: (_, _) async => imported++,
+      );
+      await tester.tap(find.byKey(const ValueKey('select-saved')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('导入'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('导入 0 个原始文件？'), findsOneWidget);
+      expect(find.text('跳过 1 个已保存或已在队列的文件。'), findsOneWidget);
+      expect(find.text('加入导入队列'), findsNothing);
+      await tester.tap(find.text('查看导入队列'));
+      await tester.pumpAndSettle();
+
+      expect(imported, 0);
+      expect(queueOpened, 1);
+      expect(find.text('已选 1 个文件'), findsOneWidget);
+    },
+  );
+
   testWidgets('failed import keeps the selection for retry', (tester) async {
     final adapter = ListingAdapter([dated('photo', 12)]);
     await openGallery(
@@ -549,6 +724,49 @@ void main() {
 
     expect(find.text('已选 1 个文件'), findsOneWidget);
     expect(find.textContaining('选择已保留'), findsOneWidget);
+  });
+
+  testWidgets('cancelling the confirmation keeps the selection intact', (
+    tester,
+  ) async {
+    var imported = 0;
+    await openGallery(
+      tester,
+      adapter: ListingAdapter([dated('photo', 12)]),
+      cameraName: '相机',
+      onImport: (_, _) async => imported++,
+    );
+    await tester.tap(find.byKey(const ValueKey('select-photo')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('导入'));
+    await tester.pumpAndSettle();
+    expect(find.text('导入 1 个原始文件？'), findsOneWidget);
+
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+
+    expect(imported, 0);
+    expect(find.text('已选 1 个文件'), findsOneWidget);
+  });
+
+  testWidgets('import confirmation renders in dark theme', (tester) async {
+    await openGallery(
+      tester,
+      adapter: ListingAdapter([dated('photo', 12)]),
+      cameraName: '相机',
+      theme: ThemeData.dark(useMaterial3: true),
+      hasSharedStorage: true,
+      onImport: (_, _) async {},
+    );
+    await tester.tap(find.byKey(const ValueKey('select-photo')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('导入'));
+    await tester.pumpAndSettle();
+
+    expect(tester.takeException(), isNull);
+    expect(find.text('导入 1 个原始文件？'), findsOneWidget);
+    expect(find.textContaining('JPEG × 1'), findsOneWidget);
+    expect(find.text('保存位置'), findsOneWidget);
   });
 
   testWidgets('verified local imports feed the compressed preview path', (

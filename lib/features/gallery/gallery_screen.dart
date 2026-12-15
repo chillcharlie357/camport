@@ -335,14 +335,24 @@ class _GalleryScreenState extends State<GalleryScreen> {
     if (_importing || files.isEmpty) return;
     final selection = _controller.selection;
     final session = _calendarSession;
+    final summary = summarizeGalleryImport(
+      files: files,
+      jobs: widget.importedJobs?.call() ?? const [],
+      cameraId: widget.cameraId,
+    );
     setState(() => _importing = true);
     try {
       final choice = await showGalleryImportDialog(
         context,
-        files: files,
+        files: summary.pendingFiles,
+        skippedCount: summary.skippedCount,
         hasSharedStorage: widget.hasSharedStorage,
       );
       if (!mounted || choice == null) return;
+      if (choice.viewQueue) {
+        widget.onOpenQueue?.call();
+        return;
+      }
       if (widget.isConnected?.call() == false) {
         throw StateError('相机已断开，请重连后重试');
       }
@@ -355,7 +365,7 @@ class _GalleryScreenState extends State<GalleryScreen> {
       if (target == null) {
         throw StateError('缺少保存目标，无法导入');
       }
-      await action(files, target);
+      await action(summary.pendingFiles, target);
       if (!mounted || session != _calendarSession) return;
       selection.removeImported(files);
       widget.onOpenQueue?.call();
