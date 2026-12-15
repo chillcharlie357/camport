@@ -94,8 +94,8 @@ final class CameraCalendarController extends ChangeNotifier {
       counts.update(file.format, (count) => count + 1, ifAbsent: () => 1);
     }
     const order = [
-      CameraFileFormat.raw,
       CameraFileFormat.jpeg,
+      CameraFileFormat.raw,
       CameraFileFormat.png,
       CameraFileFormat.mp4,
       CameraFileFormat.avchd,

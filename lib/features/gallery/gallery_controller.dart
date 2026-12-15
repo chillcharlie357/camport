@@ -200,6 +200,42 @@ final class GalleryController extends ChangeNotifier {
 
   void toggleEntrySelection(GalleryEntry entry) => selection.toggleEntry(entry);
 
+  bool removeFile(String id, {String? sourceVersion}) {
+    if (_isDisposed) return false;
+    final file = _byId[id];
+    if (file == null) return false;
+    if (sourceVersion != null && sourceVersion != file.thumbnailKey) {
+      return false;
+    }
+    _invalidateView();
+    _byId.remove(id);
+    _identities.remove(id);
+    selection.remove(id);
+    notifyListeners();
+    return true;
+  }
+
+  bool allSelectedForDate(String date) {
+    final entries = visibleEntries
+        .where((entry) => galleryEntryDateKey(entry) == date)
+        .toList(growable: false);
+    return entries.isNotEmpty &&
+        entries.every((entry) => selection.selectionFor(entry) == true);
+  }
+
+  void toggleDateSelection(String date) {
+    final entries = visibleEntries
+        .where((entry) => galleryEntryDateKey(entry) == date)
+        .toList(growable: false);
+    if (entries.isEmpty) return;
+    selection.setSelected(
+      [for (final entry in entries) ...entry.members],
+      selected: !entries.every(
+        (entry) => selection.selectionFor(entry) == true,
+      ),
+    );
+  }
+
   /// Members with the same photo filename key, even when the gallery is split or
   /// format-filtered. Inspecting these does not add hidden files to selection.
   List<CameraFile> membersFor(GalleryEntry entry) => List.unmodifiable(
@@ -221,6 +257,7 @@ final class GalleryController extends ChangeNotifier {
   final _byId = <String, CameraFile>{};
   Iterable<CameraFile> get _files => _byId.values;
   String? _nextCursor;
+  final _seenCursors = <String>{};
   bool _isLoadingMore = false;
   Object? _loadMoreError;
   CameraFileFormat? _activeFormat;
@@ -325,8 +362,8 @@ final class GalleryController extends ChangeNotifier {
     }
 
     const order = [
-      CameraFileFormat.raw,
       CameraFileFormat.jpeg,
+      CameraFileFormat.raw,
       CameraFileFormat.png,
       CameraFileFormat.mp4,
       CameraFileFormat.avchd,
@@ -408,6 +445,7 @@ final class GalleryController extends ChangeNotifier {
     _byId.clear();
     _identities.clear();
     _nextCursor = null;
+    _seenCursors.clear();
     _isLoadingMore = false;
     _loadMoreError = null;
     notifyListeners();
@@ -471,14 +509,20 @@ final class GalleryController extends ChangeNotifier {
     }
   }
 
-  void _acceptPage(List<CameraFile> items, String? nextCursor) {
+  void _acceptPage(
+    List<CameraFile> items,
+    String? nextCursor, {
+    bool stopped = false,
+  }) {
     _invalidateView();
-    _nextCursor = nextCursor;
+    _nextCursor = stopped ? null : nextCursor;
+    if (!stopped && nextCursor != null) _seenCursors.add(nextCursor);
     for (final file in items) {
       _byId[file.id] = file;
       _identities[file.id] = photoIdentity(file, cameraId: cameraId);
     }
     selection.reconcile(items, complete: false);
+    if (stopped) return;
     if (!_hasDate && items.any((file) => file.capturedAt != null)) {
       _hasDate = true;
       _recordTime('firstDate');
@@ -505,8 +549,9 @@ final class GalleryController extends ChangeNotifier {
           newestFirst: timeOrder == GalleryTimeOrder.newestFirst,
         );
         if (!_isCurrentRequest(generation)) return;
-        if (page.nextCursor == cursor) throw StateError('相机分页没有前进，请重新载入图库');
-        _acceptPage(page.items, page.nextCursor);
+        final repeatedCursor =
+            page.nextCursor != null && _seenCursors.contains(page.nextCursor);
+        _acceptPage(page.items, page.nextCursor, stopped: repeatedCursor);
         _pageIndex++;
         assert(
           devLog(
@@ -518,7 +563,7 @@ final class GalleryController extends ChangeNotifier {
                 'page': _pageIndex,
                 'items': page.items.length,
                 'scanned': scannedCount,
-                'has_more': page.nextCursor != null,
+                'has_more': hasMore,
                 'page_size': pageSize,
                 'newest_first': timeOrder == GalleryTimeOrder.newestFirst,
                 'cursor': cursor ?? 'start',
@@ -526,6 +571,9 @@ final class GalleryController extends ChangeNotifier {
             ),
           ),
         );
+        if (repeatedCursor) {
+          throw StateError('相机分页游标重复，已停止继续扫描');
+        }
         if (hasMore) notifyListeners();
       }
     } catch (error, stack) {
@@ -581,6 +629,7 @@ final class GalleryController extends ChangeNotifier {
     _isLoading = false;
     _isLoadingMore = false;
     _nextCursor = null;
+    _seenCursors.clear();
     _loadMoreError = null;
     _loadError = null;
     final previous = _byId.keys.toSet();

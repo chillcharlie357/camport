@@ -400,6 +400,91 @@ void main() {
   );
 
   testWidgets(
+    'day header selects every physical file and shares partial and clear state',
+    (tester) async {
+      await openGallery(tester);
+      expect(find.text('全选'), findsOneWidget);
+      expect(find.text('取消全选'), findsNothing);
+
+      await tester.tap(find.byKey(const ValueKey('select-raw-1')));
+      await tester.pumpAndSettle();
+      expect(find.text('已选 2 个文件'), findsOneWidget);
+      expect(find.text('全选'), findsOneWidget);
+
+      await tester.tap(find.text('全选'));
+      await tester.pumpAndSettle();
+      expect(find.text('已选 24 个文件'), findsOneWidget);
+      expect(find.text('取消全选'), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('select-raw-1')));
+      await tester.pumpAndSettle();
+      expect(find.text('已选 22 个文件'), findsOneWidget);
+      expect(find.text('全选'), findsOneWidget);
+
+      await tester.tap(find.text('清除'));
+      await tester.pumpAndSettle();
+      expect(find.text('已选 0 个文件'), findsOneWidget);
+      expect(find.text('全选'), findsOneWidget);
+    },
+  );
+
+  testWidgets('calendar gallery exposes time order in the display sheet', (
+    tester,
+  ) async {
+    final date = DateTime.now();
+    final calendarAdapter = FakeCalendarAdapter(
+      files: [
+        calendarPhoto('older', DateTime(date.year, date.month, 10)),
+        calendarPhoto('newer', DateTime(date.year, date.month, 12)),
+      ],
+    );
+    final calendar = CameraCalendarController(
+      adapter: calendarAdapter,
+      cameraId: 'camera-1',
+      store: MemoryMetadataStore(),
+    );
+    addTearDown(calendar.dispose);
+    await tester.runAsync(() => calendar.ready);
+    final prefs = GalleryPreferences(store: MemoryStore());
+    addTearDown(prefs.dispose);
+    await prefs.ready;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light,
+        home: GalleryScreen(
+          adapter: calendarAdapter,
+          calendar: calendar,
+          preferences: prefs,
+          initialFiles: calendar.files,
+          initialDate:
+              '${date.year}-${date.month.toString().padLeft(2, '0')}-12',
+          autoLoad: false,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await openFilters(tester);
+    expect(find.text('拍摄时间'), findsOneWidget);
+    expect(find.text('最新优先'), findsOneWidget);
+    expect(find.text('最早优先'), findsOneWidget);
+
+    await tester.tap(find.widgetWithText(ChoiceChip, '最早优先'));
+    await tester.pumpAndSettle();
+    expect(prefs.timeOrder, GalleryTimeOrder.oldestFirst);
+    await tester.tap(find.byTooltip('关闭筛选'));
+    await tester.pumpAndSettle();
+
+    await openFilters(tester);
+    expect(
+      tester
+          .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, '最早优先'))
+          .selected,
+      isTrue,
+    );
+  });
+
+  testWidgets(
     'tile tap previews members without selection or rating controls',
     (tester) async {
       await openGallery(tester);
