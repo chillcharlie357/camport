@@ -50,10 +50,10 @@
 - 通过 ObjectInfo 获取文件名、格式、大小和可用拍摄时间等元数据。
 - 日历只读文件元信息，按拍摄日期统计物理文件。同拍 RAW 和 JPEG 各计一次，即使图库将它们合并显示。`GetObjectHandles` 返回的对象还可能包含目录，不能直接用作文件数。
 - 首扫默认先报告 8 个文件，再继续分批更新。返回日历或扫描重试时，保留已显示的较完整结果，不退回首批 8 条。已有[完整快照](https://github.com/chillcharlie357/camport/blob/main/docs/adr/0004-cached-metadata-snapshot.md)时，后台校准成功后再替换，只有完整结果能确认文件已删除。
-- ZV-E10 真机已确认 `GetObjectHandles (0x1007)` 会返回 association（目录）句柄，媒体句柄跨会话稳定。快照以已核实的相机序列号加存储信息指纹为键（空卷标不可靠）；复用快照时只对新增句柄调用 `GetObjectInfo (0x1008)`，目录句柄描述后跳过。同一句柄内容被替换且句柄与存储指纹未变时，当前只能靠手动完整刷新检测。
+- ZV-E10 真机已确认 `GetObjectHandles (0x1007)` 会返回 association（目录）句柄，媒体句柄跨会话稳定。快照以已核实的相机序列号加存储信息指纹为键（空卷标不可靠）；复用快照时只对新增句柄调用 `GetObjectInfo (0x1008)`。目录句柄不进入媒体列表，但其名称与 parent 可用于沿 association 父链解析真实卡目录（如 `DCIM/100MSDCF`），并校验目录名、循环、深度（≤32）与存储归属；无法确认时回退为不透明内部标识并在 UI 隐藏。同一句柄内容被替换且句柄与存储指纹未变时，当前只能靠手动完整刷新检测。
 - 用稳定的存储信息哈希构建缩略图缓存键，避免错配缓存。
 - 分页扫描只取文件元信息。展示时按需解析并缓存[拍摄方向](https://github.com/chillcharlie357/camport/blob/main/docs/research/sony-ptpip-protocol.md#拍摄方向)，不根据 ObjectInfo 宽高猜测。
-- 单图拍摄详情只按需读取当前原片开头的 JPEG/TIFF EXIF（最多 64 KiB，复用预览受限范围读取），不从 `ObjectInfo` 或预览图尺寸推断原片分辨率，不借用同拍 RAW 的元数据，也不记录 GPS 坐标。
+- 单图拍摄详情只按需读取当前原片开头的 JPEG/TIFF EXIF（最多 64 KiB，复用预览受限范围读取）；缺少 EXIF 尺寸标签时仅在前缀内有完整 JPEG SOF 帧头时读取编码分辨率，不从 `ObjectInfo` 或预览图尺寸推断原片分辨率，不借用同拍 RAW 的元数据，也不记录 GPS 坐标。
 
 ## 缩略图
 

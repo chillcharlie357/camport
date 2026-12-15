@@ -30,8 +30,12 @@ CamPort returned those fields and the following exposure values.
 
 - All three parsed a capture timestamp. The test checks presence only.
   The orientation tag and EXIF pixel dimensions are absent. Both orientation
-  readers leave orientation unset, and the details model leaves resolution,
-  pixel count, and aspect ratio unset even though the JPEG frame has dimensions.
+  readers leave orientation unset. The details model reads the encoded JPEG
+  width and height from the bounded SOF frame header instead of using preview
+  dimensions, so resolution, pixel count, and aspect ratio are available:
+  `airplane.jpg` is 487 × 378 (`18.4 万像素`, 487 : 378),
+  `bay_bridge.jpg` is 1190 × 767 (`91.3 万像素`, 1190 : 767), and
+  `boston.jpg` is 983 × 609 (`59.9 万像素`, 983 : 609).
 - A view of each JPEG's bytes ending four bytes into the EXIF TIFF header
   produced no shooting metadata, orientation, or histogram. This exercises an
   intentionally truncated view in memory. The SDK files remain intact.
