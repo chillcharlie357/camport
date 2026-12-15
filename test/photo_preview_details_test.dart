@@ -5,6 +5,7 @@ import 'package:camport/data/local/gallery_preferences.dart';
 import 'package:camport/domain/models/camera_file.dart';
 import 'package:camport/domain/models/camera_page.dart';
 import 'package:camport/domain/models/transfer_progress.dart';
+import 'package:camport/domain/models/transfer_job.dart';
 import 'package:camport/domain/ports/camera_adapter.dart';
 import 'package:camport/domain/ports/preview_range_source.dart';
 import 'package:camport/features/gallery/gallery_controller.dart';
@@ -124,6 +125,7 @@ Future<void> _showPreview(
   Size size = const Size(390, 844),
   Future<PreviewImportResult> Function(List<CameraFile>)? onImport,
   Future<Uint8List> Function(String path)? readSavedPhoto,
+  Iterable<TransferJob> Function()? importedJobs,
 }) async {
   tester.view.physicalSize = size;
   final theme = brightness == Brightness.dark
@@ -152,6 +154,7 @@ Future<void> _showPreview(
         isDemo: false,
         onImport: onImport,
         readSavedPhoto: readSavedPhoto,
+        importedJobs: importedJobs,
       ),
     ),
   );
@@ -736,6 +739,65 @@ void main() {
         findsOneWidget,
       );
       expect(_detailRow('曝光模式', '光圈优先'), findsOneWidget);
+      _expectBoundedHeaderReads(harness, [jpeg]);
+    },
+  );
+
+  testWidgets(
+    'verified completed queue job shows saved status and path in details',
+    (tester) async {
+      const savedPath = '/storage/Download/CamPort/DSC_0042.JPG';
+      final jpeg = _file(
+        'jpeg',
+        'DSC_0042.JPG',
+        capturedAt: DateTime(2026, 11, 12, 16, 32),
+      );
+      final harness = await _createHarness(tester, [jpeg]);
+      harness.adapter.heads['jpeg'] = realisticJpegExif();
+      final jobs = <TransferJob>[
+        TransferJob(
+          id: 'job-jpeg',
+          cameraId: '',
+          cameraFileId: jpeg.id,
+          sourceVersion: jpeg.thumbnailKey,
+          sourceName: jpeg.name,
+          sourceDirectory: jpeg.directory,
+          sourceCapturedAt: jpeg.capturedAt?.toUtc(),
+          destinationPath: savedPath,
+          state: TransferState.completed,
+          publishState: PublishState.published,
+          verification: PublicationStatus.matched,
+          bytesTransferred: jpeg.byteLength,
+          totalBytes: jpeg.byteLength,
+          attemptCount: 1,
+        ),
+      ];
+      await _showPreview(
+        tester,
+        harness,
+        importedJobs: () => jobs,
+        readSavedPhoto: (_) async => _previewBytes,
+      );
+      expect(find.text('保存位置：$savedPath'), findsOneWidget);
+
+      await _openDetails(tester);
+      expect(_detailRow('原片状态', '已保存原片'), findsOneWidget);
+      expect(_detailRow('保存位置', savedPath), findsOneWidget);
+
+      jobs.first = jobs.first.copyWith(
+        verification: PublicationStatus.lengthMismatch,
+      );
+      await _closeDetails(tester);
+      await _showPreview(
+        tester,
+        harness,
+        importedJobs: () => jobs,
+        readSavedPhoto: (_) async => _previewBytes,
+      );
+      expect(find.textContaining('保存位置：'), findsNothing);
+      await _openDetails(tester);
+      expect(_detailRow('原片状态', '未下载'), findsOneWidget);
+      expect(_anyDetailRow('保存位置'), findsNothing);
       _expectBoundedHeaderReads(harness, [jpeg]);
     },
   );
