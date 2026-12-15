@@ -112,8 +112,9 @@ class GallerySelectionSummary extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final current = entry;
+    final scheme = Theme.of(context).colorScheme;
     return Material(
-      color: AppTheme.canvas,
+      color: scheme.surface,
       child: SafeArea(
         top: false,
         minimum: const EdgeInsets.symmetric(horizontal: 12),
