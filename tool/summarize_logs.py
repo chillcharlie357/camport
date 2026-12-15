@@ -34,8 +34,11 @@ def _percentile(values, fraction):
 
 
 def _duration_summary(records):
-    values = [record["duration_ms"] for record in records
-              if isinstance(record.get("duration_ms"), (int, float))]
+    values = [
+        value
+        for record in records
+        if (value := _record_timing(record)) is not None
+    ]
     if not values:
         return {"count": 0, "min": None, "p50": None,
                 "p95": None, "max": None}
@@ -49,8 +52,136 @@ def _duration_summary(records):
     }
 
 
+def _record_timing(record):
+    duration = record.get("duration_ms")
+    if isinstance(duration, (int, float)):
+        return duration
+    fields = record.get("fields")
+    if not isinstance(fields, dict):
+        return None
+    for key in ("total_ms", "elapsed_ms", "local_ms", "remote_ms",
+                "thumbnail_ms", "range_ms"):
+        value = fields.get(key)
+        if isinstance(value, (int, float)):
+            return value
+    return None
+
+
 def _event_counts(records):
     return dict(sorted(Counter(record["event"] for record in records).items()))
+
+
+def _performance_summary(records):
+    by_stage = defaultdict(list)
+    for record in records:
+        value = _record_timing(record)
+        if value is None:
+            continue
+        fields = record.get("fields")
+        stage = fields.get("stage") if isinstance(fields, dict) else None
+        by_stage[(record["event"], stage or "-")].append(value)
+    summary = []
+    for (event, stage), values in by_stage.items():
+        summary.append({
+            "event": event,
+            "stage": stage,
+            **_duration_summary([
+                {"duration_ms": value} for value in values
+            ]),
+        })
+    summary.sort(key=lambda item: (
+        -(item["p95"] or 0),
+        item["event"],
+        item["stage"],
+    ))
+    return summary
+
+
+def _slow_events(records):
+    slow = []
+    for record in records:
+        fields = record.get("fields")
+        if not isinstance(fields, dict) or fields.get("slow") is not True:
+            continue
+        threshold_count = fields.get("threshold_count")
+        slow.append({
+            "seq": record.get("seq"),
+            "event": record.get("event"),
+            "stage": fields.get("stage"),
+            "metric_ms": _record_timing(record),
+            "threshold_ms": fields.get("threshold_ms"),
+            "metric_count": (
+                fields.get("queued_count")
+                if threshold_count is not None
+                else None
+            ),
+            "threshold_count": threshold_count,
+            "op_id": record.get("op_id"),
+            "session_id": record.get("session_id"),
+            "scan_id": record.get("scan_id"),
+            "job_id": record.get("job_id"),
+        })
+    slow.sort(key=lambda item: (
+        -(item["metric_ms"] or 0),
+        -(item["metric_count"] or 0),
+        item["seq"] or 0,
+    ))
+    return slow
+
+
+def _thumbnail_summary(records):
+    thumbnails = [
+        record
+        for record in records
+        if record.get("event") in {
+            "thumbnail.loaded",
+            "thumbnail.unavailable",
+            "thumbnail.failed",
+            "thumbnail.viewport",
+        }
+    ]
+    loaded = [r for r in thumbnails if r["event"] == "thumbnail.loaded"]
+    unavailable = [
+        r for r in thumbnails if r["event"] == "thumbnail.unavailable"
+    ]
+    failed = [r for r in thumbnails if r["event"] == "thumbnail.failed"]
+
+    def reasons(items):
+        counts = Counter()
+        for item in items:
+            fields = item.get("fields")
+            if isinstance(fields, dict) and isinstance(fields.get("reason"), str):
+                counts[fields["reason"]] += 1
+        return dict(sorted(counts.items()))
+
+    def stages(items):
+        counts = Counter()
+        for item in items:
+            fields = item.get("fields")
+            if isinstance(fields, dict):
+                counts[fields.get("stage", "-")] += 1
+        return dict(sorted(counts.items()))
+
+    return {
+        "loaded": len(loaded),
+        "unavailable": len(unavailable),
+        "failed": len(failed),
+        "failure_reasons": reasons(failed),
+        "unavailable_reasons": reasons(unavailable),
+        "viewports_all_failed": sum(
+            1
+            for record in thumbnails
+            if record["event"] == "thumbnail.viewport"
+            and isinstance(record.get("fields"), dict)
+            and record["fields"].get("all_failed") is True
+        ),
+        "stages": {
+            "loaded": stages(loaded),
+            "unavailable": stages(unavailable),
+            "failed": stages(failed),
+        },
+        "no_success": bool(failed) and not loaded,
+    }
 
 
 def _is_error(record):
@@ -95,6 +226,9 @@ def summarize_records(records, issues, sources):
         "error_counts": dict(sorted(Counter(
             error.get("event", "unknown") for error in errors).items())),
         "duration_ms": _duration_summary(records),
+        "performance": _performance_summary(records),
+        "slow_events": _slow_events(records),
+        "thumbnails": _thumbnail_summary(records),
         "groups": groups,
         "errors": [
             {
@@ -261,6 +395,75 @@ def print_text(summary):
             )
     else:
         print("  (none)")
+
+    print("Performance by event and stage:")
+    if summary["performance"]:
+        for item in summary["performance"]:
+            print(
+                f"  {item['event']} stage={item['stage']} "
+                f"n={item['count']} p50={item['p50']}ms "
+                f"p95={item['p95']}ms max={item['max']}ms"
+            )
+    else:
+        print("  (none)")
+
+    print("Slow events:")
+    if summary["slow_events"]:
+        for item in summary["slow_events"]:
+            ids = " ".join(
+                f"{key}={item[key]}"
+                for key in CORRELATION_KEYS
+                if item.get(key)
+            )
+            stage = f" stage={item['stage']}" if item.get("stage") else ""
+            if item.get("threshold_count") is not None:
+                metric = (
+                    f"metric={item['metric_count']} count "
+                    f"threshold={item['threshold_count']} count"
+                )
+            else:
+                metric = (
+                    f"metric={item['metric_ms']}ms "
+                    f"threshold={item['threshold_ms']}ms"
+                )
+            print(
+                f"  seq={item['seq']} {item['event']}{stage} {metric}"
+                f"{f' {ids}' if ids else ''}"
+            )
+    else:
+        print("  (none)")
+
+    thumbnails = summary["thumbnails"]
+    print(
+        "Thumbnails: "
+        f"loaded={thumbnails['loaded']} "
+        f"unavailable={thumbnails['unavailable']} "
+        f"failed={thumbnails['failed']}"
+    )
+    if thumbnails["failure_reasons"]:
+        print(
+            "  failure reasons: "
+            + ", ".join(
+                f"{reason}={count}"
+                for reason, count in thumbnails["failure_reasons"].items()
+            )
+        )
+    if thumbnails["unavailable_reasons"]:
+        print(
+            "  unavailable reasons: "
+            + ", ".join(
+                f"{reason}={count}"
+                for reason, count
+                in thumbnails["unavailable_reasons"].items()
+            )
+        )
+    if thumbnails["viewports_all_failed"]:
+        print(
+            "  viewports with no ready visible item: "
+            f"{thumbnails['viewports_all_failed']}"
+        )
+    if thumbnails["no_success"]:
+        print("  detection: no successful thumbnail requests in this log")
 
     print("Correlated operations:")
     if summary["groups"]:

@@ -62,6 +62,7 @@ abstract final class DiagnosticEvents {
   static const ptpStorageListLoaded = 'ptp.storage.list.loaded';
 
   static const metadataFileLoaded = 'metadata.file.loaded';
+  static const metadataFileVersionChanged = 'metadata.file.version_changed';
   static const metadataOrientationResolved = 'metadata.orientation.resolved';
   static const metadataOrientationFailed = 'metadata.orientation.failed';
   static const metadataOrientationBatch = 'metadata.orientation.batch';
@@ -77,9 +78,13 @@ abstract final class DiagnosticEvents {
   static const thumbnailLoaded = 'thumbnail.loaded';
   static const thumbnailFailed = 'thumbnail.failed';
   static const thumbnailUnavailable = 'thumbnail.unavailable';
+  static const thumbnailViewport = 'thumbnail.viewport';
   static const previewRequested = 'preview.requested';
   static const previewLoaded = 'preview.loaded';
   static const previewFailed = 'preview.failed';
+  static const previewStage = 'preview.stage';
+  static const previewRange = 'preview.range';
+  static const previewPrefetch = 'preview.prefetch';
 
   static const importBatchAdded = 'import.batch.added';
   static const importRunStarted = 'import.run.started';
@@ -140,6 +145,7 @@ abstract final class DiagnosticEvents {
     ptpCommandFailed,
     ptpStorageListLoaded,
     metadataFileLoaded,
+    metadataFileVersionChanged,
     metadataOrientationResolved,
     metadataOrientationFailed,
     metadataOrientationBatch,
@@ -153,9 +159,13 @@ abstract final class DiagnosticEvents {
     thumbnailLoaded,
     thumbnailFailed,
     thumbnailUnavailable,
+    thumbnailViewport,
     previewRequested,
     previewLoaded,
     previewFailed,
+    previewStage,
+    previewRange,
+    previewPrefetch,
     importBatchAdded,
     importRunStarted,
     importRunFinished,
@@ -178,6 +188,7 @@ abstract final class DiagnosticEvents {
 abstract final class DiagnosticFieldNames {
   static const all = <String>{
     'adapter',
+    'all_failed',
     'attempt',
     'attempt_count',
     'batch_size',
@@ -186,9 +197,13 @@ abstract final class DiagnosticFieldNames {
     'bytes',
     'bytes_transferred',
     'cached',
+    'cache_hit',
+    'camera_ms',
     'camera_count',
     'camera_id',
     'cancelled',
+    'changed_fields',
+    'command_ms',
     'connected',
     'connection_kind',
     'connection_id',
@@ -196,7 +211,9 @@ abstract final class DiagnosticFieldNames {
     'count',
     'data_limit',
     'description_count',
+    'describe_ms',
     'disk_cache',
+    'disk_read_ms',
     'elapsed_ms',
     'error_code',
     'error_type',
@@ -212,38 +229,60 @@ abstract final class DiagnosticFieldNames {
     'has_image',
     'has_more',
     'host',
+    'get_thumb_ms',
     'image_height',
     'image_width',
+    'import_active',
+    'in_flight',
     'items',
+    'length',
+    'local_ms',
     'loopback',
     'manufacturer',
     'max_attempts',
+    'max_concurrent',
     'media_server',
+    'method',
     'model',
     'network_count',
     'operation',
     'operations_count',
     'orientation',
+    'orientation_ms',
+    'offset',
     'page',
     'page_size',
     'parameters_count',
     'port',
     'profile_id',
     'publish_state',
+    'prefetch_count',
+    'prefetched',
     'quality',
     'queued',
+    'queued_count',
+    'queue_wait_ms',
+    'range_ms',
+    'ranges',
     'reason',
+    'ready_count',
     'received_bytes',
+    'remote_ms',
     'resolved',
+    'result',
     'response_count',
+    'resize_ms',
     'retryable',
     'reconnect',
+    'scan_active',
     'scanned',
     'session',
     'shared',
     'sink',
+    'slow',
     'source',
     'ssdp_targets',
+    'stage',
     'state',
     'status_code',
     'cursor',
@@ -252,10 +291,16 @@ abstract final class DiagnosticFieldNames {
     'target_kind',
     'thumbnail_bytes',
     'thumbnail_height',
+    'thumbnail_ms',
     'thumbnail_width',
+    'threshold_count',
+    'threshold_ms',
     'total_bytes',
+    'total_ms',
     'transaction_id',
+    'unavailable_count',
     'url_count',
+    'visible_count',
     'newest_first',
   };
 }

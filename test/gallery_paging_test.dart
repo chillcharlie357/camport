@@ -24,6 +24,85 @@ class PagingAdapter extends ListingAdapter {
 }
 
 void main() {
+  test(
+    'JPEG filter retains only unique, versioned, same-capture RAW matches',
+    () async {
+      final prefs = GalleryPreferences(store: MemoryStore());
+      await prefs.ready;
+      addTearDown(prefs.dispose);
+      final time = DateTime(2026, 12, 15, 9, 30);
+      CameraFile photo(
+        String id,
+        String name, {
+        String? directory = 'camera/card/DCIM',
+        String? version = 'v1',
+        DateTime? capturedAt,
+        int byteLength = 10000000,
+      }) => CameraFile(
+        id: id,
+        name: name,
+        extension: name.split('.').last,
+        format: CameraFileFormat.fromFileName(name),
+        byteLength: byteLength,
+        directory: directory,
+        thumbnailKey: version,
+        capturedAt: capturedAt,
+      );
+      final jpeg = photo('jpg', 'DSC05866.JPG', capturedAt: time);
+      final raw = photo('raw', 'dsc05866.ARW', capturedAt: time.toUtc());
+      final adapter = PagingAdapter();
+      final controller = GalleryController(
+        adapter: adapter,
+        preferences: prefs,
+        initialFiles: [jpeg],
+        initialFormat: CameraFileFormat.jpeg,
+      );
+      addTearDown(controller.dispose);
+      expect(controller.pairedRawFor(jpeg), isNull);
+      controller.mergeFiles([raw]);
+      expect(controller.visibleFiles, [jpeg]);
+      expect(controller.pairedRawFor(jpeg), same(raw));
+      controller.toggleSelection(jpeg);
+      expect(controller.selectedFiles, [jpeg]);
+      controller.mergeFiles([photo('other', raw.name, capturedAt: time)]);
+      expect(controller.pairedRawFor(jpeg), isNull);
+      for (final invalid in [
+        photo('raw', raw.name),
+        photo('raw', raw.name, capturedAt: time, directory: null),
+        photo('raw', raw.name, capturedAt: time, version: null),
+        photo(
+          'raw',
+          raw.name,
+          capturedAt: time,
+          directory: 'camera/other/DCIM',
+        ),
+        photo('raw', 'DSC05867.ARW', capturedAt: time),
+        photo(
+          'raw',
+          raw.name,
+          capturedAt: time.add(const Duration(seconds: 1)),
+        ),
+      ]) {
+        controller.replaceFiles([jpeg, invalid]);
+        expect(controller.pairedRawFor(jpeg), isNull);
+      }
+      controller.replaceFiles([jpeg, raw]);
+      expect(controller.pairedRawFor(jpeg), same(raw));
+      final replacement = photo(
+        jpeg.id,
+        jpeg.name,
+        capturedAt: time,
+        byteLength: jpeg.byteLength + 1,
+      );
+      controller.mergeFiles([replacement]);
+      expect(controller.pairedRawFor(jpeg), isNull);
+      expect(controller.pairedRawFor(replacement), same(raw));
+      controller.replaceFiles([jpeg]);
+      expect(controller.pairedRawFor(jpeg), isNull);
+      expect(adapter.requests, isEmpty);
+    },
+  );
+
   Future<GalleryController> open(PagingAdapter adapter) async {
     final prefs = GalleryPreferences(store: MemoryStore());
     await prefs.ready;
@@ -71,6 +150,81 @@ void main() {
       await Future<void>.delayed(Duration.zero);
       expect(controller.visibleFiles.map((f) => f.id), ['raw', 'fresh']);
       expect(controller.isLoadingMore, isFalse);
+    },
+  );
+
+  test(
+    'mergeFiles updates in place, appends new files and keeps pagination state',
+    () async {
+      final adapter = PagingAdapter();
+      final controller = await open(adapter);
+      expect(controller.hasMore, isTrue);
+      expect(controller.isLoadingMore, isTrue);
+      expect(adapter.requests, [null, 'next']);
+
+      final updated = CameraFile(
+        id: 'raw',
+        name: 'DSC_1.ARW',
+        extension: 'ARW',
+        format: CameraFileFormat.raw,
+        byteLength: 200,
+        thumbnailKey: 'raw-v2',
+      );
+      final removed = controller.mergeFiles([
+        updated,
+        file('new', 'DSC_2.JPG'),
+      ]);
+
+      expect(removed, isEmpty);
+      expect(controller.visibleFiles.map((item) => item.id), ['raw', 'new']);
+      expect(controller.visibleFiles.first.byteLength, 200);
+      expect(controller.visibleFiles.first.thumbnailKey, 'raw-v2');
+      expect(controller.hasMore, isTrue);
+      expect(controller.isLoadingMore, isTrue);
+      expect(controller.loadMoreError, isNull);
+      expect(adapter.requests, [null, 'next']);
+
+      adapter.gate.complete(CameraPage(items: [file('jpg', 'DSC_1.JPG')]));
+      await Future<void>.delayed(Duration.zero);
+      expect(controller.hasMore, isFalse);
+      expect(controller.isLoadingMore, isFalse);
+      expect(controller.visibleFiles.map((item) => item.id), [
+        'raw',
+        'new',
+        'jpg',
+      ]);
+    },
+  );
+
+  test(
+    'mergeFiles removes missing files only for a complete refresh',
+    () async {
+      final adapter = PagingAdapter();
+      final controller = await open(adapter);
+      controller.toggleEntrySelection(controller.visibleEntries.first);
+      expect(controller.selectedFileIds, {'raw'});
+
+      final partial = controller.mergeFiles([
+        file('jpg', 'DSC_1.JPG'),
+        file('extra', 'DSC_2.JPG'),
+      ]);
+      expect(partial, isEmpty);
+      expect(controller.visibleFiles.map((item) => item.id), [
+        'raw',
+        'jpg',
+        'extra',
+      ]);
+      expect(controller.selectedFileIds, {'raw'});
+
+      final removed = controller.mergeFiles([
+        file('jpg', 'DSC_1.JPG'),
+      ], complete: true);
+      expect(removed, {'raw', 'extra'});
+      expect(controller.visibleFiles.map((item) => item.id), ['jpg']);
+      expect(controller.selectedFileIds, isEmpty);
+
+      adapter.gate.complete(CameraPage(items: const []));
+      await Future<void>.delayed(Duration.zero);
     },
   );
 

@@ -10,8 +10,10 @@ import 'package:camport/domain/models/camera_capabilities.dart';
 import 'package:camport/domain/models/camera_file.dart';
 import 'package:camport/domain/models/camera_page.dart';
 import 'package:camport/domain/ports/camera_credential_store.dart';
+import 'package:camport/domain/ports/camera_metadata_source.dart';
 import 'package:camport/domain/ports/camera_session.dart';
 import 'package:camport/features/connection/connect_screen.dart';
+import 'package:camport/features/gallery/camera_calendar_screen.dart';
 import 'package:camport/features/gallery/gallery_screen.dart';
 import 'package:camport/platform/transfer_background.dart';
 import 'package:flutter/foundation.dart';
@@ -137,7 +139,8 @@ class FlowFactory implements CameraSessionFactory {
   CameraSession create({required Uint8List guid}) => FlowSession(this);
 }
 
-class FlowSession implements CameraSession {
+class FlowSession
+    implements CameraSession, CameraMetadataSource, CameraMetadataIdentity {
   FlowSession(this.factory);
   final FlowFactory factory;
   CameraProfile? _profile;
@@ -194,6 +197,23 @@ class FlowSession implements CameraSession {
       ),
     ],
   );
+
+  @override
+  Future<CameraMetadataRefresh> refreshMetadata({
+    required Map<String, CameraFile> cached,
+    String? cachedSignature,
+    bool forceFull = false,
+    CameraMetadataProgress? onProgress,
+  }) async {
+    final page = await listFiles();
+    return CameraMetadataRefresh(files: page.items, sourceSignature: 'flow-v1');
+  }
+
+  @override
+  String? get metadataSignature => connected ? 'flow-v1' : null;
+
+  @override
+  Object? get metadataSession => connected ? _profile : null;
 
   @override
   Future<Uint8List?> loadThumbnail(String fileId) async => null;
@@ -372,7 +392,7 @@ void main() {
         );
       });
       await tester.pumpAndSettle();
-      expect(find.byType(GalleryScreen), findsOneWidget);
+      expect(find.byType(CameraCalendarScreen), findsOneWidget);
       expect(find.textContaining('下次可能需要重新扫码'), findsOneWidget);
       expect(runtime.error, isNull);
       expect(output.join(), isNot(contains(scanned.password)));
@@ -497,11 +517,40 @@ void main() {
         expect(runtime.connected, isTrue);
       });
       await tester.pumpAndSettle();
-      expect(find.byType(GalleryScreen), findsOneWidget);
+      expect(find.byType(CameraCalendarScreen), findsOneWidget);
       expect(find.textContaining('Sony ZV-E10'), findsWidgets);
       expect(runtime.connected, isTrue);
-      await tester.tap(find.byKey(const ValueKey('select-jpeg-1')));
+      final calendar = tester
+          .widget<CameraCalendarScreen>(find.byType(CameraCalendarScreen))
+          .calendar;
+      for (var i = 0; i < 200; i++) {
+        if (calendar.totalCount == 1 && calendar.hasSnapshot) break;
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 5)),
+        );
+        await tester.pump();
+      }
+      final allFiles = find.text('全部文件 · 1');
+      final verticalScrollable = find
+          .byWidgetPredicate(
+            (widget) =>
+                widget is Scrollable &&
+                widget.axisDirection == AxisDirection.down,
+          )
+          .first;
+      await tester.scrollUntilVisible(
+        allFiles,
+        300,
+        scrollable: verticalScrollable,
+      );
       await tester.pumpAndSettle();
+      await tester.tap(allFiles);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(find.byType(GalleryScreen), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('select-jpeg-1')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
       expect(find.text('已选 1 个文件'), findsOneWidget);
       expect(runtime.queue.jobs, isEmpty);
 
@@ -751,7 +800,7 @@ void main() {
       });
       await tester.pumpAndSettle();
 
-      expect(find.byType(GalleryScreen), findsOneWidget);
+      expect(find.byType(CameraCalendarScreen), findsOneWidget);
       expect(runtime.profile?.id, camera.id);
       expect(factory.searches, searchesBefore + 1);
     },

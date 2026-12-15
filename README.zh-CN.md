@@ -34,8 +34,8 @@ CamPort 聚焦快速连接、按需元信息浏览和可靠的原片导入。遥
 - 支持 RAW、JPEG、PNG、MP4 格式筛选，同名 RAW/JPG/PNG 合并，以及按拍摄日期的
   日历。
 - 深色全屏预览支持左右滑动、缩放、位置计数和逐文件导入状态。
-- 竖拍照片按拍摄方向显示：按页批量读取原片 EXIF 头部解析方向，在转码时只归正
-  一次，原片字节保持不变。
+- 缩略图与预览按需解析[拍摄方向](docs/research/sony-ptpip-protocol.md#拍摄方向)，
+  在转码时只归正一次，原片字节保持不变。
 
 ### 导入
 
@@ -100,13 +100,25 @@ CamPort 以 Android 优先，第一代 Sony ZV-E10 是参考机型。协议、�
 ```sh
 source scripts/dev.sh
 tool/flutterw --no-version-check pub get
-tool/flutterw --no-version-check analyze
-tool/flutterw --no-version-check test
+scripts/check.sh
 tool/flutterw --no-version-check build apk --debug
 ```
 
 `scripts/dev.sh` 设置 `JAVA_HOME`、共享 Android SDK 和共享缓存；
 `tool/flutterw` 解析固定版本的 Flutter SDK 并关闭版本检查。
+`scripts/check.sh` 依次运行 CI 的格式检查、静态分析、Flutter 测试和 Python 测试。
+终端只显示摘要，完整输出保存在 `output/logs/check-*.log`。
+
+Android 调试阶段可开启 verbose 日志并构建 debug 包：
+
+```sh
+source scripts/dev.sh
+tool/flutterw --no-version-check build apk --debug \
+  --dart-define=CAMPORT_VERBOSE_LOG=true
+```
+
+debug 构建使用单独的启动图标，应用右下角有低透明度 `DEBUG` 标记；
+release 构建两者都不显示。
 
 ### 多个 Git worktree 共用工具链
 
@@ -170,10 +182,14 @@ Debug/Profile 构建输出带稳定 `CAMPORT_EVENT ` 前缀的结构化 JSON Lin
 缩略图、预览与队列阶段不依赖自由文本匹配。
 
 ```sh
+scripts/device-status.sh --events 5 --summary
 scripts/capture-logs.sh --serial <adb-serial>
 python3 tool/summarize_logs.py output/logs/camport-<timestamp>.log
-python3 tool/summarize_logs.py --json output/logs/*.log
+python3 tool/summarize_logs.py --json output/logs/camport-*.log
 ```
+
+连接多台设备时用 `--serial SERIAL` 指定目标。仅在需要保存当前屏幕时给
+`device-status.sh` 加上 `--screenshot output/screen.png`。
 
 异常 message 与 stack 需要 `--dart-define=CAMPORT_VERBOSE_LOG=true`，输出前会先
 脱敏。仓库中的 [schema 与字段目录](docs/observability/log-schema.json) 由自动

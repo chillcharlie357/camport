@@ -74,84 +74,91 @@ void main() {
   });
 
   for (final order in GalleryTimeOrder.values) {
-    testWidgets('preserves filtered $order browsing and selection on return', (
-      tester,
-    ) async {
-      final camera = ThumbnailListingAdapter();
-      camera.files
-        ..clear()
-        ..addAll([
-          for (final hour in [7, 1, 8, 2, 9, 3, 10, 4, 11, 5, 6])
+    testWidgets(
+      'preserves filtered $order selection and returns to the last photo',
+      (tester) async {
+        final camera = ThumbnailListingAdapter();
+        camera.files
+          ..clear()
+          ..addAll([
+            for (final hour in [7, 1, 8, 2, 9, 3, 10, 4, 11, 5, 6])
+              CameraFile(
+                id: '$hour',
+                name: 'SHOT_$hour.JPG',
+                extension: 'JPG',
+                format: CameraFileFormat.jpeg,
+                byteLength: 100,
+                capturedAt: DateTime(2026, 11, 10, hour),
+              ),
             CameraFile(
-              id: '$hour',
-              name: 'SHOT_$hour.JPG',
-              extension: 'JPG',
-              format: CameraFileFormat.jpeg,
+              id: 'raw',
+              name: 'RAW.ARW',
+              extension: 'ARW',
+              format: CameraFileFormat.raw,
               byteLength: 100,
-              capturedAt: DateTime(2026, 11, 10, hour),
+              capturedAt: DateTime(2026, 11, 10, 6, 30),
             ),
-          CameraFile(
-            id: 'raw',
-            name: 'RAW.ARW',
-            extension: 'ARW',
-            format: CameraFileFormat.raw,
-            byteLength: 100,
-            capturedAt: DateTime(2026, 11, 10, 6, 30),
-          ),
-          file('undated', 'UNDATED.JPG'),
-        ]);
-      final imported = <String>[];
-      final preferences = await openGallery(
-        tester,
-        adapter: camera,
-        cameraName: '相机',
-        onImport: (files, _) async =>
-            imported.addAll(files.map((file) => file.id)),
-      );
-      preferences.setSelectedDate('2026-11-10');
-      preferences.setTimeOrder(order);
-      await tester.pumpAndSettle();
-      await openFilters(tester);
-      await tester.tap(find.widgetWithText(ListTile, 'JPEG'));
-      await tester.tap(find.byTooltip('关闭筛选'));
-      await tester.pumpAndSettle();
-      final newest = order == GalleryTimeOrder.newestFirst;
-      final selected = newest ? '11' : '1';
-      await tester.tap(find.byKey(ValueKey('select-$selected')));
-      await tester.pumpAndSettle();
-      final tile = find.byKey(const ValueKey('preview-6'));
-      await tester.drag(find.byType(CustomScrollView), const Offset(0, -510));
-      await tester.pumpAndSettle();
-      final position = tester.getTopLeft(tile);
-      await tester.tap(tile);
-      await tester.pumpAndSettle();
-      expect(find.text('6 / 11'), findsOneWidget);
-      expect(find.bySemanticsLabel('SHOT_6.JPG 缩略图'), findsOneWidget);
-      await swipe(tester, -280);
-      final next = newest ? 'SHOT_5.JPG' : 'SHOT_7.JPG';
-      expect(find.bySemanticsLabel('$next 缩略图'), findsOneWidget);
-      expect(find.text('7 / 11'), findsOneWidget);
-      await swipe(tester, 280);
-      await swipe(tester, 280);
-      final previous = newest ? 'SHOT_7.JPG' : 'SHOT_5.JPG';
-      expect(find.bySemanticsLabel('$previous 缩略图'), findsOneWidget);
-      expect(camera.originalRequests, 0);
+            file('undated', 'UNDATED.JPG'),
+          ]);
+        final imported = <String>[];
+        final preferences = await openGallery(
+          tester,
+          adapter: camera,
+          cameraName: '相机',
+          onImport: (files, _) async =>
+              imported.addAll(files.map((file) => file.id)),
+        );
+        preferences.setSelectedDate('2026-11-10');
+        preferences.setTimeOrder(order);
+        await tester.pumpAndSettle();
+        await openFilters(tester);
+        await tester.tap(find.widgetWithText(ListTile, 'JPEG'));
+        await tester.tap(find.byTooltip('关闭筛选'));
+        await tester.pumpAndSettle();
+        final newest = order == GalleryTimeOrder.newestFirst;
+        final selected = newest ? '11' : '1';
+        await tester.tap(find.byKey(ValueKey('select-$selected')));
+        await tester.pumpAndSettle();
+        final tile = find.byKey(const ValueKey('preview-6'));
+        await tester.drag(find.byType(CustomScrollView), const Offset(0, -510));
+        await tester.pumpAndSettle();
+        await tester.tap(tile);
+        await tester.pumpAndSettle();
+        expect(find.text('6 / 11'), findsOneWidget);
+        expect(find.bySemanticsLabel('SHOT_6.JPG 缩略图'), findsOneWidget);
+        await swipe(tester, -280);
+        final next = newest ? 'SHOT_5.JPG' : 'SHOT_7.JPG';
+        expect(find.bySemanticsLabel('$next 缩略图'), findsOneWidget);
+        expect(find.text('7 / 11'), findsOneWidget);
+        await swipe(tester, 280);
+        await swipe(tester, 280);
+        final previous = newest ? 'SHOT_7.JPG' : 'SHOT_5.JPG';
+        expect(find.bySemanticsLabel('$previous 缩略图'), findsOneWidget);
+        expect(camera.originalRequests, 0);
 
-      await tester.pageBack();
-      await tester.pumpAndSettle();
-      expect(tester.getTopLeft(tile), position);
-      expect(find.text('已选 1 个文件'), findsOneWidget);
-      await tester.drag(find.byType(CustomScrollView), const Offset(0, 650));
-      await tester.pumpAndSettle();
-      expect(find.text('2026-11-10'), findsOneWidget);
-      expect(find.text(newest ? '最新优先' : '最早优先'), findsOneWidget);
-      expect(find.text('JPEG · 合并显示'), findsOneWidget);
-      await tester.tap(find.text('导入'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('加入导入队列'));
-      await tester.pumpAndSettle();
-      expect(imported, [selected]);
-    });
+        await tester.pageBack();
+        await tester.pumpAndSettle();
+        final viewed = camera.files.firstWhere((file) => file.name == previous);
+        final returned = find.byKey(ValueKey('preview-${viewed.id}'));
+        expect(
+          tester
+              .getRect(returned)
+              .overlaps(tester.getRect(find.byType(CustomScrollView))),
+          isTrue,
+        );
+        expect(find.text('已选 1 个文件'), findsOneWidget);
+        await tester.drag(find.byType(CustomScrollView), const Offset(0, 650));
+        await tester.pumpAndSettle();
+        expect(find.text('2026-11-10'), findsOneWidget);
+        expect(find.text(newest ? '最新优先' : '最早优先'), findsOneWidget);
+        expect(find.text('JPEG · 合并显示'), findsOneWidget);
+        await tester.tap(find.text('导入'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('加入导入队列'));
+        await tester.pumpAndSettle();
+        expect(imported, [selected]);
+      },
+    );
   }
 
   testWidgets('filtering down to one visible file keeps it on screen', (
@@ -209,6 +216,9 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.getRect(photo).width, greaterThan(width));
     expect(tester.getCenter(photo), center);
+    expect(find.byTooltip('下一张'), findsNothing);
+    await tester.tap(find.byTooltip('缩小查看'));
+    await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('下一张'));
     await tester.pumpAndSettle();
     final next = find.bySemanticsLabel('DSC_3.ARW 缩略图');

@@ -1,0 +1,29 @@
+# 本地模拟 Sony 相机
+
+在 Flutter 工程根目录（含 pubspec.yaml）运行。两个终端都用 Bash，先执行 `source scripts/dev.sh`。首次使用先执行 `tool/flutterw --no-version-check pub get`。
+
+## 在 Mac 上手动联调
+
+终端一启动只读 PTP/IP 服务。App 只接受局域网 IPv4，因而使用 Mac 自己的 Wi-Fi 地址。若 Wi-Fi 不在 en0，请换成实际网卡。只在可信网络使用，局域网内其他设备也能读取示例照片。
+
+```bash
+ip=$(ipconfig getifaddr en0)
+test -n "$ip" && tool/flutterw --dart tool/mock_camera.dart --host="$ip"
+```
+
+终端二运行 `tool/flutterw --no-version-check run -d macos`。在连接页展开「其他连接方式」，填服务打印的 IP 和端口（默认 15740）。无需扫码或搜索。打开相机日历后，默认有三个日期，每天 24 张。可检查缩略图、预览、导入，再用 Ctrl+C 停服务模拟断线，原命令重启后重连。导入会实际写入本地文件。
+
+## Android 模拟器
+
+终端一运行 `tool/flutterw --dart tool/mock_camera.dart`，默认仅监听 127.0.0.1。终端二用 `tool/flutterw --no-version-check run -d <模拟器ID>` 启动 App。Android Studio 模拟器中开启 Wi-Fi，在「其他连接方式」填写 10.0.2.2 和 15740。
+
+## 测试场景
+
+- `--count=0` 模拟空卡，`--count=2400` 测分页。六张仓库 JPEG 循环使用，每个对象有独立文件名与句柄。
+- `--delay-ms=80` 让每条 PTP 命令延迟 80 毫秒。
+- `--no-partial` 关闭分段读取，测试整文件下载。
+- `--port=15741` 更换监听端口，App 连接时同步修改。
+
+运行 `tool/flutterw --no-version-check test test/mock_camera_test.dart` 可单独验证真实适配器和模拟服务之间的连接。测试自动使用随机本机端口，无需预先启动服务。
+
+此服务只实现 CamPort 使用的 PTP/IP 子集，不模拟 Wi-Fi 配对、自动发现、RAW 文件或真实相机的传输性能。

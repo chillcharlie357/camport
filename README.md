@@ -43,9 +43,8 @@ the first release.
   capture-date calendar.
 - Full-screen swipe preview with zoom, position counter, and per-file import
   state.
-- Upright display for portrait shots: orientation is read in batches from the
-  original EXIF headers and baked once into the rendered preview. Original file
-  bytes are never modified.
+- Thumbnails and previews resolve [orientation](docs/research/sony-ptpip-protocol.md#拍摄方向)
+  on demand and apply it once. Original file bytes stay unchanged.
 
 ### Import
 
@@ -118,13 +117,25 @@ not use Sony or Imaging Edge trademarks.
 ```sh
 source scripts/dev.sh
 tool/flutterw --no-version-check pub get
-tool/flutterw --no-version-check analyze
-tool/flutterw --no-version-check test
+scripts/check.sh
 tool/flutterw --no-version-check build apk --debug
 ```
 
 `scripts/dev.sh` sets `JAVA_HOME`, the shared Android SDK, and shared caches.
 `tool/flutterw` resolves the pinned Flutter SDK and disables version checks.
+`scripts/check.sh` runs the CI format check, analysis, Flutter tests and Python
+tests. It prints a short summary and saves full output to `output/logs/check-*.log`.
+
+For a verbose debug build on Android:
+
+```sh
+source scripts/dev.sh
+tool/flutterw --no-version-check build apk --debug \
+  --dart-define=CAMPORT_VERBOSE_LOG=true
+```
+
+Debug builds use a separate launcher icon and a subtle in-app `DEBUG` corner
+badge; both are absent from release builds.
 
 ### Shared toolchain across worktrees
 
@@ -194,10 +205,14 @@ preview and queue stages can therefore be analyzed without matching free-form
 text.
 
 ```sh
+scripts/device-status.sh --events 5 --summary
 scripts/capture-logs.sh --serial <adb-serial>
 python3 tool/summarize_logs.py output/logs/camport-<timestamp>.log
-python3 tool/summarize_logs.py --json output/logs/*.log
+python3 tool/summarize_logs.py --json output/logs/camport-*.log
 ```
+
+For multiple devices, use `--serial SERIAL`. Add `--screenshot output/screen.png`
+to `device-status.sh` only when you want to save the current device screen.
 
 Exception messages and stacks require
 `--dart-define=CAMPORT_VERBOSE_LOG=true` and are redacted before output. The

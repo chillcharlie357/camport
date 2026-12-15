@@ -8,6 +8,7 @@ import 'package:flutter/widgets.dart';
 import 'package:path_provider/path_provider.dart';
 
 import '../data/local/gallery_preferences.dart';
+import '../data/local/camera_metadata_repository.dart';
 import '../data/local/thumbnail_disk_cache.dart';
 import '../data/local/shared_storage.dart';
 import '../data/adapters/camera_session_factory.dart';
@@ -20,12 +21,16 @@ import '../domain/models/transfer_job.dart';
 import '../domain/models/transfer_progress.dart';
 import '../domain/ports/camera_adapter.dart';
 import '../domain/ports/camera_credential_store.dart';
+import '../domain/ports/camera_metadata_source.dart';
+import '../domain/ports/camera_preview_source.dart';
 import '../domain/ports/camera_session.dart';
 import '../domain/ports/import_destination.dart';
+import '../domain/ports/preview_range_source.dart';
 import '../domain/ports/raw_preview_source.dart';
 import '../domain/ports/versioned_thumbnail_source.dart';
 import '../features/import_queue/transfer_queue.dart';
 import '../features/gallery/preview_import_result.dart';
+import '../features/gallery/camera_calendar_controller.dart';
 import '../platform/camera_credential_store.dart';
 import '../platform/transfer_background.dart';
 import '../data/dev_log.dart';
@@ -58,6 +63,9 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
            credentialStore ?? const MethodChannelCameraCredentialStore(),
        sharedStorageBackend =
            sharedStorageBackend ?? const MethodChannelSharedStorageBackend() {
+    metadataStore = FileCameraMetadataStore(
+      directory: Directory('${supportDirectory.path}/metadata-v1'),
+    );
     cache = ThumbnailDiskCache(
       directory: Directory('${cacheDirectory.path}/thumbnails-v1'),
     );
@@ -115,10 +123,13 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
   final Duration connectionRetryDelay;
   late final ThumbnailDiskCache cache;
   late final TransferQueue queue;
+  late final CameraMetadataStore metadataStore;
   late final Future<void> ready;
   late final StreamSubscription<BackgroundTransferEvent> _events;
   final _profiles = <String, CameraProfile>{};
   final _proxies = <String, _SessionAdapter>{};
+  final _calendarControllers = <String, CameraCalendarController>{};
+  final _calendarControllerEpochs = <String, int>{};
   Uint8List _guid = Uint8List(16);
   CameraSession? _adapter;
   CameraSession? _opening;
@@ -381,8 +392,18 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
     // A disposable cache cannot stop a durable import queue from opening.
     try {
       await cache.ready;
-    } catch (_) {
-      /* Requests fall back to camera. */
+    } catch (error, stack) {
+      assert(
+        devLog(
+          () => DiagnosticEvent(
+            event: DiagnosticEvents.thumbnailFailed,
+            level: DiagnosticLogLevel.warning,
+            status: DiagnosticStatus.error,
+            fields: const {'stage': 'disk_init', 'disk_cache': false},
+            error: DiagnosticError.from(error, stack, stage: 'disk_init'),
+          ),
+        ),
+      );
     }
   }
 
@@ -1338,6 +1359,32 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
   CameraAdapter galleryAdapter(String cameraId) =>
       _proxies.putIfAbsent(cameraId, () => _SessionAdapter(this, cameraId));
 
+  CameraCalendarController calendarController(String cameraId) {
+    final epoch = connectionEpoch;
+    final existing = _calendarControllers[cameraId];
+    if (existing != null && _calendarControllerEpochs[cameraId] == epoch) {
+      return existing;
+    }
+    existing?.dispose();
+    final controller = CameraCalendarController(
+      adapter: galleryAdapter(cameraId),
+      cameraId: cameraId,
+      store: metadataStore,
+      isConnected: () => connected && profile?.id == cameraId,
+    );
+    _calendarControllers[cameraId] = controller;
+    _calendarControllerEpochs[cameraId] = epoch;
+    return controller;
+  }
+
+  void _disposeCalendarControllers() {
+    for (final controller in _calendarControllers.values) {
+      controller.dispose();
+    }
+    _calendarControllers.clear();
+    _calendarControllerEpochs.clear();
+  }
+
   SharedStorageImportDestination _resolveDestination(TransferJob job) {
     final root = sharedStorageRoot;
     if (root == null) {
@@ -1790,6 +1837,7 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> disconnect() async {
     final opening = _invalidateConnection();
     final active = _detachSession();
+    _disposeCalendarControllers();
     await opening?.close();
     await pauseTransfers();
     await active?.close();
@@ -1807,6 +1855,7 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
     await _events.cancel();
     queue.removeListener(_queueChanged);
     await queue.close();
+    _disposeCalendarControllers();
     await _opening?.close();
     await _adapter?.close();
     try {
@@ -1827,23 +1876,86 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
   }
 }
 
+typedef _FileVersion = ({
+  String? thumbnailKey,
+  int byteLength,
+  DateTime? capturedAt,
+  String name,
+  String? directory,
+  CameraFileFormat format,
+  String extension,
+  Duration? duration,
+});
+
 class _SessionAdapter
-    implements CameraAdapter, VersionedThumbnailSource, RawPreviewSource {
+    implements
+        CameraAdapter,
+        CameraMetadataSource,
+        CameraMetadataIdentity,
+        CameraMetadataActivity,
+        PreviewRangeSource,
+        PreviewPrefixCapability,
+        VersionedThumbnailSource,
+        RawPreviewSource,
+        CameraPreviewSource {
   _SessionAdapter(this.runtime, this.cameraId);
   final AppRuntime runtime;
   final String cameraId;
   int _listedEpoch = -1;
+  int _versionsEpoch = -1;
   int _listingGeneration = 0;
-  final _versions = <String, (String?, int, DateTime?, String, String?)>{};
+  final _versions = <String, _FileVersion>{};
 
-  static (String?, int, DateTime?, String, String?) _version(CameraFile file) =>
-      (
-        file.thumbnailKey,
-        file.byteLength,
-        file.capturedAt,
-        file.name,
-        file.directory,
-      );
+  static _FileVersion _version(CameraFile file) => (
+    thumbnailKey: file.thumbnailKey,
+    byteLength: file.byteLength,
+    capturedAt: file.capturedAt,
+    name: file.name,
+    directory: file.directory,
+    format: file.format,
+    extension: file.extension,
+    duration: file.duration,
+  );
+
+  static List<String> _changedFields(
+    _FileVersion? previous,
+    _FileVersion current,
+  ) {
+    if (previous == null) return const [];
+    return [
+      if (previous.thumbnailKey != current.thumbnailKey) 'thumbnail_key',
+      if (previous.byteLength != current.byteLength) 'byte_length',
+      if (previous.capturedAt != current.capturedAt) 'captured_at',
+      if (previous.name != current.name) 'name',
+      if (previous.directory != current.directory) 'directory',
+      if (previous.format != current.format) 'format',
+      if (previous.extension != current.extension) 'extension',
+      if (previous.duration != current.duration) 'duration',
+    ];
+  }
+
+  void _emitVersionChanged(
+    CameraFile file,
+    CameraFileVersionChangeReason reason, {
+    _FileVersion? previous,
+    _FileVersion? current,
+  }) {
+    final changedFields = _changedFields(previous, current ?? _version(file));
+    assert(
+      devLog(
+        () => DiagnosticEvent(
+          event: DiagnosticEvents.metadataFileVersionChanged,
+          status: DiagnosticStatus.error,
+          level: DiagnosticLogLevel.warning,
+          fields: {
+            'file_id': file.id,
+            'reason': reason.loggingName,
+            'changed_fields': changedFields,
+          },
+        ),
+      ),
+    );
+  }
 
   @override
   Future<CameraProfile> connect(CameraProfile profile) =>
@@ -1853,14 +1965,38 @@ class _SessionAdapter
       (await runtime._ensureCamera(cameraId)).discoverCapabilities();
 
   CameraSession get _gallerySession {
+    final active = _gallerySessionOrNull;
+    if (active == null) throw StateError('相机会话已变化，请重新连接');
+    return active;
+  }
+
+  CameraSession? get _gallerySessionOrNull {
     final active = runtime._adapter;
     if (runtime._closed ||
         active == null ||
         !active.connected ||
         active.profile?.id != cameraId) {
-      throw StateError('相机会话已变化，请重新连接');
+      return null;
     }
     return active;
+  }
+
+  @override
+  Object? get metadataSession =>
+      _gallerySessionOrNull == null ? null : runtime.connectionEpoch;
+
+  @override
+  bool get metadataScanActive {
+    final active = _gallerySessionOrNull;
+    return active is CameraMetadataActivity &&
+        (active as CameraMetadataActivity).metadataScanActive;
+  }
+
+  @override
+  String? get metadataSignature {
+    final active = _gallerySessionOrNull;
+    if (active is! CameraMetadataIdentity) return null;
+    return (active as CameraMetadataIdentity).metadataSignature;
   }
 
   @override
@@ -1885,23 +2021,120 @@ class _SessionAdapter
         !identical(adapter, _gallerySession)) {
       throw StateError('相机会话已变化，请重试');
     }
-    if (cursor == null) _versions.clear();
     for (final file in page.items) {
-      _versions[file.id] = _version(file);
+      _rememberVersion(file, epoch);
     }
     _listedEpoch = epoch;
     return page;
   }
 
   @override
+  Future<CameraMetadataRefresh> refreshMetadata({
+    required Map<String, CameraFile> cached,
+    String? cachedSignature,
+    bool forceFull = false,
+    CameraMetadataProgress? onProgress,
+  }) async {
+    final adapter = _gallerySession;
+    if (adapter is! CameraMetadataSource) {
+      throw UnsupportedError('当前相机不支持元信息刷新');
+    }
+    final epoch = runtime.connectionEpoch;
+    void accept(CameraMetadataRefresh progress) {
+      if (epoch != runtime.connectionEpoch ||
+          !identical(adapter, _gallerySessionOrNull)) {
+        return;
+      }
+      for (final file in progress.files) {
+        _rememberVersion(file, epoch);
+      }
+    }
+
+    final result = await (adapter as CameraMetadataSource).refreshMetadata(
+      cached: cached,
+      cachedSignature: cachedSignature,
+      forceFull: forceFull,
+      onProgress: onProgress == null
+          ? null
+          : (progress) {
+              accept(progress);
+              onProgress(progress);
+            },
+    );
+    accept(result);
+    if (epoch != runtime.connectionEpoch ||
+        !identical(adapter, _gallerySession)) {
+      throw StateError('相机会话已变化，请重新载入图库');
+    }
+    _listedEpoch = epoch;
+    return result;
+  }
+
+  @override
   Future<Uint8List?> loadThumbnail(String fileId) async =>
       (await runtime._ensureCamera(cameraId)).loadThumbnail(fileId);
 
+  void _rememberVersion(CameraFile file, int epoch) {
+    if (_versionsEpoch != epoch) {
+      _versions.clear();
+      _versionsEpoch = epoch;
+    }
+    final current = _version(file);
+    final previous = _versions[file.id];
+    if (previous != null && previous != current) {
+      _emitVersionChanged(
+        file,
+        CameraFileVersionChangeReason.versionChanged,
+        previous: previous,
+        current: current,
+      );
+    }
+    _versions[file.id] = current;
+  }
+
   void _checkVersion(CameraFile file, int epoch) {
-    if (_listedEpoch != epoch ||
-        epoch != runtime.connectionEpoch ||
-        _versions[file.id] != _version(file)) {
-      throw StateError('文件版本已变化，请重新载入图库');
+    final current = _version(file);
+    if (epoch != runtime.connectionEpoch) {
+      _emitVersionChanged(
+        file,
+        CameraFileVersionChangeReason.sessionChanged,
+        previous: _versionsEpoch == epoch ? _versions[file.id] : null,
+        current: current,
+      );
+      throw CameraFileVersionChangedException(
+        file.id,
+        CameraFileVersionChangeReason.sessionChanged,
+      );
+    }
+    final expected = _versions[file.id];
+    if (expected != null && expected != current) {
+      _emitVersionChanged(
+        file,
+        CameraFileVersionChangeReason.versionChanged,
+        previous: expected,
+        current: current,
+      );
+      throw CameraFileVersionChangedException(
+        file.id,
+        CameraFileVersionChangeReason.versionChanged,
+      );
+    }
+    if (expected == null) {
+      if (_listedEpoch == epoch) {
+        _emitVersionChanged(
+          file,
+          CameraFileVersionChangeReason.listingChanged,
+          current: current,
+        );
+        throw CameraFileVersionChangedException(
+          file.id,
+          CameraFileVersionChangeReason.listingChanged,
+        );
+      }
+      // A calendar snapshot can provide visible files before the first page is
+      // listed. Admit the first observation and verify it again after the camera
+      // response, so a concurrent metadata change is still rejected.
+      _rememberVersion(file, epoch);
     }
   }
 
@@ -1924,6 +2157,79 @@ class _SessionAdapter
     final preview = await (adapter as RawPreviewSource).loadRawPreview(file);
     _checkVersion(file, epoch);
     return preview;
+  }
+
+  @override
+  PreviewDevice previewDevice(CameraFile file) {
+    final active = _gallerySessionOrNull;
+    if (active is CameraPreviewSource) {
+      return (active as CameraPreviewSource).previewDevice(file);
+    }
+    final profile = active?.profile ?? runtime._profiles[cameraId];
+    return (
+      model: profile?.model ?? '',
+      firmware: profile?.firmware ?? '',
+      mode: 'unavailable',
+      format: file.format,
+    );
+  }
+
+  @override
+  List<PreviewMethod> verifiedPreviewMethods(PreviewDevice device) {
+    final active = _gallerySessionOrNull;
+    if (active is! CameraPreviewSource) return const [];
+    return (active as CameraPreviewSource).verifiedPreviewMethods(device);
+  }
+
+  @override
+  Future<Uint8List?> requestPreview(
+    CameraFile file,
+    PreviewMethod method, {
+    required int maxEdge,
+    required int maxBytes,
+  }) async {
+    final adapter = _gallerySession;
+    final epoch = runtime.connectionEpoch;
+    _checkVersion(file, epoch);
+    if (adapter is! CameraPreviewSource) return null;
+    final preview = await (adapter as CameraPreviewSource).requestPreview(
+      file,
+      method,
+      maxEdge: maxEdge,
+      maxBytes: maxBytes,
+    );
+    _checkVersion(file, epoch);
+    return preview;
+  }
+
+  @override
+  bool get previewRequiresPrefixRead {
+    final session = _gallerySessionOrNull;
+    return session is PreviewPrefixCapability &&
+        (session as PreviewPrefixCapability).previewRequiresPrefixRead;
+  }
+
+  @override
+  PreviewRangeReader openPreviewRanges(
+    CameraFile file, {
+    bool Function()? isNeeded,
+  }) {
+    final adapter = _gallerySession;
+    final epoch = runtime.connectionEpoch;
+    _checkVersion(file, epoch);
+    if (adapter is! PreviewRangeSource) return (offset, length) async => null;
+    final readRange = (adapter as PreviewRangeSource).openPreviewRanges(
+      file,
+      isNeeded: isNeeded,
+    );
+    return (offset, length) async {
+      if (isNeeded?.call() == false) return null;
+      _checkVersion(file, epoch);
+      final bytes = await readRange(offset, length);
+      if (isNeeded?.call() == false) return null;
+      _checkVersion(file, epoch);
+      return bytes;
+    };
   }
 
   @override

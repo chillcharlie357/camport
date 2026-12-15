@@ -14,27 +14,32 @@ import '../../domain/models/camera_page.dart';
 import '../../domain/models/camera_profile.dart';
 import '../../domain/models/transfer_progress.dart';
 import '../../domain/ports/camera_adapter.dart';
+import '../../domain/ports/camera_metadata_source.dart';
+import '../../domain/ports/camera_preview_source.dart';
 import '../../domain/ports/camera_session.dart';
+import '../../domain/ports/preview_range_source.dart';
 import '../../domain/ports/raw_preview_source.dart';
+import '../embedded_preview.dart';
 import '../png_orientation.dart';
 import '../exif_orientation.dart';
+import '../preview_codec.dart';
 import '../protocol/ptp_codec.dart';
 import '../protocol/ptp_ip_transport.dart';
 import '../dev_log.dart';
 
 const _ok = 0x2001;
 const _chunkBytes = 1024 * 1024;
-// Sony's contents-transfer (Smartphone Connect) download is a vendor opcode
-// that differs from the standard PTP GetPartialObject. Creators' App and the
-// ZV-E10 use SDIO_GetPartialLargeObject (0x9219); older Imaging Edge Mobile
-// builds advertised the same role as 0x9211. Support both, preferring the
-// opcode the camera actually reports.
+// Sony's contents-transfer download is a vendor opcode that differs from the
+// standard PTP GetPartialObject. Different bodies and firmware advertise
+// SDIO_GetPartialLargeObject (0x9219) or the same role as 0x9211. Support
+// both, preferring the opcode the camera actually reports.
 const _ocGetPartialLargeObject = 0x9219;
 const _ocLegacyGetPartialObject = 0x9211;
+const _ptpQueueWarnMs = 300;
+const _ptpCommandWarnMs = 1500;
+const _thumbnailWarnMs = 1500;
+const _previewRangeWarnMs = 750;
 
-/// Header bytes fetched per original while prefetching EXIF orientation.
-/// Sony writes orientation near the front (IFD0), so a small batch read is
-/// enough and avoids pulling a second copy of the full image.
 const _orientationHeadBytes = 8 * 1024;
 const _pcRemote =
     '相机没有提供存储卡内容传输。请关闭 PC Remote（电脑遥控），在相机上使用 Smartphone Connect（智能手机连接）后重试。';
@@ -43,7 +48,16 @@ const _noStorage = '相机已连接，但没有开放存储卡内容。请确认
 /// Read-only Sony contents/PTP adapter. No capture, delete, device-log or
 /// short-video/transcoding operations are sent. Original destinations must be
 /// caller-owned .part files; final rename/hash verification belongs to the queue.
-class SonyPtpCameraAdapter implements CameraSession, RawPreviewSource {
+class SonyPtpCameraAdapter
+    implements
+        CameraSession,
+        CameraMetadataSource,
+        CameraMetadataIdentity,
+        CameraMetadataActivity,
+        PreviewRangeSource,
+        PreviewPrefixCapability,
+        RawPreviewSource,
+        CameraPreviewSource {
   SonyPtpCameraAdapter({
     required Uint8List guid,
     PtpIpTransport? transport,
@@ -76,6 +90,9 @@ class SonyPtpCameraAdapter implements CameraSession, RawPreviewSource {
 
   CameraProfile? _profile;
   String? _cacheNamespace;
+  bool _verifiedSerial = false;
+  String? _lastScanSignature;
+  final _lastHandles = <String>{};
   bool _ready = false;
   bool _connecting = false;
   int _generation = 0;
@@ -84,16 +101,34 @@ class SonyPtpCameraAdapter implements CameraSession, RawPreviewSource {
   final Set<int> _operations = {};
   final Map<int, _Storage> _storages = {};
   final Map<String, CameraFile> _metadata = {};
+  String _previewMode = 'unknown';
+  bool _cameraJpegSupported = false;
 
-  /// EXIF orientation per file id, prefetched once per gallery page so every
-  /// thumbnail reuses it instead of re-reading the original.
+  /// EXIF orientation per file id, resolved only when its thumbnail is shown.
   final Map<String, int> _orientations = {};
+  final Map<String, int> _orientationKeys = {};
+  final _previewHeads = <(String, String?), Uint8List>{};
   // Keep up to eight large GetThumb responses (2 MiB each) for detail views.
   // The gallery only retains a downscaled copy. Never request the image twice.
   final _largeThumbnails = <(String, String?), Uint8List>{};
   final Map<String, _Expected> _expected = {};
   List<_ObjectRef>? _handles;
   _Download? _active;
+  int _metadataScanDepth = 0;
+  final _displayReads = <Future<void>>{};
+
+  bool get _metadataScanActive => _metadataScanDepth > 0;
+
+  Future<T> _displayRead<T>(Future<T> Function() read) async {
+    final done = Completer<void>();
+    _displayReads.add(done.future);
+    try {
+      return await read();
+    } finally {
+      _displayReads.remove(done.future);
+      done.complete();
+    }
+  }
 
   @override
   bool get connected => _ready && _transport.connected;
@@ -103,6 +138,18 @@ class SonyPtpCameraAdapter implements CameraSession, RawPreviewSource {
   /// Null means identity could not be verified; never reuse a persistent cache.
   @override
   String? get cacheNamespace => _cacheNamespace;
+  @override
+  Object? get metadataSession => connected ? _epoch : null;
+
+  @override
+  String? get metadataSignature =>
+      connected && _verifiedSerial && _storages.isNotEmpty
+      ? _storageSignature()
+      : null;
+
+  @override
+  bool get metadataScanActive => _metadataScanActive;
+
   Set<int> get reportedOperations => Set<int>.unmodifiable(_operations);
 
   @override
@@ -121,11 +168,19 @@ class SonyPtpCameraAdapter implements CameraSession, RawPreviewSource {
     _ready = false;
     _profile = null;
     _cacheNamespace = null;
+    _verifiedSerial = false;
+    _lastScanSignature = null;
+    _lastHandles.clear();
+    _expected.clear();
     _storages.clear();
     _metadata.clear();
     _orientations.clear();
+    _orientationKeys.clear();
+    _previewHeads.clear();
     _largeThumbnails.clear();
     _operations.clear();
+    _previewMode = 'unknown';
+    _cameraJpegSupported = false;
     _handles = null;
     _epoch = _nonce();
     final diagnostic = DiagnosticContext(
@@ -191,7 +246,12 @@ class SonyPtpCameraAdapter implements CameraSession, RawPreviewSource {
           () => DiagnosticEvent(
             event: DiagnosticEvents.sessionOperationsLoaded,
             context: diagnostic,
-            fields: {'operations_count': _operations.length},
+            fields: {
+              'operations_count': _operations.length,
+              'operation': _operations
+                  .map((op) => op.toRadixString(16))
+                  .join(','),
+            },
           ),
           verboseOnly: true,
         ),
@@ -341,7 +401,17 @@ class SonyPtpCameraAdapter implements CameraSession, RawPreviewSource {
           ),
         ),
       );
+      _previewMode = contentsEnabled
+          ? 'sony-contents'
+          : sonySession
+          ? 'sony-session'
+          : standardSession
+          ? 'standard-ptp'
+          : 'unknown';
+      await _probeCameraJpegPreview(generation);
+      _check(generation);
       final identity = _identity(info, profile);
+      _verifiedSerial = _validSerial(info);
       _check(generation);
       final id = identity ?? 'sony:unverified:${_nonce()}';
       _cacheNamespace = identity == null ? null : 'sony-ptp-v1:$id';
@@ -415,6 +485,36 @@ class SonyPtpCameraAdapter implements CameraSession, RawPreviewSource {
     }
   }
 
+  Future<void> _probeCameraJpegPreview(int generation) async {
+    _cameraJpegSupported = false;
+    if (!_operations.contains(0x9801) || !_operations.contains(0x9803)) {
+      return;
+    }
+    try {
+      final response = await _call(
+        0x9801,
+        generation,
+        parameters: [0x3801],
+        maxDataBytes: 64 * 1024,
+      );
+      final reader = PtpReader(response.data, maxArrayElements: 256);
+      final properties = reader.arrays16();
+      if (reader.remaining != 0) {
+        throw const FormatException('Invalid supported properties response');
+      }
+      _check(generation);
+      _cameraJpegSupported = properties.contains(0xd8b0);
+    } on SonyPtpResponseException {
+      _cameraJpegSupported = false;
+    } on FormatException {
+      _cameraJpegSupported = false;
+      if (!_transport.connected) rethrow;
+    } on TimeoutException {
+      _cameraJpegSupported = false;
+      rethrow;
+    }
+  }
+
   @override
   Future<CameraCapabilities> discoverCapabilities() async {
     _requireConnected();
@@ -453,27 +553,8 @@ class SonyPtpCameraAdapter implements CameraSession, RawPreviewSource {
     var index = 0;
     if (cursor == null) {
       _handles = null;
-      var refs = <_ObjectRef>[];
-      for (final id in _storages.keys.toList()) {
-        final r = PtpReader(
-          (await _call(0x1007, generation, parameters: [id, 0, 0])).data,
-          maxArrayElements: 200000,
-        );
-        checkScan();
-        final handles = r.arrays32();
-        if (r.remaining != 0 || handles.toSet().length != handles.length) {
-          throw const FormatException('Invalid object handle list');
-        }
-        for (final handle in handles) {
-          if (handle == 0 || handle == 0xffffffff) {
-            throw const FormatException('Invalid object handle');
-          }
-          refs.add(_ObjectRef(id, handle));
-        }
-        if (refs.length > 200000) {
-          throw const FormatException('Too many camera objects');
-        }
-      }
+      var refs = await _readObjectRefs(generation);
+      checkScan();
       // Match the gallery sort order: newest-first scans the newest handles
       // first, so recent photos and dates surface without a full-card scan.
       if (newestFirst) refs = refs.reversed.toList();
@@ -494,8 +575,6 @@ class SonyPtpCameraAdapter implements CameraSession, RawPreviewSource {
     }
     final refs = _handles!;
     final items = <CameraFile>[];
-    final orientedRefs = <_ObjectRef>[];
-    final orientedFiles = <CameraFile>[];
     final refreshed = <int>{};
     final limit = cursor == null ? math.min(8, pageSize) : pageSize;
     while (index < refs.length && items.length < limit) {
@@ -509,21 +588,176 @@ class SonyPtpCameraAdapter implements CameraSession, RawPreviewSource {
       if (!meta.association) {
         items.add(meta.file);
         _metadata[meta.file.id] = meta.file;
-        if (_needsOrientation(meta.file)) {
-          orientedRefs.add(ref);
-          orientedFiles.add(meta.file);
-        }
       }
     }
-    // One prefetch pass per returned page. Orientation is cached per handle,
-    // so later pages, thumbnail retries and detail views never re-read the
-    // original just to know which way it was shot.
-    await _prefetchOrientations(orientedRefs, orientedFiles, generation);
-    checkScan();
     return CameraPage(
       items: items,
       nextCursor: index < refs.length ? '$_epoch:$snapshot:$index' : null,
     );
+  }
+
+  @override
+  Future<CameraMetadataRefresh> refreshMetadata({
+    required Map<String, CameraFile> cached,
+    String? cachedSignature,
+    bool forceFull = false,
+    CameraMetadataProgress? onProgress,
+  }) async {
+    _requireConnected();
+    _metadataScanDepth++;
+    try {
+      final generation = _generation;
+      final scan = ++_snapshot;
+      _handles = null;
+      void checkScan() {
+        _check(generation);
+        if (!connected || scan != _snapshot) {
+          throw StateError('相机扫描已过期');
+        }
+      }
+
+      await _syncStorages(generation);
+      checkScan();
+      final layout = _storageSignature();
+      final signature = metadataSignature;
+      final refs = await _readObjectRefs(generation);
+      checkScan();
+      final currentIds = {for (final ref in refs) ref.id};
+      final previousHandles = _lastScanSignature == signature
+          ? _lastHandles
+          : cached.keys.toSet();
+      var canDiff =
+          !forceFull &&
+          signature != null &&
+          cachedSignature == signature &&
+          _canReuseHandles(cached, previousHandles);
+      final described = <String, _ObjectMeta>{};
+      if (canDiff) {
+        // 0x1007 also lists association handles (directories) that are not
+        // persisted in the media snapshot. Describe only handles absent from
+        // both the snapshot and the in-memory handle set; if one of them is a
+        // reused lower media handle, fall back to a full rebuild.
+        final highest = <int, int>{};
+        for (final id in previousHandles) {
+          final previous = _ref(id);
+          highest[previous.storage] = math.max(
+            highest[previous.storage] ?? 0,
+            previous.handle,
+          );
+        }
+        for (final ref in refs) {
+          if (cached.containsKey(ref.id) || _lastHandles.contains(ref.id)) {
+            continue;
+          }
+          final meta = await _describe(ref, generation);
+          checkScan();
+          if (!meta.association && ref.handle <= (highest[ref.storage] ?? 0)) {
+            canDiff = false;
+            described.clear();
+            break;
+          }
+          described[ref.id] = meta;
+        }
+      }
+      _lastScanSignature = null;
+      final removed = cached.keys
+          .where((id) => !currentIds.contains(id))
+          .toSet();
+      if (forceFull || !canDiff) {
+        _orientations.clear();
+        _orientationKeys.clear();
+        _previewHeads.clear();
+        _largeThumbnails.clear();
+        _metadata.clear();
+      }
+      final files = <CameraFile>[];
+      final added = <String>{};
+      final progressive = cached.isEmpty && onProgress != null;
+      var nextProgress = math.min(8, pageSize);
+      for (final ref in progressive ? refs.reversed : refs) {
+        if (canDiff &&
+            _lastHandles.contains(ref.id) &&
+            !cached.containsKey(ref.id)) {
+          continue;
+        }
+        final existing = canDiff ? cached[ref.id] : null;
+        final CameraFile file;
+        if (existing != null) {
+          file = existing;
+        } else {
+          if (_displayReads.isNotEmpty) {
+            await Future.wait(_displayReads.toList());
+            checkScan();
+          }
+          final meta =
+              (canDiff ? described[ref.id] : null) ??
+              await _describe(ref, generation);
+          checkScan();
+          if (meta.association) {
+            continue;
+          }
+          file = meta.file;
+          added.add(file.id);
+        }
+        files.add(file);
+        _metadata[file.id] = file;
+        if (progressive && files.length >= nextProgress) {
+          nextProgress += pageSize;
+          onProgress(
+            CameraMetadataRefresh(
+              files: files,
+              addedIds: added,
+              complete: false,
+              usedFullScan: !canDiff,
+              handleStabilityVerified: canDiff,
+              sourceSignature: signature,
+            ),
+          );
+          // Give thumbnail, preview and import requests a chance to enter the
+          // transport queue between metadata reads.
+          await Future<void>.delayed(Duration.zero);
+          checkScan();
+        }
+      }
+      await _syncStorages(generation);
+      checkScan();
+      if (layout != _storageSignature()) {
+        throw StateError('扫描时相机存储已变化，请重新同步');
+      }
+      final confirmed = await _readObjectRefs(generation);
+      checkScan();
+      if (confirmed.length != currentIds.length ||
+          confirmed.any((ref) => !currentIds.contains(ref.id))) {
+        throw StateError('扫描时相机文件已变化，请重新同步');
+      }
+      _lastScanSignature = signature;
+      _lastHandles
+        ..clear()
+        ..addAll(currentIds);
+      final present = {for (final file in files) file.id};
+      _metadata.removeWhere((id, _) => !present.contains(id));
+      _orientations.removeWhere((id, _) => !present.contains(id));
+      final retainedOrientationKeys = {
+        for (final file in files) _orientationKey(file),
+      };
+      _orientationKeys.removeWhere(
+        (key, _) => !retainedOrientationKeys.contains(key),
+      );
+      _largeThumbnails.removeWhere((key, _) => !present.contains(key.$1));
+      _previewHeads.removeWhere(
+        (key, _) => _metadata[key.$1]?.thumbnailKey != key.$2,
+      );
+      return CameraMetadataRefresh(
+        files: files,
+        addedIds: added,
+        removedIds: removed,
+        usedFullScan: !canDiff,
+        handleStabilityVerified: canDiff,
+        sourceSignature: signature,
+      );
+    } finally {
+      _metadataScanDepth--;
+    }
   }
 
   @override
@@ -603,6 +837,7 @@ class SonyPtpCameraAdapter implements CameraSession, RawPreviewSource {
     final revision = _hash([
       utf8.encode(_profile!.id),
       _storages[storage]!.fingerprint,
+      if (!_verifiedSerial) utf8.encode(_epoch),
       bytes,
       ptpPackUint64(size),
     ]);
@@ -643,132 +878,117 @@ class SonyPtpCameraAdapter implements CameraSession, RawPreviewSource {
       file.format == CameraFileFormat.raw ||
       file.format == CameraFileFormat.jpeg;
 
-  /// Reads orientation for one page of originals in a single sequential pass
-  /// and caches it per file. Best-effort: a header that cannot be read or
-  /// parsed falls back to 1 (normal) instead of failing the whole page.
-  Future<void> _prefetchOrientations(
-    List<_ObjectRef> refs,
-    List<CameraFile> files,
-    int generation,
-  ) async {
-    // RAW/JPG pairs share a base name and orientation; read each pair once.
-    final byBaseName = <String, int>{};
-    final stopwatch = Stopwatch()..start();
-    var resolved = 0;
-    var failed = 0;
-    for (var i = 0; i < refs.length; i++) {
-      final id = files[i].id;
-      if (_orientations.containsKey(id)) continue;
-      final key = _orientationKey(files[i]);
-      final shared = byBaseName[key];
-      if (shared != null) {
-        _orientations[id] = shared;
-        resolved++;
-        assert(
-          devLog(
-            () => DiagnosticEvent(
-              event: DiagnosticEvents.metadataOrientationResolved,
-              context: _diagnostic,
-              fields: {
-                'file_id': id,
-                'file_format': files[i].format.name,
-                'orientation': shared,
-                'source': 'raw_jpeg_pair',
-              },
-            ),
-            verboseOnly: true,
-          ),
-        );
-        continue;
-      }
-      var orientation = 1;
-      try {
-        final head = await _readOriginalHead(
-          refs[i].handle,
-          _orientationHeadBytes,
-          generation,
-        );
-        if (head != null) orientation = readExifOrientation(head);
-      } on SonyPtpResponseException catch (error, stack) {
-        orientation = 1;
-        failed++;
-        assert(
-          devLog(
-            () => DiagnosticEvent(
-              event: DiagnosticEvents.metadataOrientationFailed,
-              status: DiagnosticStatus.error,
-              level: DiagnosticLogLevel.warning,
-              context: _diagnostic,
-              fields: {'file_id': id, 'file_format': files[i].format.name},
-              error: DiagnosticError.from(
-                error,
-                stack,
-                stage: 'orientation_prefetch',
-              ),
-            ),
-            verboseOnly: true,
-          ),
-        );
-      } on FormatException catch (error, stack) {
-        orientation = 1;
-        failed++;
-        assert(
-          devLog(
-            () => DiagnosticEvent(
-              event: DiagnosticEvents.metadataOrientationFailed,
-              status: DiagnosticStatus.error,
-              level: DiagnosticLogLevel.warning,
-              context: _diagnostic,
-              fields: {'file_id': id, 'file_format': files[i].format.name},
-              error: DiagnosticError.from(
-                error,
-                stack,
-                stage: 'orientation_prefetch',
-              ),
-            ),
-            verboseOnly: true,
-          ),
-        );
-      }
+  /// Resolves orientation only when a thumbnail or preview is actually shown.
+  /// RAW/JPG pairs share a base name, so a pair reads the header at most once.
+  Future<int> _orientationFor(
+    String fileId,
+    int generation, {
+    int? embedded,
+  }) async {
+    final cached = _orientations[fileId];
+    if (cached != null) return cached;
+    final file = _metadata[fileId];
+    if (file == null ||
+        file.byteLength <= _orientationHeadBytes ||
+        !_needsOrientation(file)) {
+      _orientations[fileId] = 1;
+      return 1;
+    }
+    final key = _orientationKey(file);
+    final shared = _orientationKeys[key];
+    if (shared != null) {
+      _orientations[fileId] = shared;
+      return shared;
+    }
+    if (embedded != null && embedded >= 2 && embedded <= 8) {
+      _orientations[fileId] = embedded;
+      _orientationKeys[key] = embedded;
+      return embedded;
+    }
+    var orientation = 1;
+    try {
+      final ref = _ref(fileId);
+      final head = await _readOriginalHead(
+        ref.handle,
+        _orientationHeadBytes,
+        generation,
+      );
       _check(generation);
-      resolved++;
+      if (head != null) {
+        orientation = readExifOrientation(head);
+        if (head.length == _orientationHeadBytes && file.thumbnailKey != null) {
+          _previewHeads[(file.id, file.thumbnailKey)] = head;
+          if (_previewHeads.length > 32) {
+            _previewHeads.remove(_previewHeads.keys.first);
+          }
+        }
+      }
+    } on SonyPtpResponseException catch (error, stack) {
       assert(
         devLog(
           () => DiagnosticEvent(
-            event: DiagnosticEvents.metadataOrientationResolved,
+            event: DiagnosticEvents.metadataOrientationFailed,
+            status: DiagnosticStatus.error,
+            level: DiagnosticLogLevel.warning,
             context: _diagnostic,
-            fields: {
-              'file_id': id,
-              'file_format': files[i].format.name,
-              'orientation': orientation,
-            },
+            fields: {'file_id': fileId, 'file_format': file.format.name},
+            error: DiagnosticError.from(
+              error,
+              stack,
+              stage: 'orientation_lazy',
+            ),
           ),
           verboseOnly: true,
         ),
       );
-      byBaseName[key] = orientation;
-      _orientations[id] = orientation;
-    }
-    if (resolved > 0 || failed > 0) {
+    } on FormatException catch (error, stack) {
       assert(
         devLog(
           () => DiagnosticEvent(
-            event: DiagnosticEvents.metadataOrientationBatch,
-            status: failed == 0 ? DiagnosticStatus.ok : DiagnosticStatus.error,
-            level: failed == 0
-                ? DiagnosticLogLevel.info
-                : DiagnosticLogLevel.warning,
+            event: DiagnosticEvents.metadataOrientationFailed,
+            status: DiagnosticStatus.error,
+            level: DiagnosticLogLevel.warning,
             context: _diagnostic,
-            duration: stopwatch.elapsed,
-            fields: {
-              'count': refs.length,
-              'resolved': resolved,
-              'failed_count': failed,
-            },
+            fields: {'file_id': fileId, 'file_format': file.format.name},
+            error: DiagnosticError.from(
+              error,
+              stack,
+              stage: 'orientation_lazy',
+            ),
           ),
+          verboseOnly: true,
         ),
       );
     }
+    _check(generation);
+    _orientations[fileId] = orientation;
+    _orientationKeys[key] = orientation;
+    assert(
+      devLog(
+        () => DiagnosticEvent(
+          event: DiagnosticEvents.metadataOrientationResolved,
+          context: _diagnostic,
+          fields: {
+            'file_id': fileId,
+            'file_format': file.format.name,
+            'orientation': orientation,
+          },
+        ),
+        verboseOnly: true,
+      ),
+    );
+    return orientation;
+  }
+
+  /// Orientation carried by the thumbnail itself, when it is unambiguous.
+  /// Sony's GetThumb normally has none, which is why the original header is
+  /// still read lazily as a fallback.
+  int? _embeddedOrientation(Uint8List bytes) {
+    if (bytes.isEmpty) return null;
+    final orientation = bytes[0] == 0xff
+        ? readExifOrientationOrNull(bytes) ?? 1
+        : splitPngOrientation(bytes).orientation;
+    return orientation >= 2 && orientation <= 8 ? orientation : null;
   }
 
   String _orientationKey(CameraFile file) {
@@ -780,32 +1000,110 @@ class SonyPtpCameraAdapter implements CameraSession, RawPreviewSource {
 
   /// Reads the first [length] bytes of an original file. Uses the same
   /// contents-transfer opcodes as download so a camera that only exposes the
-  /// Sony partial read still works; returns null when neither is supported.
+  /// Sony partial read still works; returns null when none is supported.
   Future<Uint8List?> _readOriginalHead(
     int handle,
     int length,
     int generation,
   ) async {
-    if (_operations.contains(_ocLegacyGetPartialObject)) {
-      return (await _call(
-        _ocLegacyGetPartialObject,
-        generation,
-        parameters: [handle, 0, 0, length],
-        maxDataBytes: length,
-      )).data;
-    }
-    if (_operations.contains(0x101b)) {
-      return (await _call(
-        0x101b,
-        generation,
-        parameters: [handle, 0, length],
-        maxDataBytes: length,
-      )).data;
+    final operations = [
+      _ocGetPartialLargeObject,
+      _ocLegacyGetPartialObject,
+      0x101b,
+    ].where(_operations.contains).toList();
+    for (final operation in operations) {
+      try {
+        return (await _call(
+          operation,
+          generation,
+          parameters: [handle, 0, if (operation != 0x101b) 0, length],
+          maxDataBytes: length,
+        )).data;
+      } on SonyPtpResponseException catch (error) {
+        if (error.code != 0x2005) rethrow;
+        _operations.remove(operation);
+      }
     }
     return null;
   }
 
+  Future<List<_ObjectRef>> _readObjectRefs(int generation) async {
+    final refs = <_ObjectRef>[];
+    for (final id in _storages.keys.toList()) {
+      final reader = PtpReader(
+        (await _call(0x1007, generation, parameters: [id, 0, 0])).data,
+        maxArrayElements: 200000,
+      );
+      _check(generation);
+      final handles = reader.arrays32();
+      if (reader.remaining != 0 || handles.toSet().length != handles.length) {
+        throw const FormatException('Invalid object handle list');
+      }
+      for (final handle in handles) {
+        if (handle == 0 || handle == 0xffffffff) {
+          throw const FormatException('Invalid object handle');
+        }
+        refs.add(_ObjectRef(id, handle));
+      }
+      if (refs.length > 200000) {
+        throw const FormatException('Too many camera objects');
+      }
+    }
+    return refs;
+  }
+
+  Future<void> _syncStorages(int generation) async {
+    final ids = await _readStorageIds(generation, 'metadata refresh');
+    if (ids.isEmpty) {
+      throw const CameraStorageUnavailableException(_noStorage);
+    }
+    if (ids.toSet().length != ids.length ||
+        ids.any((id) => id == 0 || id == 0xffffffff)) {
+      throw const FormatException('Invalid storage ID');
+    }
+    final next = <int, _Storage>{};
+    for (final id in ids) {
+      next[id] = await _readStorage(id, generation);
+      _check(generation);
+    }
+    _storages
+      ..clear()
+      ..addAll(next);
+  }
+
+  bool _canReuseHandles(
+    Map<String, CameraFile> cached,
+    Set<String> previousHandles,
+  ) {
+    if (cached.isEmpty || previousHandles.isEmpty) return false;
+    for (final entry in cached.entries) {
+      if (!previousHandles.contains(entry.key)) return false;
+      final current = _metadata[entry.key];
+      if (current != null && current.thumbnailKey != entry.value.thumbnailKey) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  String _storageSignature() {
+    final parts = <List<int>>[utf8.encode(_profile?.id ?? 'sony:unconnected')];
+    final ids = _storages.keys.toList()..sort();
+    for (final id in ids) {
+      parts
+        ..add(ptpPackUint32(id))
+        ..add(_storages[id]!.fingerprint);
+    }
+    return _hash(parts);
+  }
+
   Future<void> _refreshStorage(int id, int generation) async {
+    final storage = await _readStorage(id, generation);
+    _check(generation);
+    _storages[id] = storage;
+  }
+
+  Future<_Storage> _readStorage(int id, int generation) async {
     final r = PtpReader(
       (await _call(0x1005, generation, parameters: [id])).data,
     );
@@ -823,7 +1121,7 @@ class SonyPtpCameraAdapter implements CameraSession, RawPreviewSource {
     final label = r.ptpString();
     if (r.remaining != 0) throw const FormatException('Invalid StorageInfo');
     _check(generation);
-    _storages[id] = _Storage(
+    return _Storage(
       utf8.encode(
         jsonEncode([
           id,
@@ -864,9 +1162,13 @@ class SonyPtpCameraAdapter implements CameraSession, RawPreviewSource {
   }
 
   @override
-  Future<Uint8List?> loadThumbnail(String fileId) async {
+  Future<Uint8List?> loadThumbnail(String fileId) =>
+      _displayRead(() => _loadThumbnail(fileId));
+
+  Future<Uint8List?> _loadThumbnail(String fileId) async {
     _requireConnected();
     final generation = _generation;
+    final scanActive = _metadataScanActive;
     final ref = _ref(fileId);
     if (!_operations.contains(0x100a)) {
       assert(
@@ -875,7 +1177,11 @@ class SonyPtpCameraAdapter implements CameraSession, RawPreviewSource {
             event: DiagnosticEvents.thumbnailUnavailable,
             level: DiagnosticLogLevel.warning,
             context: _diagnostic,
-            fields: {'file_id': fileId, 'reason': 'unsupported'},
+            fields: {
+              'file_id': fileId,
+              'reason': 'unsupported',
+              'scan_active': scanActive,
+            },
           ),
         ),
       );
@@ -884,25 +1190,40 @@ class SonyPtpCameraAdapter implements CameraSession, RawPreviewSource {
     final file = _metadata[fileId];
     final key = (fileId, file?.thumbnailKey);
     _largeThumbnails.remove(key);
+    final totalWatch = Stopwatch()..start();
+    var getThumbMs = 0;
+    var orientationMs = 0;
+    var resizeMs = 0;
     try {
+      final getThumbWatch = Stopwatch()..start();
       final response = await _call(
         0x100a,
         generation,
         parameters: [ref.handle],
         maxDataBytes: 2 * 1024 * 1024,
       );
+      getThumbMs = getThumbWatch.elapsedMilliseconds;
       // Only GetThumb bytes reach image decoders. Never decode original RAW.
       final bytes = response.data;
       final dimensions = _previewHeader(bytes);
       if (dimensions == null) return null;
       const edge = CameraAdapter.maxThumbnailEdge;
-      final orientation = _orientations[fileId] ?? 1;
+      final orientationWatch = Stopwatch()..start();
+      final orientation = await _orientationFor(
+        fileId,
+        generation,
+        embedded: _embeddedOrientation(bytes),
+      );
+      orientationMs = orientationWatch.elapsedMilliseconds;
+      _check(generation);
+      final resizeWatch = Stopwatch()..start();
       final result = await _resizePreviewInIsolate(
         bytes,
         dimensions,
         edge,
         orientation,
       );
+      resizeMs = resizeWatch.elapsedMilliseconds;
       _check(generation);
       if (result != null &&
           file?.format == CameraFileFormat.raw &&
@@ -912,6 +1233,8 @@ class SonyPtpCameraAdapter implements CameraSession, RawPreviewSource {
           _largeThumbnails.remove(_largeThumbnails.keys.first);
         }
       }
+      final totalMs = totalWatch.elapsedMilliseconds;
+      final slow = totalMs > _thumbnailWarnMs;
       assert(
         devLog(
           () => DiagnosticEvent(
@@ -923,6 +1246,8 @@ class SonyPtpCameraAdapter implements CameraSession, RawPreviewSource {
                 : DiagnosticStatus.ok,
             level: result == null
                 ? DiagnosticLogLevel.warning
+                : slow
+                ? DiagnosticLogLevel.warning
                 : DiagnosticLogLevel.info,
             context: _diagnostic,
             fields: {
@@ -931,6 +1256,13 @@ class SonyPtpCameraAdapter implements CameraSession, RawPreviewSource {
               'image_width': dimensions[0],
               'image_height': dimensions[1],
               'cached': false,
+              'stage': 'adapter',
+              'get_thumb_ms': getThumbMs,
+              'orientation_ms': orientationMs,
+              'resize_ms': resizeMs,
+              'total_ms': totalMs,
+              'scan_active': scanActive,
+              if (slow) ...{'slow': true, 'threshold_ms': _thumbnailWarnMs},
             },
           ),
           verboseOnly: true,
@@ -938,6 +1270,11 @@ class SonyPtpCameraAdapter implements CameraSession, RawPreviewSource {
       );
       return result;
     } on SonyPtpResponseException catch (error, stack) {
+      if (error.code == 0x2009) {
+        throw CameraFileMissingException(fileId);
+      }
+      final totalMs = totalWatch.elapsedMilliseconds;
+      final slow = totalMs > _thumbnailWarnMs;
       assert(
         devLog(
           () => DiagnosticEvent(
@@ -945,7 +1282,16 @@ class SonyPtpCameraAdapter implements CameraSession, RawPreviewSource {
             status: DiagnosticStatus.error,
             level: DiagnosticLogLevel.warning,
             context: _diagnostic,
-            fields: {'file_id': fileId},
+            fields: {
+              'file_id': fileId,
+              'stage': 'adapter',
+              'get_thumb_ms': getThumbMs,
+              'orientation_ms': orientationMs,
+              'resize_ms': resizeMs,
+              'total_ms': totalMs,
+              'scan_active': scanActive,
+              if (slow) ...{'slow': true, 'threshold_ms': _thumbnailWarnMs},
+            },
             error: DiagnosticError.from(error, stack, stage: 'load_thumbnail'),
           ),
           verboseOnly: true,
@@ -953,6 +1299,8 @@ class SonyPtpCameraAdapter implements CameraSession, RawPreviewSource {
       );
       return null;
     } on FormatException catch (error, stack) {
+      final totalMs = totalWatch.elapsedMilliseconds;
+      final slow = totalMs > _thumbnailWarnMs;
       assert(
         devLog(
           () => DiagnosticEvent(
@@ -960,7 +1308,16 @@ class SonyPtpCameraAdapter implements CameraSession, RawPreviewSource {
             status: DiagnosticStatus.error,
             level: DiagnosticLogLevel.warning,
             context: _diagnostic,
-            fields: {'file_id': fileId},
+            fields: {
+              'file_id': fileId,
+              'stage': 'adapter',
+              'get_thumb_ms': getThumbMs,
+              'orientation_ms': orientationMs,
+              'resize_ms': resizeMs,
+              'total_ms': totalMs,
+              'scan_active': scanActive,
+              if (slow) ...{'slow': true, 'threshold_ms': _thumbnailWarnMs},
+            },
             error: DiagnosticError.from(
               error,
               stack,
@@ -974,6 +1331,343 @@ class SonyPtpCameraAdapter implements CameraSession, RawPreviewSource {
     }
   }
 
+  Future<Uint8List?> readPreviewRange(
+    CameraFile file,
+    int offset,
+    int length,
+  ) => openPreviewRanges(file)(offset, length);
+
+  @override
+  bool get previewRequiresPrefixRead =>
+      connected &&
+      !_operations.contains(_ocGetPartialLargeObject) &&
+      _operations.contains(_ocLegacyGetPartialObject);
+
+  @override
+  PreviewRangeReader openPreviewRanges(
+    CameraFile file, {
+    bool Function()? isNeeded,
+  }) {
+    final generation = _generation;
+    bool needed() => isNeeded?.call() ?? true;
+    final ignoredOffsets = <int>{};
+    Future<CameraFile>? verified;
+    Uint8List? prefix;
+    final legacyPrefix =
+        !_operations.contains(_ocGetPartialLargeObject) &&
+        _operations.contains(_ocLegacyGetPartialObject) &&
+        (file.format == CameraFileFormat.raw ||
+            file.format == CameraFileFormat.jpeg);
+    var remaining = math.min(
+      file.byteLength ~/ 4,
+      EmbeddedPreviewReader.maxBytes,
+    );
+    bool reserve(int length) {
+      if (length <= 0 || length > remaining) return false;
+      remaining -= length;
+      return true;
+    }
+
+    Future<Uint8List?> read(int offset, int length) => needed()
+        ? _readPreviewRange(
+            file,
+            offset,
+            length,
+            generation,
+            () => verified ??= describeFile(file.id),
+            prefix,
+            reserve,
+            ignoredOffsets,
+            isNeeded: needed,
+          )
+        : Future.value(null);
+
+    Future<Uint8List?> extendPrefix(Uint8List current, int target) async {
+      if (!needed()) return null;
+      if (target <= current.length) return current;
+      if (target > file.byteLength || target > remaining) return null;
+      final block = await read(0, target);
+      if (block == null ||
+          block.length < current.length ||
+          !listEquals(
+            current,
+            Uint8List.sublistView(block, 0, current.length),
+          )) {
+        return null;
+      }
+      return block;
+    }
+
+    return (offset, length) => _displayRead(() async {
+      if (!needed() ||
+          offset < 0 ||
+          length <= 0 ||
+          length > EmbeddedPreviewReader.chunkSize ||
+          offset > file.byteLength - length) {
+        return null;
+      }
+      if (offset > 0 && legacyPrefix) {
+        var block = prefix;
+        if (block == null) {
+          final head = await read(
+            0,
+            math.min(_orientationHeadBytes, file.byteLength),
+          );
+          if (head == null) return null;
+          block = head;
+          prefix = head;
+        }
+        if (!needed()) return null;
+        Uint8List current = block;
+        if (file.format == CameraFileFormat.raw) {
+          final end = EmbeddedPreviewReader.rawPreviewEnd(current);
+          if (end != null &&
+              offset <= end - length &&
+              (end <= current.length || end <= remaining)) {
+            final grown = await extendPrefix(current, end);
+            if (grown == null) return null;
+            current = grown;
+            prefix = grown;
+            if (!connected ||
+                generation != _generation ||
+                _metadata[file.id]?.thumbnailKey != file.thumbnailKey) {
+              return null;
+            }
+            return Uint8List.sublistView(current, offset, offset + length);
+          }
+        } else {
+          var scan = EmbeddedPreviewReader.scanJpegPrefix(current);
+          var target = offset + length;
+          while (true) {
+            final location = scan.locations.isEmpty
+                ? null
+                : scan.locations.first;
+            if (location != null) {
+              final previewEnd = location.offset + location.length;
+              if (offset >= location.offset && offset < previewEnd) {
+                target = math.max(target, previewEnd);
+              }
+              break;
+            }
+            final required = scan.requiredBytes;
+            if (required == null || required <= current.length) break;
+            if (required > file.byteLength) return null;
+            var next = math.max(required, current.length * 2);
+            next = math.max(next, target);
+            next = math.min(next, file.byteLength);
+            if (next > remaining) {
+              next = math.max(required, target);
+              if (next > remaining) return null;
+            }
+            if (next <= current.length) break;
+            final grown = await extendPrefix(current, next);
+            if (grown == null) return null;
+            current = grown;
+            prefix = grown;
+            scan = EmbeddedPreviewReader.scanJpegPrefix(current);
+          }
+          if (target > current.length) {
+            final grown = await extendPrefix(current, target);
+            if (grown == null) return null;
+            current = grown;
+            prefix = grown;
+          }
+          if (!needed()) return null;
+          if (offset + length > current.length) return null;
+          if (!connected ||
+              generation != _generation ||
+              _metadata[file.id]?.thumbnailKey != file.thumbnailKey) {
+            return null;
+          }
+          return Uint8List.sublistView(current, offset, offset + length);
+        }
+      }
+      final bytes = await read(offset, length);
+      if (!needed()) return null;
+      if (offset == 0) prefix = bytes;
+      return bytes;
+    });
+  }
+
+  Future<Uint8List?> _readPreviewRange(
+    CameraFile file,
+    int offset,
+    int length,
+    int generation,
+    Future<CameraFile> Function() verify,
+    Uint8List? prefix,
+    bool Function(int) reserve,
+    Set<int> ignoredOffsets, {
+    required bool Function() isNeeded,
+  }) async {
+    if (!isNeeded() ||
+        !connected ||
+        generation != _generation ||
+        !_needsOrientation(file) ||
+        file.thumbnailKey == null ||
+        offset < 0 ||
+        length < 1 ||
+        length > EmbeddedPreviewReader.maxBytes ||
+        length > file.byteLength ~/ 4 ||
+        offset > file.byteLength - length) {
+      return null;
+    }
+    final operations = [
+      _ocGetPartialLargeObject,
+      _ocLegacyGetPartialObject,
+      if (file.byteLength <= 0x100000000) 0x101b,
+    ].where(_operations.contains).toList();
+    if (!operations.any(
+      (operation) => offset == 0 || !ignoredOffsets.contains(operation),
+    )) {
+      return null;
+    }
+    if (!reserve(length)) return null;
+    final totalWatch = Stopwatch()..start();
+    var describeMs = 0;
+    var rangeMs = 0;
+    var method = 'metadata';
+    var result = 'miss';
+    try {
+      final describeWatch = Stopwatch()..start();
+      final current = await verify();
+      describeMs = describeWatch.elapsedMilliseconds;
+      if (!isNeeded()) {
+        result = 'cancelled';
+        return null;
+      }
+      _check(generation);
+      if (_metadata[file.id]?.thumbnailKey != current.thumbnailKey ||
+          file.thumbnailKey != current.thumbnailKey ||
+          file.byteLength != current.byteLength ||
+          file.name != current.name ||
+          file.directory != current.directory ||
+          file.format != current.format ||
+          file.capturedAt != current.capturedAt) {
+        result = 'stale';
+        return null;
+      }
+      final head = _previewHeads[(file.id, file.thumbnailKey)];
+      if (offset == 0 && head != null && length == head.length) {
+        result = 'hit';
+        return head.asUnmodifiableView();
+      }
+      final handle = _ref(file.id).handle;
+      for (final operation in operations) {
+        if (!isNeeded()) {
+          result = 'cancelled';
+          return null;
+        }
+        if (!_operations.contains(operation)) continue;
+        if (offset > 0 && ignoredOffsets.contains(operation)) continue;
+        method = '0x${operation.toRadixString(16)}';
+        try {
+          final rangeWatch = Stopwatch()..start();
+          final response = await _call(
+            operation,
+            generation,
+            parameters: [
+              handle,
+              offset & 0xffffffff,
+              if (operation != 0x101b) offset ~/ 0x100000000,
+              length,
+            ],
+            maxDataBytes: length,
+          );
+          rangeMs += rangeWatch.elapsedMilliseconds;
+          if (!isNeeded()) {
+            result = 'cancelled';
+            return null;
+          }
+          if (response.receivedBytes != length ||
+              (response.parameters.isNotEmpty &&
+                  response.parameters.first != length) ||
+              _metadata[file.id]?.thumbnailKey != current.thumbnailKey) {
+            result = 'invalid';
+            return null;
+          }
+          if (offset > 0 &&
+              prefix != null &&
+              prefix.length >= 512 &&
+              length >= prefix.length &&
+              listEquals(
+                prefix,
+                Uint8List.sublistView(response.data, 0, prefix.length),
+              )) {
+            ignoredOffsets.add(operation);
+            result = 'repeated_header';
+            assert(
+              devLog(
+                () => DiagnosticEvent(
+                  event: DiagnosticEvents.previewRange,
+                  level: DiagnosticLogLevel.warning,
+                  context: _diagnostic,
+                  fields: {
+                    'file_id': file.id,
+                    'offset': offset,
+                    'length': length,
+                    'method': method,
+                    'result': result,
+                  },
+                ),
+                verboseOnly: true,
+              ),
+            );
+            continue;
+          }
+          result = 'hit';
+          return response.data;
+        } on SonyPtpResponseException catch (error) {
+          if (error.code != 0x2005) rethrow;
+          _operations.remove(operation);
+        }
+      }
+    } on SonyPtpResponseException {
+      result = 'error';
+      return null;
+    } on FormatException {
+      result = 'error';
+      return null;
+    } on UnsupportedError {
+      result = 'error';
+      return null;
+    } on ArgumentError {
+      result = 'error';
+      return null;
+    } on StateError {
+      result = 'error';
+      return null;
+    } finally {
+      final totalMs = totalWatch.elapsedMilliseconds;
+      final slow = totalMs > _previewRangeWarnMs;
+      assert(
+        devLog(
+          () => DiagnosticEvent(
+            event: DiagnosticEvents.previewRange,
+            level: slow || result == 'error'
+                ? DiagnosticLogLevel.warning
+                : DiagnosticLogLevel.trace,
+            context: _diagnostic,
+            duration: totalWatch.elapsed,
+            fields: {
+              'file_id': file.id,
+              'offset': offset,
+              'length': length,
+              'method': method,
+              'result': result,
+              'describe_ms': describeMs,
+              'range_ms': rangeMs,
+              'total_ms': totalMs,
+              if (slow) ...{'slow': true, 'threshold_ms': _previewRangeWarnMs},
+            },
+          ),
+          verboseOnly: true,
+        ),
+      );
+    }
+    return null;
+  }
+
   @override
   Future<RawPreview?> loadRawPreview(CameraFile file) async {
     _requireConnected();
@@ -982,7 +1676,12 @@ class SonyPtpCameraAdapter implements CameraSession, RawPreviewSource {
     if (bytes == null || file.format != CameraFileFormat.raw) return null;
     final dimensions = _previewHeader(bytes);
     if (dimensions == null) return null;
-    final orientation = _orientations[file.id] ?? 1;
+    final orientation = await _orientationFor(
+      file.id,
+      generation,
+      embedded: _embeddedOrientation(bytes),
+    );
+    _check(generation);
     final image = await _resizePreviewInIsolate(
       bytes,
       dimensions,
@@ -994,6 +1693,120 @@ class SonyPtpCameraAdapter implements CameraSession, RawPreviewSource {
     // GetThumb alone cannot establish embedded-preview provenance.
     return RawPreview(bytes: image, quality: RawPreviewQuality.thumbnail);
   }
+
+  @override
+  PreviewDevice previewDevice(CameraFile file) => (
+    model: _profile?.model ?? '',
+    firmware: _profile?.firmware ?? '',
+    mode: _previewMode,
+    format: file.format,
+  );
+
+  @override
+  List<PreviewMethod> verifiedPreviewMethods(PreviewDevice device) {
+    final profile = _profile;
+    if (!connected ||
+        profile == null ||
+        !_cameraJpegSupported ||
+        !_operations.contains(0x9803) ||
+        device.model != profile.model ||
+        device.firmware != profile.firmware ||
+        device.mode != _previewMode ||
+        device.format != CameraFileFormat.jpeg) {
+      return const [];
+    }
+    return const [PreviewMethod.cameraJpeg];
+  }
+
+  @override
+  Future<Uint8List?> requestPreview(
+    CameraFile file,
+    PreviewMethod method, {
+    required int maxEdge,
+    required int maxBytes,
+  }) => _displayRead(
+    () =>
+        _requestCameraJpeg(file, method, maxEdge: maxEdge, maxBytes: maxBytes),
+  );
+
+  Future<Uint8List?> _requestCameraJpeg(
+    CameraFile file,
+    PreviewMethod method, {
+    required int maxEdge,
+    required int maxBytes,
+  }) async {
+    if (method != PreviewMethod.cameraJpeg ||
+        file.format != CameraFileFormat.jpeg ||
+        maxEdge <= 0 ||
+        maxBytes < 24 ||
+        maxBytes > 0x7ffff000) {
+      return null;
+    }
+    if (!verifiedPreviewMethods(previewDevice(file)).contains(method)) {
+      return null;
+    }
+    try {
+      _requireConnected();
+      final generation = _generation;
+      final ref = _ref(file.id);
+      final known = _metadata[file.id];
+      if (known != null && !_sameFileVersion(known, file)) return null;
+      final current = await describeFile(file.id);
+      _check(generation);
+      if (!connected || !_sameFileVersion(file, current)) return null;
+      final response = await _call(
+        0x9803,
+        generation,
+        parameters: [ref.handle, 0xd8b0],
+        maxDataBytes: maxBytes + 4,
+      );
+      _check(generation);
+      final latest = _metadata[file.id];
+      if (!connected ||
+          latest == null ||
+          !_sameFileVersion(latest, current) ||
+          !_sameFileVersion(file, current)) {
+        return null;
+      }
+      final data = response.data;
+      if (data.length < 28) return null;
+      final length = ByteData.sublistView(data).getUint32(0, Endian.little);
+      if (length < 24 || length > maxBytes || data.length != length + 4) {
+        return null;
+      }
+      final bytes = Uint8List.sublistView(data, 4);
+      final preview = inspectPreview(bytes);
+      if (preview == null ||
+          preview.format != CameraFileFormat.jpeg ||
+          preview.width < 1 ||
+          preview.height < 1 ||
+          preview.width > 16384 ||
+          preview.height > 16384 ||
+          preview.width * preview.height > 12 * 1024 * 1024) {
+        return null;
+      }
+      return bytes;
+    } on SonyPtpResponseException {
+      return null;
+    } on FormatException {
+      return null;
+    } on TimeoutException {
+      return null;
+    } on StateError {
+      return null;
+    } on ArgumentError {
+      return null;
+    }
+  }
+
+  bool _sameFileVersion(CameraFile a, CameraFile b) =>
+      a.id == b.id &&
+      a.thumbnailKey == b.thumbnailKey &&
+      a.byteLength == b.byteLength &&
+      a.name == b.name &&
+      a.directory == b.directory &&
+      a.format == b.format &&
+      a.capturedAt?.toUtc() == b.capturedAt?.toUtc();
 
   @override
   Stream<TransferProgress> downloadOriginal(
@@ -1035,8 +1848,12 @@ class SonyPtpCameraAdapter implements CameraSession, RawPreviewSource {
     var mayRollback = false;
     try {
       final cached = _metadata[id];
+      final queued = _expected.remove(id);
       final expected =
-          _expected[id] ?? _Expected(cached?.thumbnailKey, cached?.byteLength);
+          queued ?? _Expected(cached?.thumbnailKey, cached?.byteLength);
+      if (queued != null && queued.version == null) {
+        throw StateError('无法核实原片版本，请重新加入导入队列');
+      }
       final meta = await describeFile(id);
       _checkDownload(token);
       if ((expected.version != null && expected.version != meta.thumbnailKey) ||
@@ -1240,6 +2057,8 @@ class SonyPtpCameraAdapter implements CameraSession, RawPreviewSource {
         transactionId: transactionId,
       );
     } catch (error, stack) {
+      final elapsedMs = stopwatch.elapsedMilliseconds;
+      final slow = elapsedMs > _ptpCommandWarnMs;
       assert(
         devLog(
           () => DiagnosticEvent(
@@ -1247,10 +2066,15 @@ class SonyPtpCameraAdapter implements CameraSession, RawPreviewSource {
             status: error is TimeoutException
                 ? DiagnosticStatus.timeout
                 : DiagnosticStatus.error,
-            level: DiagnosticLogLevel.error,
+            level: slow ? DiagnosticLogLevel.error : DiagnosticLogLevel.warning,
             context: _diagnostic,
             duration: stopwatch.elapsed,
-            fields: {'operation': operationCode},
+            fields: {
+              'operation': operationCode,
+              'elapsed_ms': elapsedMs,
+              'scan_active': _metadataScanActive,
+              if (slow) ...{'slow': true, 'threshold_ms': _ptpCommandWarnMs},
+            },
             error: DiagnosticError.from(
               error,
               stack,
@@ -1264,6 +2088,11 @@ class SonyPtpCameraAdapter implements CameraSession, RawPreviewSource {
       rethrow;
     }
     _check(generation);
+    final elapsedMs = stopwatch.elapsedMilliseconds;
+    final queueWaitMs = response.queueWait.inMilliseconds;
+    final queueSlow = queueWaitMs > _ptpQueueWarnMs;
+    final commandSlow = elapsedMs > _ptpCommandWarnMs;
+    final slow = queueSlow || commandSlow;
     assert(
       devLog(
         () => DiagnosticEvent(
@@ -1274,7 +2103,9 @@ class SonyPtpCameraAdapter implements CameraSession, RawPreviewSource {
               ? DiagnosticStatus.ok
               : DiagnosticStatus.error,
           level: response.code == _ok
-              ? DiagnosticLogLevel.trace
+              ? slow
+                    ? DiagnosticLogLevel.warning
+                    : DiagnosticLogLevel.trace
               : DiagnosticLogLevel.warning,
           context: _diagnostic,
           duration: stopwatch.elapsed,
@@ -1282,6 +2113,14 @@ class SonyPtpCameraAdapter implements CameraSession, RawPreviewSource {
             'operation': operationCode,
             'status_code': response.code,
             'received_bytes': response.receivedBytes,
+            'queue_wait_ms': queueWaitMs,
+            'command_ms': response.commandDuration.inMilliseconds,
+            'elapsed_ms': elapsedMs,
+            'scan_active': _metadataScanActive,
+            if (slow) ...{
+              'slow': true,
+              'threshold_ms': queueSlow ? _ptpQueueWarnMs : _ptpCommandWarnMs,
+            },
           },
         ),
         verboseOnly: true,
@@ -1333,7 +2172,11 @@ class SonyPtpCameraAdapter implements CameraSession, RawPreviewSource {
     ++_generation;
     _ready = false;
     _orientations.clear();
+    _orientationKeys.clear();
+    _previewHeads.clear();
     _largeThumbnails.clear();
+    _previewMode = 'unknown';
+    _cameraJpegSupported = false;
     _handles = null;
     _active?.cancelled = true;
     try {
@@ -1488,7 +2331,7 @@ bool _isLan(String host) {
       (b[0] == 169 && b[1] == 254);
 }
 
-String? _identity(_DeviceInfo info, CameraProfile profile) {
+bool _validSerial(_DeviceInfo info) {
   final serial = info.serial;
   final invalid = {
     'unknown',
@@ -1498,13 +2341,17 @@ String? _identity(_DeviceInfo info, CameraProfile profile) {
     'serialnumber',
     '1234567890',
   };
-  if (info.model.isNotEmpty &&
+  return info.model.isNotEmpty &&
       serial.length >= 4 &&
       serial.length <= 128 &&
       !invalid.contains(serial.toLowerCase()) &&
-      !RegExp(r'^(.)\1+$').hasMatch(serial)) {
+      !RegExp(r'^(.)\1+$').hasMatch(serial);
+}
+
+String? _identity(_DeviceInfo info, CameraProfile profile) {
+  if (_validSerial(info)) {
     return 'sony:${_hash([
-      utf8.encode(jsonEncode(['serial', info.model, serial])),
+      utf8.encode(jsonEncode(['serial', info.model, info.serial])),
     ])}';
   }
   final udn = _udn(profile);

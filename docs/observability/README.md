@@ -73,10 +73,33 @@ CAMPORT_EVENT {"v":1,"seq":12,"ts":"2026-12-13T13:00:00.000Z","level":"info","ev
 - `connection.*`、`credential.*`：连接尝试、保存相机重连、凭据保存。
 - `session.*`：PTP/IP 传输、会话、存储和设备信息。
 - `ptp.*`：命令开始、完成、失败和存储列表。
-- `metadata.*`：EXIF 头读取、方向和批量解析。
+- `metadata.*`：EXIF 头读取、方向、批量解析和文件版本变化检测。`metadata.file.version_changed` 只记录 `reason` 和 `changed_fields` 字段名，不记录文件名或目录值。
 - `gallery.*`：扫描开始、首图、首个日期、分页、完成和中断。
 - `thumbnail.*`、`preview.*`：缩略图、RAW 内嵌预览和回退。
 - `import.*`：批次、队列恢复、任务生命周期和重试。
+
+## 性能分段
+
+缩略图和压缩预览会记录队列等待、相机命令、磁盘读取、方向解析、缩放和
+内嵌预览分段。主要事件如下：
+
+| 事件 | 关键字段 | 用途 |
+| --- | --- | --- |
+| `ptp.command.completed` | `queue_wait_ms`、`command_ms`、`scan_active` | 判断串行队列和元信息扫描造成的阻塞。 |
+| `thumbnail.viewport` | `visible_count`、`ready_count`、`failed_count`、`unavailable_count`、`prefetch_count`、`queued_count`、`in_flight`、`scan_active`、`threshold_count` | 观察视口请求量、终态健康度和调度积压；全部可见项都没有成功图时带 `all_failed: true`。 |
+| `thumbnail.loaded` | `stage`、`disk_read_ms`、`camera_ms`、`total_ms`、`scan_active` | 区分磁盘命中与相机取图耗时。适配器事件还会记录 `get_thumb_ms`、`orientation_ms`、`resize_ms`。 |
+| `thumbnail.failed` | `stage`、`reason`、`scan_active`、`camera_ms`、`total_ms` | `reason=version_changed` 表示本地快照过期，`session_changed`/`listing_changed` 分别表示会话或列表变化；这类拒绝通常 `camera_ms=0`，不是相机错误。 |
+| `preview.stage` | `stage`、`method`、`local_ms`、`remote_ms`、`thumbnail_ms` | 判断本地已导入、相机压缩预览或缩略图兜底哪一段慢。 |
+| `preview.stage` / `viewer_queue` | `queue_wait_ms`、`prefetched`、`result` | 单图页等待相机读取的时间。`cancelled` 表示排队期间需求已失效。 |
+| `preview.stage` / `first_frame` | `op_id`、`source`、`elapsed_ms` | 同次打开只记首次显示的图像帧。与 `preview.loaded` 对照，区分缩略图先显示与最终资源就绪。 |
+| `preview.range` | `offset`、`length`、`describe_ms`、`range_ms` | 定位内嵌预览分段读取的开销。 |
+| `preview.prefetch` | `cached`、`result`、`elapsed_ms`、`prefetch_count` | 检查相邻图片预取是否命中缓存或与当前图竞争。 |
+
+当前慢请求阈值为：PTP 队列等待 `300 ms`、PTP 命令总耗时 `1500 ms`、
+缩略图总耗时 `1500 ms`、单次预览分段 `750 ms`、预览总耗时 `2500 ms`、
+视口队列深度 `8` 个请求。超过阈值的事件会带 `slow: true`；时长事件带
+`threshold_ms`，视口队列事件带 `threshold_count`，汇总器会在
+`Slow events` 中按对应单位列出。
 
 ## 调试与 verbose
 
@@ -87,7 +110,16 @@ tool/flutterw --no-version-check run \
   --dart-define=CAMPORT_VERBOSE_LOG=true
 ```
 
-抓取 Android 真机日志：
+单次查看 Android 设备、CamPort 版本与更新时间、前台窗口和最近的诊断事件：
+
+```sh
+scripts/device-status.sh
+scripts/device-status.sh --serial SERIAL --events 20 --summary
+```
+
+默认显示最近 5 条事件。`--summary` 复用 `tool/summarize_logs.py`，只分析选取的事件。多台设备同时连接时用 `--serial` 或 `ANDROID_SERIAL` 选择。`--screenshot output/screen.png` 会保存整个设备屏幕，可能包含私人信息，默认关闭且不覆盖已有文件。
+
+持续抓取 Android 真机日志：
 
 ```sh
 scripts/capture-logs.sh --serial <adb-serial>
@@ -99,11 +131,16 @@ scripts/capture-logs.sh --serial <adb-serial>
 adb logcat -v threadtime | grep --line-buffered -F 'CAMPORT_EVENT '
 ```
 
+Android logcat 可能把超长单行截断在第 1009 字节左右；当捕获脚本只保留含
+`CAMPORT_EVENT ` 的行时，后续续行也会被过滤。此类 `invalid JSON` 属于抓取
+限制，不是应用契约错误。需要完整分析时优先缩小字段数量或使用 verbose 模式
+下的分段事件，而不要简单放大 `max_record_bytes`。
+
 ## 自动摘要
 
 ```sh
 python3 tool/summarize_logs.py output/logs/camport-20261213-130000.log
-python3 tool/summarize_logs.py --json output/logs/*.log
+python3 tool/summarize_logs.py --json output/logs/camport-*.log
 ```
 
 摘要工具会：
@@ -111,6 +148,9 @@ python3 tool/summarize_logs.py --json output/logs/*.log
 - 解析并校验 JSON、schema 版本、必填字段、事件名和字段白名单。
 - 按 `op_id`、`session_id`、`scan_id`、`job_id` 聚合。
 - 优先列出错误组，再按 P95 耗时排序相关操作。
+- 按事件和 `stage` 输出 P50、P95、最大值。
+- 单独列出带 `slow: true` 的超阈值事件。
+- 统计缩略图成功、不可用和失败数量、失败原因分布，以及“可见项全部失败”的视口次数。
 - 统计事件数量、耗时分布和契约违规行。
 - 对有坏行或未知事件的日志返回非零退出码，适合 CI 或 agent 自动判断。
 

@@ -36,4 +36,9 @@ if [ -n "$android" ]; then
     export ANDROID_HOME="$android" ANDROID_SDK_ROOT="${ANDROID_SDK_ROOT:-$android}"
 fi
 
+if [ "${1:-}" = "--dart" ]; then
+    shift
+    exec dart "$@"
+fi
+
 exec flutter --no-version-check "$@"

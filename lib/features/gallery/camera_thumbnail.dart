@@ -44,7 +44,6 @@ class CameraThumbnail extends StatelessWidget {
                   if (frame != null && onVisibleFrame != null) {
                     WidgetsBinding.instance.addPostFrameCallback((_) {
                       if (context.mounted &&
-                          repository.isVisible(file) &&
                           ModalRoute.isCurrentOf(context) == true) {
                         onVisibleFrame!(file);
                       }

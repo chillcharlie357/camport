@@ -8,7 +8,7 @@ import '../../data/sony/sony_discovery.dart';
 import '../../data/sony/sony_qr.dart';
 import '../../domain/models/camera_profile.dart';
 import '../../domain/ports/camera_session.dart';
-import '../gallery/gallery_screen.dart';
+import '../gallery/camera_calendar_screen.dart';
 import '../import_queue/import_queue_screen.dart';
 import 'qr_scan_screen.dart';
 import '../../data/dev_log.dart';
@@ -421,10 +421,12 @@ class _ConnectScreenState extends State<ConnectScreen> {
   void _openGallery() {
     final profile = runtime.profile;
     if (profile == null) return;
+    final calendar = runtime.calendarController(profile.id);
     unawaited(
       Navigator.of(context).push<void>(
         MaterialPageRoute<void>(
-          builder: (_) => GalleryScreen(
+          builder: (_) => CameraCalendarScreen(
+            calendar: calendar,
             adapter: runtime.galleryAdapter(profile.id),
             cameraName: profile.displayName,
             cameraId: profile.id,
@@ -437,6 +439,8 @@ class _ConnectScreenState extends State<ConnectScreen> {
             onImportForView: (files) =>
                 runtime.importForPreview(profile.id, files),
             onReadSavedPhoto: runtime.readSavedPhoto,
+            importedJobs: () => runtime.queue.jobs,
+            readImportedPhoto: runtime.readLocalPhoto,
             resolveDestination: runtime.importDestination,
             hasSharedStorage: runtime.hasSharedStorage,
             onOpenQueue: _openQueue,
@@ -445,6 +449,7 @@ class _ConnectScreenState extends State<ConnectScreen> {
             isConnected: () =>
                 runtime.connected && runtime.profile?.id == profile.id,
             connectionEpoch: () => runtime.connectionEpoch,
+            disposeCalendar: false,
           ),
         ),
       ),
