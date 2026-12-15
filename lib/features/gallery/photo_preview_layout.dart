@@ -14,6 +14,13 @@ const ValueKey<String> photoPreviewMetadataKey = ValueKey(
   'photo-preview-metadata',
 );
 const ValueKey<String> photoPreviewSourceKey = ValueKey('photo-preview-source');
+const ValueKey<String> photoPreviewDownloadKey = ValueKey(
+  'photo-preview-download',
+);
+const ValueKey<String> photoPreviewDownloadStatusKey = ValueKey(
+  'photo-preview-download-status',
+);
+const ValueKey<String> photoPreviewRetryKey = ValueKey('photo-preview-retry');
 
 ValueKey<String> photoPreviewFormatTabKey(String fileId) =>
     ValueKey('photo-preview-format-tab-$fileId');

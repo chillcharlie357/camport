@@ -25,12 +25,28 @@ the first release.
 
 ### Connection
 
+- Home offers four visible entries: QR scan, search while already on the camera
+  Wi-Fi, manual LAN IPv4 address and port, and reconnect for a saved camera.
+- Manual address and port errors are corrected in place and reused by retry;
+  non-LAN addresses and ports outside 1–65535 are rejected before any network
+  work starts.
+- Connection progress shows the actual stage: waiting for the camera network,
+  discovering the camera, and reading camera information. Cancel invalidates the
+  in-flight attempt so a late result never opens the gallery; failures offer
+  retry or a fresh QR scan.
 - QR-code Wi-Fi provisioning for Sony `W1:` and standard `WIFI:` codes, joining
   the camera access point through Android's `WifiNetworkSpecifier`.
 - SSDP discovery limited to the local network; arbitrary address scanning is not
   performed.
 - Saved-camera reconnect from a credential store, with camera identity
   verification before a session or transfer queue is reused.
+- Disconnecting keeps the saved camera record and Wi-Fi credential. Forgetting a
+  camera requires confirmation and removes only that camera's connection record
+  and credential; imported originals and their completed queue jobs remain.
+- The app follows system light/dark mode with neutral surfaces; the single-photo
+  canvas stays black in both themes. Home and connection screens adapt between
+  portrait and landscape without losing entered address/port values or the
+  current connection stage.
 - PTP/IP command and event channels, including Sony Smartphone Connect
   contents-transfer negotiation.
 
@@ -88,6 +104,16 @@ the first release.
   entries with only some members selected show a partial marker. Markers read
   the existing selection and import records, only visible-neighborhood
   thumbnails are requested, and browsing never downloads originals.
+- **Current-format preview download**: the compact download icon in the preview
+  app bar submits only the currently shown file — never the whole RAW/JPEG
+  group — and leaves batch selection unchanged. Per-file status distinguishes
+  idle, queued, transferring, saved, and failed/retry (including unverified
+  shared publication and re-verification). Duplicate taps do not enqueue twice,
+  offline disables new transfers, and status stays isolated by camera/file
+  identity across swiping, rotation, format switching, and reopening. Only a
+  completed, published, verified job counts as saved; saved JPEG/PNG files open
+  from the local copy while RAW keeps its original format, reusing the existing
+  destination routing and length/SHA-256 verification.
 - **RGB preview histogram**: shown by default below the format tabs and can be
   hidden from More → 筛选与显示, with the choice persisted in the existing v1
   gallery preferences. The source label always matches the displayed bytes
@@ -121,8 +147,9 @@ the first release.
 
 ### Import
 
-- Downloads only the originals the user selects, preserving exact source bytes
-  (no resize, transcode, or re-encode).
+- Downloads only the originals the user selects (or the single file shown in
+  the preview), preserving exact source bytes (no resize, transcode, or
+  re-encode).
 - Batch confirmation summarizes only pending originals by format, count, and
   total size, and reports already-saved or queued files that were skipped.
   Cancelling or a failed enqueue keeps the selection; a successful enqueue
@@ -155,19 +182,25 @@ paths have been verified on a real ZV-E10. Full hardware acceptance and
 performance baselines are still in progress, so CamPort does not yet claim
 broad model compatibility or benchmark superiority over other apps.
 The V4 single-photo preview layout, metadata row, format tabs, configurable
-filmstrip/markers, RGB preview histogram, and EXIF shooting details are covered
-by automated widget tests in light/dark and portrait/landscape; device
-acceptance for those V4 features is still pending. The histogram is computed
-from the displayed preview image rather than RAW sensor data, and is hidden
-while a saved local original is shown. Shooting details currently parse
-JPEG/TIFF EXIF from the first 64 KiB of the current original only; opaque
-internal camera directory identifiers are hidden rather than shown as card
-paths.
+filmstrip/markers, current-format download, RGB preview histogram, and EXIF
+shooting details are covered by automated widget tests in light/dark and
+portrait/landscape; device acceptance for those V4 features is still pending.
+The histogram is computed from the displayed preview image rather than RAW
+sensor data, and is hidden while a saved local original is shown. Shooting
+details currently parse JPEG/TIFF EXIF from the first 64 KiB of the current
+original only; opaque internal camera directory identifiers are hidden rather
+than shown as card paths.
 
 V4 calendar offline sync, calibration-failure preservation, rebuild
 confirmation, and offline transfer blocking are covered by snapshot and
 mock-camera automated tests. Those V4 interactions have not yet been
 separately verified on a physical device.
+
+The v4 home and camera-management flow is covered by widget and runtime tests
+plus a local mock PTP/IP camera (success, refused connection, timeout, identity
+mismatch, and re-entry after forgetting). Light/dark and portrait/landscape
+checks are automated; physical-device acceptance of the redesigned screens is
+still pending.
 
 Remote capture, live view, camera settings, USB/MTP import, and rating write-back
 are out of scope for the first release.

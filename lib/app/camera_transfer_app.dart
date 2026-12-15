@@ -3,11 +3,12 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
+import '../data/dev_log.dart';
+import '../domain/models/camera_profile.dart';
 import '../features/connection/connect_screen.dart';
 import '../features/import_queue/import_queue_screen.dart';
 import 'app_runtime.dart';
 import 'app_theme.dart';
-import '../data/dev_log.dart';
 
 class CameraTransferApp extends StatefulWidget {
   const CameraTransferApp({this.runtimeFactory, super.key});
@@ -84,6 +85,8 @@ class _CameraTransferAppState extends State<CameraTransferApp> {
       title: 'CamPort',
       debugShowCheckedModeBanner: false,
       theme: AppTheme.light,
+      darkTheme: AppTheme.dark,
+      themeMode: ThemeMode.system,
       builder: kDebugMode
           ? (context, child) => _DebugCornerBadge(child: child)
           : null,
@@ -188,13 +191,21 @@ class _ConnectHome extends StatelessWidget {
 
   final AppRuntime runtime;
 
-  void _connect(BuildContext context) => Navigator.of(context).push<void>(
-    MaterialPageRoute(builder: (_) => ConnectScreen(runtime: runtime)),
-  );
-
-  void _scanConnect(BuildContext context) => Navigator.of(context).push<void>(
+  void _connect(
+    BuildContext context, {
+    bool scanOnOpen = false,
+    bool searchOnOpen = false,
+    bool manualOnOpen = false,
+    CameraProfile? reconnectOnOpen,
+  }) => Navigator.of(context).push<void>(
     MaterialPageRoute(
-      builder: (_) => ConnectScreen(runtime: runtime, scanOnOpen: true),
+      builder: (_) => ConnectScreen(
+        runtime: runtime,
+        scanOnOpen: scanOnOpen,
+        searchOnOpen: searchOnOpen,
+        manualOnOpen: manualOnOpen,
+        reconnectOnOpen: reconnectOnOpen,
+      ),
     ),
   );
 
@@ -211,11 +222,42 @@ class _ConnectHome extends StatelessWidget {
           child: LayoutBuilder(
             builder: (context, constraints) {
               final isCompact = constraints.maxWidth < 720;
+              final isWide = constraints.maxWidth >= 720;
               final sideInset = switch (constraints.maxWidth) {
                 < 440 => 24.0,
                 < 900 => 36.0,
                 _ => 56.0,
               };
+              final primary = _MainContent(
+                runtime: runtime,
+                compact: isCompact,
+                onConnect: () => _connect(context),
+                onScanConnect: () => _connect(context, scanOnOpen: true),
+              );
+              final secondary = Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (!runtime.connected) ...[
+                    _QuickConnectionCard(
+                      onSearch: () => _connect(context, searchOnOpen: true),
+                      onManual: () => _connect(context, manualOnOpen: true),
+                    ),
+                    if (runtime.savedProfiles.isNotEmpty)
+                      const SizedBox(height: 16),
+                  ],
+                  if (runtime.savedProfiles.isNotEmpty)
+                    _HomeSavedCameras(
+                      runtime: runtime,
+                      onOpen: (saved) => _connect(
+                        context,
+                        reconnectOnOpen: runtime.connected ? null : saved,
+                      ),
+                    ),
+                ],
+              );
+              final hasSecondary =
+                  !runtime.connected || runtime.savedProfiles.isNotEmpty;
 
               return Align(
                 alignment: Alignment.topCenter,
@@ -228,11 +270,20 @@ class _ConnectHome extends StatelessWidget {
                       children: [
                         _TopBar(onOpenQueue: () => _openQueue(context)),
                         SizedBox(height: isCompact ? 36 : 56),
-                        _MainContent(
-                          runtime: runtime,
-                          onConnect: () => _connect(context),
-                          onScanConnect: () => _scanConnect(context),
-                        ),
+                        if (isWide && hasSecondary)
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Expanded(flex: 5, child: primary),
+                              const SizedBox(width: 28),
+                              Expanded(flex: 4, child: secondary),
+                            ],
+                          )
+                        else ...[
+                          primary,
+                          if (hasSecondary) const SizedBox(height: 24),
+                          secondary,
+                        ],
                       ],
                     ),
                   ),
@@ -276,18 +327,19 @@ class _TopBar extends StatelessWidget {
 class _MainContent extends StatelessWidget {
   const _MainContent({
     required this.runtime,
+    required this.compact,
     required this.onConnect,
     required this.onScanConnect,
   });
 
   final AppRuntime runtime;
+  final bool compact;
   final VoidCallback onConnect;
   final VoidCallback onScanConnect;
 
   @override
   Widget build(BuildContext context) {
     final textTheme = Theme.of(context).textTheme;
-    final compact = MediaQuery.sizeOf(context).width < 720;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -301,6 +353,98 @@ class _MainContent extends StatelessWidget {
           runtime: runtime,
           onConnect: onConnect,
           onScanConnect: onScanConnect,
+        ),
+      ],
+    );
+  }
+}
+
+class _QuickConnectionCard extends StatelessWidget {
+  const _QuickConnectionCard({required this.onSearch, required this.onManual});
+
+  final VoidCallback onSearch;
+  final VoidCallback onManual;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return Card(
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          ListTile(
+            leading: Icon(Icons.wifi_find, color: colors.primary),
+            title: const Text('已连接相机 Wi-Fi？搜索相机'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: onSearch,
+          ),
+          const Divider(height: 1),
+          ListTile(
+            leading: Icon(Icons.tune, color: colors.primary),
+            title: const Text('其他连接方式'),
+            subtitle: const Text('搜索附近的相机或输入 IP 地址'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: onManual,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _HomeSavedCameras extends StatelessWidget {
+  const _HomeSavedCameras({required this.runtime, required this.onOpen});
+
+  final AppRuntime runtime;
+  final ValueChanged<CameraProfile> onOpen;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final profiles = runtime.savedProfiles;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(left: 4, bottom: 8),
+          child: Text('已保存的相机', style: Theme.of(context).textTheme.titleMedium),
+        ),
+        Card(
+          clipBehavior: Clip.antiAlias,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (var i = 0; i < profiles.length; i++) ...[
+                if (i > 0) const Divider(height: 1),
+                Builder(
+                  builder: (context) {
+                    final saved = profiles[i];
+                    final current =
+                        runtime.connected && runtime.profile?.id == saved.id;
+                    return ListTile(
+                      leading: Icon(
+                        Icons.photo_camera_outlined,
+                        color: colors.primary,
+                      ),
+                      title: Text(saved.displayName),
+                      subtitle: Text(
+                        current
+                            ? '当前连接 · 点按管理'
+                            : saved.connectionConfiguration['host'] ?? '地址未知',
+                      ),
+                      trailing: Icon(
+                        current
+                            ? Icons.check_circle_outline
+                            : Icons.chevron_right,
+                      ),
+                      onTap: () => onOpen(saved),
+                    );
+                  },
+                ),
+              ],
+            ],
+          ),
         ),
       ],
     );
@@ -338,7 +482,7 @@ class _CameraCard extends StatelessWidget {
                     width: 48,
                     height: 48,
                     decoration: BoxDecoration(
-                      color: AppTheme.raisedSurface,
+                      color: colors.surfaceContainerHighest,
                       borderRadius: BorderRadius.circular(13),
                     ),
                     child: Icon(
@@ -405,9 +549,9 @@ class _ConnectionStatus extends StatelessWidget {
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
         decoration: BoxDecoration(
-          color: AppTheme.raisedSurface,
+          color: colors.surfaceContainerHighest,
           borderRadius: BorderRadius.circular(100),
-          border: Border.all(color: AppTheme.line),
+          border: Border.all(color: colors.outline),
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,

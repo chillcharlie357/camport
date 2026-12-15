@@ -78,6 +78,8 @@ class MockCamera {
     this.count,
     this.delay,
     this.partial,
+    this.model,
+    this.serial,
   ) {
     _server.listen(_accept);
   }
@@ -87,6 +89,8 @@ class MockCamera {
   final _today = DateTime.now();
   final Duration delay;
   final bool partial;
+  final String model;
+  final String serial;
   final requests = <int, int>{};
   final _clients = <Socket>{};
   int get port => _server.port;
@@ -97,8 +101,14 @@ class MockCamera {
     int count = 72,
     Duration delay = Duration.zero,
     bool partial = true,
+    String model = 'ZV-E10 Mock',
+    String serial = 'CAMPORTMOCK01',
   }) async {
-    if (count < 0 || count > 99999 || delay.isNegative) {
+    if (count < 0 ||
+        count > 99999 ||
+        delay.isNegative ||
+        model.isEmpty ||
+        serial.isEmpty) {
       throw ArgumentError('Invalid count or delay');
     }
     final photos = [
@@ -121,14 +131,16 @@ class MockCamera {
       count,
       delay,
       partial,
+      model,
+      serial,
     );
   }
 
   Future<void> close() async {
-    await _server.close();
     for (final socket in _clients.toList()) {
       socket.destroy();
     }
+    await _server.close();
   }
 
   Future<void> _accept(Socket socket) async {
@@ -225,9 +237,9 @@ class MockCamera {
           ...ops.expand(_u16),
           ...List.filled(16, 0),
           ..._str('Sony Corporation'),
-          ..._str('ZV-E10 Mock'),
+          ..._str(model),
           ..._str('1.00'),
-          ..._str('CAMPORTMOCK01'),
+          ..._str(serial),
         ];
       case 0x9202:
         data = [..._u16(300), ..._u32(0), ..._u32(0)];
@@ -296,6 +308,8 @@ Future<void> main(List<String> args) async {
     count: int.parse(option('count', '72')),
     delay: Duration(milliseconds: int.parse(option('delay-ms', '0'))),
     partial: !args.contains('--no-partial'),
+    model: option('model', 'ZV-E10 Mock'),
+    serial: option('serial', 'CAMPORTMOCK01'),
   );
   stdout.writeln(
     'CamPort Mock PTP/IP $host:${camera.port} (${camera.count} JPEG)',

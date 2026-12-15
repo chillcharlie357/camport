@@ -97,8 +97,8 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(selection));
     await tester.pump();
-    await tester.ensureVisible(find.text('查看并保存原图'));
-    await tester.tap(find.text('查看并保存原图'));
+    expect(find.text('已选 2 个文件'), findsOneWidget);
+    await tester.tap(find.byKey(photoPreviewDownloadKey));
     await tester.pump();
     await tester.pageBack();
     await tester.pumpAndSettle();
@@ -107,7 +107,7 @@ void main() {
       const PreviewImportResult(completed: {}, queued: ['a'], failed: {}),
     );
     await tester.pumpAndSettle();
-    expect(find.text('已选 1 个文件'), findsOneWidget);
+    expect(find.text('已选 2 个文件'), findsOneWidget);
     final selected = find.descendant(
       of: find.byKey(const ValueKey('select-b')),
       matching: find.byType(Checkbox),
@@ -115,7 +115,7 @@ void main() {
     expect(tester.widget<Checkbox>(selected).value, isTrue);
   });
 
-  testWidgets('merged card lists its members and total size before import', (
+  testWidgets('merged card shows current member metadata and format tabs', (
     tester,
   ) async {
     final camera = ThumbnailListingAdapter();
@@ -133,7 +133,8 @@ void main() {
     );
     await tester.tap(find.byKey(const ValueKey('preview-raw')));
     await tester.pumpAndSettle();
-    expect(find.text('将保存 2 个文件 · 合计 29.0 MB'), findsOneWidget);
+    expect(find.textContaining('将保存'), findsNothing);
+    expect(find.text('待下载'), findsOneWidget);
     expect(find.text('PAIR.JPG'), findsOneWidget);
     expect(find.text('未知拍摄时间 · JPEG · 5.0 MB'), findsOneWidget);
     expect(find.byKey(photoPreviewFormatTabKey('raw')), findsOneWidget);
@@ -145,7 +146,7 @@ void main() {
     expect(camera.originalRequests, 0);
   });
 
-  testWidgets('single-format filter imports only the visible member', (
+  testWidgets('single-format filter downloads only the visible member', (
     tester,
   ) async {
     final camera = ThumbnailListingAdapter();
@@ -171,14 +172,13 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('preview-jpeg')));
     await tester.pumpAndSettle();
-    expect(find.text('将保存 1 个文件 · 合计 5.0 MB'), findsOneWidget);
-    await tester.ensureVisible(find.text('查看并保存原图'));
-    await tester.tap(find.text('查看并保存原图'));
+    expect(find.text('待下载'), findsOneWidget);
+    await tester.tap(find.byKey(photoPreviewDownloadKey));
     await tester.pumpAndSettle();
     expect(imported, ['jpeg']);
   });
 
-  testWidgets('merged card shows each member its own save result', (
+  testWidgets('merged card tracks each member its own download result', (
     tester,
   ) async {
     final camera = ThumbnailListingAdapter();
@@ -196,30 +196,42 @@ void main() {
       tester,
       adapter: camera,
       cameraName: '相机',
-      onImportForView: (_) async => PreviewImportResult(
-        completed: {'jpeg': saved.path},
-        queued: ['raw'],
-        failed: const {},
-      ),
+      onImportForView: (files) async {
+        final file = files.single;
+        if (file.id == 'jpeg') {
+          return PreviewImportResult(
+            completed: {'jpeg': saved.path},
+            queued: const [],
+            failed: const {},
+          );
+        }
+        return const PreviewImportResult(
+          completed: {},
+          queued: ['raw'],
+          failed: {},
+        );
+      },
     );
     await tester.tap(find.byKey(const ValueKey('preview-raw')));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(selection));
     await tester.pump();
     expect(find.text('已选 2 个文件'), findsOneWidget);
-    await tester.ensureVisible(find.text('查看并保存原图'));
-    await tester.tap(find.text('查看并保存原图'));
+    await tester.tap(find.byKey(photoPreviewDownloadKey));
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('saved-original-image')), findsOneWidget);
     expect(find.text('已保存原片'), findsOneWidget);
-    expect(find.text('已选 0 个文件'), findsOneWidget);
+    expect(find.text('已选 2 个文件'), findsOneWidget);
     expect(find.text('保存位置：${saved.path}'), findsOneWidget);
 
     await tester.tap(find.byKey(photoPreviewFormatTabKey('raw')));
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('saved-original-image')), findsNothing);
-    expect(find.text('已加入导入队列 · 继续传输中'), findsOneWidget);
+    expect(find.text('待下载'), findsOneWidget);
     expect(find.text('未知拍摄时间 · RAW · 24.0 MB'), findsOneWidget);
+    await tester.tap(find.byKey(photoPreviewDownloadKey));
+    await tester.pumpAndSettle();
+    expect(find.text('排队中'), findsOneWidget);
 
     await tester.tap(find.byKey(photoPreviewFormatTabKey('jpeg')));
     await tester.pumpAndSettle();
@@ -241,11 +253,16 @@ void main() {
         tester,
         adapter: camera,
         cameraName: '相机',
-        onImportForView: (_) async => PreviewImportResult(
-          completed: {'jpeg': '/storage/emulated/0/Pictures/CamPort/PAIR.JPG'},
-          queued: ['raw'],
-          failed: const {},
-        ),
+        onImportForView: (files) async {
+          expect(files.single.id, 'jpeg');
+          return const PreviewImportResult(
+            completed: {
+              'jpeg': '/storage/emulated/0/Pictures/CamPort/PAIR.JPG',
+            },
+            queued: [],
+            failed: {},
+          );
+        },
         onReadSavedPhoto: (path) async {
           reads.add(path);
           return portraitJpeg();
@@ -253,8 +270,7 @@ void main() {
       );
       await tester.tap(find.byKey(const ValueKey('preview-raw')));
       await tester.pumpAndSettle();
-      await tester.ensureVisible(find.text('查看并保存原图'));
-      await tester.tap(find.text('查看并保存原图'));
+      await tester.tap(find.byKey(photoPreviewDownloadKey));
       await tester.pumpAndSettle();
       expect(
         find.byKey(const ValueKey('saved-original-image')),
@@ -264,7 +280,7 @@ void main() {
     },
   );
 
-  testWidgets('merged card never masquerades a RAW failure as the saved JPEG', (
+  testWidgets('a RAW failure never marks the paired JPEG or RAW as saved', (
     tester,
   ) async {
     final camera = ThumbnailListingAdapter();
@@ -282,32 +298,48 @@ void main() {
       tester,
       adapter: camera,
       cameraName: '相机',
-      onImportForView: (_) async => PreviewImportResult(
-        completed: {'jpeg': saved.path},
-        queued: const [],
-        failed: {'raw': 'RAW 来源不可用'},
-      ),
+      onImportForView: (files) async {
+        final file = files.single;
+        if (file.id == 'jpeg') {
+          return PreviewImportResult(
+            completed: {'jpeg': saved.path},
+            queued: const [],
+            failed: const {},
+          );
+        }
+        return const PreviewImportResult(
+          completed: {},
+          queued: [],
+          failed: {'raw': 'RAW 来源不可用'},
+        );
+      },
     );
     await tester.tap(find.byKey(const ValueKey('preview-raw')));
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(selection));
-    await tester.pump();
-    await tester.ensureVisible(find.text('查看并保存原图'));
-    await tester.tap(find.text('查看并保存原图'));
+    await tester.tap(find.byKey(photoPreviewDownloadKey));
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('saved-original-image')), findsOneWidget);
     expect(find.text('已保存原片'), findsOneWidget);
-    expect(find.text('已选 1 个文件'), findsOneWidget);
-    expect(tester.widget<Checkbox>(find.byKey(selection)).value, isNull);
 
     await tester.tap(find.byKey(photoPreviewFormatTabKey('raw')));
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('saved-original-image')), findsNothing);
-    expect(find.text('导入失败：RAW 来源不可用'), findsOneWidget);
+    expect(find.text('待下载'), findsOneWidget);
     expect(find.text('未知拍摄时间 · RAW · 24.0 MB'), findsOneWidget);
+    await tester.tap(find.byKey(photoPreviewDownloadKey));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('saved-original-image')), findsNothing);
+    expect(find.text('下载失败：RAW 来源不可用'), findsOneWidget);
+    expect(find.text('重试下载'), findsOneWidget);
+
+    await tester.tap(find.byKey(photoPreviewFormatTabKey('jpeg')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('saved-original-image')), findsOneWidget);
+    expect(find.text('已保存原片'), findsOneWidget);
+    expect(find.text('保存位置：${saved.path}'), findsOneWidget);
   });
 
-  testWidgets('late save result never overwrites the current card', (
+  testWidgets('late download result never overwrites the current card', (
     tester,
   ) async {
     final camera = ThumbnailListingAdapter();
@@ -333,13 +365,13 @@ void main() {
     );
     await tester.tap(find.byKey(const ValueKey('preview-a')));
     await tester.pumpAndSettle();
-    await tester.ensureVisible(find.text('查看并保存原图'));
-    await tester.tap(find.text('查看并保存原图'));
+    await tester.tap(find.byKey(photoPreviewDownloadKey));
     await tester.pump();
-    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    expect(find.byIcon(Icons.sync), findsOneWidget);
 
     await swipe(tester, -280);
     expect(find.text('2 / 2'), findsOneWidget);
+    expect(find.text('待下载'), findsOneWidget);
     gate.complete(
       PreviewImportResult(
         completed: {'a': savedA.path},
@@ -350,9 +382,11 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('saved-original-image')), findsNothing);
     expect(find.bySemanticsLabel('B.JPG 缩略图'), findsOneWidget);
+    expect(find.text('待下载'), findsOneWidget);
 
     await swipe(tester, 280);
     expect(find.text('1 / 2'), findsOneWidget);
     expect(find.byKey(const ValueKey('saved-original-image')), findsOneWidget);
+    expect(find.text('已保存原片'), findsOneWidget);
   });
 }

@@ -30,6 +30,7 @@ import '../domain/ports/preview_range_source.dart';
 import '../domain/ports/raw_preview_source.dart';
 import '../domain/ports/versioned_thumbnail_source.dart';
 import '../features/import_queue/transfer_queue.dart';
+import '../features/gallery/preview_download_state.dart';
 import '../features/gallery/preview_import_result.dart';
 import '../features/gallery/camera_calendar_controller.dart';
 import '../platform/camera_credential_store.dart';
@@ -500,7 +501,9 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
-  Future<void> search() async {
+  Future<void> search({
+    void Function(CameraConnectionStage stage)? onStage,
+  }) async {
     if (_closed ||
         _joiningWifi ||
         discovering ||
@@ -527,6 +530,7 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
           ),
         ),
       );
+      onStage?.call(CameraConnectionStage.joiningWifi);
       final network = await _prepareCameraNetwork(
         expectedGateway: _cameraWifiGateway,
         diagnostic: diagnostic,
@@ -536,6 +540,7 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
       if (network['connected'] != true) {
         throw StateError(networkMessage ?? '请先连接相机 Wi-Fi');
       }
+      onStage?.call(CameraConnectionStage.searching);
       final found = await sessionRegistry.discover();
       if (generation != _discoveryGeneration) return;
       endpoints = found;
@@ -944,6 +949,9 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
     failedConnectionStage = null;
     try {
       final resolved = resolveTarget(flow);
+      if (resolved is CameraProfile) {
+        _showStage(flow, CameraConnectionStage.joiningWifi, 1);
+      }
       final target = resolved is CameraProfile ? resolved : await resolved;
       for (var attempt = 1; ; attempt++) {
         _showStage(flow, CameraConnectionStage.connecting, attempt);
@@ -1036,6 +1044,7 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
     DiagnosticContext? diagnostic,
     int attempt = 1,
     String source = 'direct',
+    void Function(CameraConnectionStage stage)? onStage,
   }) => _connectProfile(
     target,
     forTransfer: false,
@@ -1043,6 +1052,7 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
     diagnostic: diagnostic,
     attempt: attempt,
     source: source,
+    onStage: onStage,
   );
 
   Future<CameraProfile> _connectProfile(
@@ -1052,6 +1062,7 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
     DiagnosticContext? diagnostic,
     int attempt = 1,
     String source = 'direct',
+    void Function(CameraConnectionStage stage)? onStage,
   }) {
     if (_closed) return Future.error(StateError('应用会话已关闭'));
     if (_forgetting) return Future.error(StateError('正在清除相机记录，请稍后重试'));
@@ -1070,6 +1081,7 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
           diagnostic: diagnostic,
           attempt: attempt,
           source: source,
+          onStage: onStage,
         ),
       );
     }
@@ -1124,6 +1136,7 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
           forTransfer: forTransfer,
           expectedIdentity: expectedIdentity,
           diagnostic: context,
+          onStage: onStage,
         ).catchError((Object failure, StackTrace stack) async {
           assert(
             devLog(
@@ -1167,6 +1180,7 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
     required bool forTransfer,
     String? expectedIdentity,
     required DiagnosticContext diagnostic,
+    void Function(CameraConnectionStage stage)? onStage,
   }) async {
     try {
       return await _connect(
@@ -1175,6 +1189,7 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
         forTransfer: forTransfer,
         expectedIdentity: expectedIdentity,
         diagnostic: diagnostic,
+        onStage: onStage,
       );
     } on CameraStorageUnavailableException catch (error, stack) {
       assert(
@@ -1202,6 +1217,7 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
         forTransfer: forTransfer,
         expectedIdentity: expectedIdentity,
         diagnostic: diagnostic,
+        onStage: onStage,
       );
     }
   }
@@ -1212,6 +1228,7 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
     required bool forTransfer,
     String? expectedIdentity,
     required DiagnosticContext diagnostic,
+    void Function(CameraConnectionStage stage)? onStage,
   }) async {
     error = null;
     final host = target.connectionConfiguration['host'] ?? 'unknown';
@@ -1225,6 +1242,7 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
                 target.connectionConfiguration['host'] == _cameraWifiGateway
             ? _cameraWifiGateway
             : null);
+    onStage?.call(CameraConnectionStage.joiningWifi);
     final network = await _prepareCameraNetwork(
       expectedGateway: expectedGateway,
       diagnostic: diagnostic,
@@ -1241,6 +1259,7 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
     }
     await _detachSession()?.close();
     if (_closed || generation != _generation) throw StateError('连接已取消');
+    onStage?.call(CameraConnectionStage.connecting);
     final adapter = sessionRegistry.create(target, _guid);
     assert(
       devLog(
@@ -1288,6 +1307,7 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
       _reconnectOnResume = true;
       _opening = null;
       connectionEpoch++;
+      onStage?.call(CameraConnectionStage.ready);
       assert(
         devLog(
           () => DiagnosticEvent(
@@ -1489,7 +1509,8 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
   static bool _isTerminal(TransferState state) =>
       state == TransferState.completed ||
       state == TransferState.failed ||
-      state == TransferState.cancelled;
+      state == TransferState.cancelled ||
+      state == TransferState.interrupted;
 
   TransferJob? _jobById(String id) {
     for (final job in queue.jobs) {
@@ -1597,11 +1618,21 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
     final completed = <String, String>{};
     final queued = <String>[];
     final failed = <String, String>{};
+    final unverified = <String>{};
     for (final item in requested) {
       final job = _jobById(item.job.id) ?? item.job;
+      if (isVerifiedPublishedJob(job)) {
+        completed[item.file.id] = job.destinationPath;
+        continue;
+      }
       switch (job.state) {
         case TransferState.completed:
-          completed[item.file.id] = job.destinationPath;
+          if (job.isSharedStorage) {
+            unverified.add(item.file.id);
+            failed[item.file.id] = job.lastError ?? '暂时无法核实共享存储中的原片';
+          } else {
+            failed[item.file.id] = job.lastError ?? '尚未确认发布成功，未标记为已保存';
+          }
         case TransferState.failed:
         case TransferState.cancelled:
           failed[item.file.id] = job.lastError ?? '导入失败';
@@ -1616,7 +1647,56 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
       completed: Map.unmodifiable(completed),
       queued: List.unmodifiable(queued),
       failed: Map.unmodifiable(failed),
+      unverified: Set.unmodifiable(unverified),
     );
+  }
+
+  /// Retries or re-verifies one preview download without resubmitting the
+  /// whole RAW/JPEG group. A shared job in `completed` state is reconciled
+  /// locally (no retransmission) so an unverified publication never becomes
+  /// "saved" until the target confirms its publication and content.
+  Future<PreviewImportResult> retryPreviewDownload(
+    String cameraId,
+    CameraFile file,
+    TransferJob job,
+  ) async {
+    if (!jobMatchesPreviewFile(job, cameraId: cameraId, file: file)) {
+      return PreviewImportResult(
+        completed: const {},
+        queued: const [],
+        failed: {file.id: '下载任务与当前文件不匹配'},
+        unverified: const {},
+      );
+    }
+    var current = _jobById(job.id);
+    if (current == null) return importForPreview(cameraId, [file]);
+    if (isVerifiedPublishedJob(current)) {
+      return _previewResult([(file: file, job: current)]);
+    }
+    if (current.state == TransferState.completed) {
+      if (current.isSharedStorage) {
+        await queue.reverify(current.id);
+      }
+      return _previewResult([(file: file, job: current)]);
+    }
+    if (current.state == TransferState.failed ||
+        current.state == TransferState.cancelled ||
+        current.state == TransferState.interrupted) {
+      await queue.retry(current.id);
+    }
+    current = _jobById(current.id) ?? current;
+    if (current.state == TransferState.queued ||
+        current.state == TransferState.interrupted) {
+      try {
+        await resumeTransfers();
+      } catch (failure) {
+        error = failure;
+        _notify();
+      }
+    }
+    current = _jobById(current.id) ?? current;
+    if (!_isTerminal(current.state)) await _awaitJob(current.id);
+    return _previewResult([(file: file, job: job)]);
   }
 
   /// Android MediaStore forbids non-image files (RAW, MP4, …) in the
@@ -1878,7 +1958,6 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> disconnect() async {
     final opening = _invalidateConnection();
     final active = _detachSession();
-    _disposeCalendarControllers();
     await opening?.close();
     await pauseTransfers();
     await active?.close();

@@ -19,6 +19,7 @@ import 'photo_details_panel.dart';
 import 'photo_metadata_loader.dart';
 import 'photo_preview_filmstrip.dart';
 import 'photo_preview_layout.dart';
+import 'preview_download_state.dart';
 import 'preview_import_result.dart';
 import 'preview_histogram.dart';
 import 'preview_histogram_widget.dart';
@@ -39,6 +40,8 @@ class PhotoPreviewScreen extends StatefulWidget {
     this.readSavedPhoto,
     this.importedJobs,
     this.activity,
+    this.onRetryDownload,
+    this.isConnected,
     this.computeHistogram,
     super.key,
   });
@@ -63,6 +66,9 @@ class PhotoPreviewScreen extends StatefulWidget {
   final Future<Uint8List> Function(String path)? readSavedPhoto;
   final Iterable<TransferJob> Function()? importedJobs;
   final Listenable? activity;
+  final Future<PreviewImportResult> Function(CameraFile file, TransferJob job)?
+  onRetryDownload;
+  final bool Function()? isConnected;
 
   /// Computes an RGB histogram for already-displayed encoded preview bytes.
   /// Defaults to a bounded background isolate calculation.
@@ -96,7 +102,8 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
   bool _prefetchRunning = false;
   final _prefetchQueue = <CameraFile>[];
   final _previewCache = <String, PreviewImage>{};
-  final Map<String, _MemberSaveState> _saveStates = {};
+  final _localStates = <String, _LocalDownloadState>{};
+  final _pending = <String>{};
   int _histogramGeneration = 0;
   String? _histogramRequestKey;
   Uint8List? _histogramRequestBytes;
@@ -167,10 +174,7 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
 
   ({String key, Uint8List bytes, PreviewOrigin source})?
   _displayedHistogramSource(CameraFile file) {
-    final saved = _saveStates[file.id];
-    if (_isViewable(file) &&
-        saved?.status == _SaveStatus.saved &&
-        saved?.path != null) {
+    if (_isViewable(file) && _savedPathFor(file) != null) {
       return null;
     }
     final preview = _previewFor(file);
@@ -513,35 +517,29 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
   }
 
   String? _savedPathFor(CameraFile file) {
-    final state = _saveStates[file.id];
-    if (state?.status != _SaveStatus.saved) return null;
-    final path = state?.path?.trim();
+    final status = _downloadStatus(file);
+    if (!status.isSaved) return null;
+    final path = status.path?.trim();
     return path == null || path.isEmpty ? null : path;
   }
 
   PhotoDetailsData _detailsData(CameraFile file) {
-    final state = _saveStates[file.id];
-    final verifiedJob = state == null || state.status == _SaveStatus.idle
-        ? _verifiedSavedJobFor(file)
-        : null;
-    final saveState = switch (state?.status) {
-      null || _SaveStatus.idle =>
-        verifiedJob == null
-            ? PhotoDetailsSaveState.idle
-            : PhotoDetailsSaveState.saved,
-      _SaveStatus.saving => PhotoDetailsSaveState.saving,
-      _SaveStatus.queued => PhotoDetailsSaveState.queued,
-      _SaveStatus.saved => PhotoDetailsSaveState.saved,
-      _SaveStatus.failed => PhotoDetailsSaveState.failed,
+    final status = _downloadStatus(file);
+    final saveState = switch (status.phase) {
+      PreviewDownloadPhase.idle => PhotoDetailsSaveState.idle,
+      PreviewDownloadPhase.queued => PhotoDetailsSaveState.queued,
+      PreviewDownloadPhase.transferring => PhotoDetailsSaveState.saving,
+      PreviewDownloadPhase.saved => PhotoDetailsSaveState.saved,
+      PreviewDownloadPhase.failed => PhotoDetailsSaveState.failed,
     };
     return PhotoDetailsData(
       file: file,
       metadata: _metadata,
       saveState: saveState,
       saveError: saveState == PhotoDetailsSaveState.failed
-          ? state?.error
+          ? status.error
           : null,
-      savedPath: _savedLocationFor(file),
+      savedPath: status.isSaved ? _savedPathFor(file) : null,
     );
   }
 
@@ -821,70 +819,109 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
       file.format == CameraFileFormat.jpeg ||
       file.format == CameraFileFormat.png;
 
-  bool _hasViewableMember(List<CameraFile> members) => members.any(_isViewable);
+  String _downloadKey(CameraFile file) => previewDownloadFileKey(
+    cameraId: widget.controller.cameraId ?? '',
+    file: file,
+  );
 
-  Future<void> _saveOriginal(List<CameraFile> members) async {
-    if (members.any(
-      (file) => _saveStates[file.id]?.status == _SaveStatus.saving,
-    )) {
-      return;
-    }
-    for (final file in members) {
-      (_saveStates[file.id] ??= _MemberSaveState())
-        ..status = _SaveStatus.saving
-        ..error = null;
-    }
-    setState(() {});
-    try {
-      final selection = widget.controller.selection;
-      final result = await widget.onImport!(members);
-      selection.removeImported(
-        members.where(
-          (file) =>
-              result.completed.containsKey(file.id) ||
-              (result.queued.contains(file.id) &&
-                  !result.failed.containsKey(file.id)),
-        ),
-      );
-      if (!mounted) return;
-      _applyImportResult(members, result);
-    } catch (error) {
-      if (!mounted) return;
-      for (final file in members) {
-        (_saveStates[file.id] ??= _MemberSaveState())
-          ..status = _SaveStatus.failed
-          ..path = null
-          ..error = '$error';
-      }
-    }
-    setState(() {});
-    _syncHistogram();
+  bool _isConnected() => widget.isConnected?.call() ?? !widget.isDemo;
+
+  PreviewDownloadStatus _downloadStatus(CameraFile file) {
+    final key = _downloadKey(file);
+    final local = _localStates[key];
+    final localFailed = local?.phase == _LocalDownloadPhase.failed;
+    return resolvePreviewDownloadStatus(
+      file: file,
+      cameraId: widget.controller.cameraId ?? '',
+      jobs: _importedJobs,
+      connected: _isConnected(),
+      pending: _pending.contains(key),
+      localQueued: local?.phase == _LocalDownloadPhase.queued,
+      localSavedPath: local?.phase == _LocalDownloadPhase.saved
+          ? local?.path
+          : null,
+      localError: localFailed ? local?.error ?? '导入失败' : null,
+      localUnverified: localFailed && (local?.unverified ?? false),
+    );
   }
 
-  void _applyImportResult(
-    List<CameraFile> members,
+  bool _canActOnFailure(PreviewDownloadStatus status) {
+    final hasJobAction = status.job != null && widget.onRetryDownload != null;
+    if (status.unverified) {
+      return hasJobAction || (status.connected && widget.onImport != null);
+    }
+    return status.canRetry && (hasJobAction || widget.onImport != null);
+  }
+
+  bool _canDownloadCurrent(CameraFile file, PreviewDownloadStatus status) {
+    if (status.isActive || status.isSaved) return false;
+    if (_pending.contains(_downloadKey(file))) return false;
+    if (status.phase == PreviewDownloadPhase.idle) {
+      return status.canStart && widget.onImport != null;
+    }
+    return status.phase == PreviewDownloadPhase.failed &&
+        _canActOnFailure(status);
+  }
+
+  Future<void> _downloadCurrent() async {
+    if (_entries.isEmpty ||
+        (widget.onImport == null && widget.onRetryDownload == null)) {
+      return;
+    }
+    final file = _currentFile;
+    final status = _downloadStatus(file);
+    if (!_canDownloadCurrent(file, status)) return;
+    final key = _downloadKey(file);
+    if (_pending.contains(key)) return;
+    setState(() {
+      _pending.add(key);
+      _localStates.remove(key);
+    });
+    try {
+      final result =
+          status.phase == PreviewDownloadPhase.failed &&
+              status.job != null &&
+              widget.onRetryDownload != null
+          ? await widget.onRetryDownload!(file, status.job!)
+          : await widget.onImport!([file]);
+      if (!mounted) return;
+      setState(() {
+        _pending.remove(key);
+        final next = _localStateFor(file, result);
+        if (next == null) {
+          _localStates.remove(key);
+        } else {
+          _localStates[key] = next;
+        }
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _pending.remove(key);
+        _localStates[key] = _LocalDownloadState.failed('$error');
+      });
+    } finally {
+      _pending.remove(key);
+    }
+  }
+
+  _LocalDownloadState? _localStateFor(
+    CameraFile file,
     PreviewImportResult result,
   ) {
-    for (final file in members) {
-      final state = _saveStates[file.id] ??= _MemberSaveState();
-      if (result.completed.containsKey(file.id)) {
-        state
-          ..status = _SaveStatus.saved
-          ..path = result.completed[file.id]
-          ..error = null;
-      } else if (result.failed.containsKey(file.id)) {
-        state
-          ..status = _SaveStatus.failed
-          ..path = null
-          ..error = result.failed[file.id];
-      } else if (result.queued.contains(file.id)) {
-        state
-          ..status = _SaveStatus.queued
-          ..error = null;
-      } else {
-        state.status = _SaveStatus.idle;
-      }
+    final path = result.completed[file.id];
+    if (path != null) return _LocalDownloadState.saved(path);
+    final failure = result.failed[file.id];
+    if (failure != null) {
+      return _LocalDownloadState.failed(
+        failure,
+        unverified: result.unverified.contains(file.id),
+      );
     }
+    if (result.queued.contains(file.id)) {
+      return const _LocalDownloadState.queued();
+    }
+    return null;
   }
 
   String _qualityLabel(CameraFile file) {
@@ -912,84 +949,16 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
   String _sizeLabel(int byteLength) =>
       '${(byteLength / (1024 * 1024)).toStringAsFixed(1)} MB';
 
-  int _totalBytes(List<CameraFile> members) =>
-      members.fold(0, (sum, file) => sum + file.byteLength);
-
-  bool _isSaving(List<CameraFile> members) =>
-      members.any((file) => _saveStates[file.id]?.status == _SaveStatus.saving);
-
   Iterable<TransferJob> get _importedJobs =>
       widget.importedJobs?.call() ??
       _previews.jobs?.call() ??
       const <TransferJob>[];
 
-  bool _jobMarksSaved(CameraFile file, TransferJob job) {
-    if (job.state != TransferState.completed ||
-        job.publishState != PublishState.published ||
-        (job.verification != null &&
-            job.verification != PublicationStatus.matched) ||
-        job.cameraId != (widget.controller.cameraId ?? '') ||
-        job.cameraFileId != file.id ||
-        job.totalBytes != file.byteLength) {
-      return false;
-    }
-    if (job.sourceName != null && job.sourceName != file.name) return false;
-    if (job.sourceVersion != null && job.sourceVersion != file.thumbnailKey) {
-      return false;
-    }
-    if (job.sourceDirectory != null && job.sourceDirectory != file.directory) {
-      return false;
-    }
-    if (job.sourceCapturedAt != null &&
-        job.sourceCapturedAt!.toUtc() != file.capturedAt?.toUtc()) {
-      return false;
-    }
-    return true;
-  }
-
   bool _entryIsSaved(GalleryEntry entry) {
-    final jobs = _importedJobs;
     for (final member in entry.members) {
-      if (_saveStates[member.id]?.status == _SaveStatus.saved) return true;
-      for (final job in jobs) {
-        if (_jobMarksSaved(member, job)) return true;
-      }
+      if (_downloadStatus(member).isSaved) return true;
     }
     return false;
-  }
-
-  TransferJob? _verifiedSavedJobFor(CameraFile file) {
-    for (final job in _importedJobs) {
-      if (_jobMarksSaved(file, job) && job.destinationPath.trim().isNotEmpty) {
-        return job;
-      }
-    }
-    return null;
-  }
-
-  /// Actual saved location for the current original. Session save results win
-  /// over durable verified queue records; neither is shown while unsaved.
-  String? _savedLocationFor(CameraFile file) {
-    final state = _saveStates[file.id];
-    if (state != null && state.status != _SaveStatus.idle) {
-      return _savedPathFor(file);
-    }
-    return _savedPathFor(file) ??
-        _verifiedSavedJobFor(file)?.destinationPath.trim();
-  }
-
-  String _saveStatusLabel(CameraFile file) {
-    final state = _saveStates[file.id];
-    if (state == null || state.status == _SaveStatus.idle) {
-      return _verifiedSavedJobFor(file) == null ? '' : '已保存原片';
-    }
-    return switch (state.status) {
-      _SaveStatus.saving => '正在传输原片…',
-      _SaveStatus.saved => '已保存原片',
-      _SaveStatus.queued => '已加入导入队列 · 继续传输中',
-      _SaveStatus.failed => '导入失败：${state.error ?? '未知错误'}',
-      _SaveStatus.idle => '',
-    };
   }
 
   Widget _page(int index) {
@@ -1106,6 +1075,34 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
     );
   }
 
+  Widget _downloadAction(BuildContext context) {
+    if (_entries.isEmpty) return const SizedBox.shrink();
+    final file = _currentFile;
+    final status = _downloadStatus(file);
+    final busy = _pending.contains(_downloadKey(file)) || status.isActive;
+    final enabled = !busy && _canDownloadCurrent(file, status);
+    final Widget icon;
+    if (busy) {
+      icon = Icon(
+        status.phase == PreviewDownloadPhase.queued
+            ? Icons.schedule
+            : Icons.sync,
+      );
+    } else if (status.isSaved) {
+      icon = const Icon(Icons.download_done);
+    } else if (status.phase == PreviewDownloadPhase.failed) {
+      icon = Icon(status.unverified ? Icons.verified_outlined : Icons.refresh);
+    } else {
+      icon = const Icon(Icons.download_outlined);
+    }
+    return IconButton(
+      key: photoPreviewDownloadKey,
+      tooltip: status.actionTooltip,
+      onPressed: enabled ? _downloadCurrent : null,
+      icon: icon,
+    );
+  }
+
   Widget _infoPanel(CameraFile file, List<CameraFile> members) {
     return PhotoPreviewInfoPanel(
       key: photoPreviewInfoPanelKey,
@@ -1113,9 +1110,16 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
         animation: widget.thumbnails,
         builder: (context, _) {
           final theme = Theme.of(context);
+          final scheme = theme.colorScheme;
           final mutedStyle = theme.textTheme.bodySmall?.copyWith(
-            color: theme.colorScheme.onSurfaceVariant,
+            color: scheme.onSurfaceVariant,
           );
+          final status = _downloadStatus(file);
+          final connected = _isConnected();
+          final key = _downloadKey(file);
+          final failed = status.phase == PreviewDownloadPhase.failed;
+          final retryEnabled =
+              failed && !_pending.contains(key) && _canActOnFailure(status);
           return Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             mainAxisSize: MainAxisSize.min,
@@ -1167,11 +1171,15 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
                   source: _histogramSource!,
                 ),
               ],
-              if (_saveStatusLabel(file).isNotEmpty) ...[
-                const SizedBox(height: 8),
-                Text(_saveStatusLabel(file), style: mutedStyle),
-              ],
-              if (_savedLocationFor(file) case final savedPath?) ...[
+              const SizedBox(height: 10),
+              Text(
+                status.statusLabel,
+                key: photoPreviewDownloadStatusKey,
+                style: mutedStyle?.copyWith(
+                  color: failed ? scheme.error : scheme.onSurfaceVariant,
+                ),
+              ),
+              if (_savedPathFor(file) case final savedPath?) ...[
                 const SizedBox(height: 4),
                 Text(
                   '保存位置：$savedPath',
@@ -1180,50 +1188,35 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
                   style: mutedStyle,
                 ),
               ],
+              if (failed) ...[
+                const SizedBox(height: 4),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: TextButton.icon(
+                    key: photoPreviewRetryKey,
+                    onPressed: retryEnabled ? _downloadCurrent : null,
+                    style: TextButton.styleFrom(
+                      minimumSize: const Size(48, 48),
+                    ),
+                    icon: Icon(
+                      status.unverified
+                          ? Icons.verified_outlined
+                          : Icons.refresh,
+                      size: 18,
+                    ),
+                    label: Text(status.unverified ? '重新核验' : '重试下载'),
+                  ),
+                ),
+              ],
               if (widget.controller.persistenceError != null)
                 TextButton(
                   onPressed: widget.controller.preferences.retry,
                   style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
                   child: const Text('显示设置保存失败，点击重试'),
                 ),
-              if (widget.onImport != null) ...[
-                const SizedBox(height: 12),
-                Text(
-                  '将保存 ${members.length} 个文件 · 合计 ${_sizeLabel(_totalBytes(members))}',
-                  style: mutedStyle,
-                ),
-                const SizedBox(height: 8),
-                FilledButton.icon(
-                  onPressed: _isSaving(members)
-                      ? null
-                      : () => _saveOriginal(members),
-                  icon: _isSaving(members)
-                      ? const SizedBox(
-                          width: 18,
-                          height: 18,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : const Icon(Icons.file_download_outlined),
-                  label: Text(
-                    _isSaving(members)
-                        ? '正在传输原片…'
-                        : _hasViewableMember(members)
-                        ? '查看并保存原图'
-                        : '导入此 ${cameraFormatLabel(file.format)} 文件',
-                  ),
-                ),
-                if (members.length > 1)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 8),
-                    child: Text(
-                      '将保存 ${members.length} 个文件，先完成可查看的 JPEG/PNG，RAW 继续在队列传输。',
-                      style: mutedStyle,
-                    ),
-                  ),
-              ],
               const SizedBox(height: 8),
               Text(
-                widget.isDemo ? '未连接相机，无法导入原片。' : '只有选择导入时才传输原片。',
+                !connected ? '未连接相机，无法导入原片。' : '仅下载当前显示的原片，不会更改批量选择。',
                 style: mutedStyle,
               ),
             ],
@@ -1331,6 +1324,7 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
           foregroundColor: Colors.white,
           title: Text(title, overflow: TextOverflow.ellipsis),
           actions: [
+            _downloadAction(context),
             IconButton(
               key: photoPreviewDetailsButtonKey,
               tooltip: '拍摄详情',
@@ -1358,12 +1352,33 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
   }
 }
 
-enum _SaveStatus { idle, saving, queued, saved, failed }
+enum _LocalDownloadPhase { queued, saved, failed }
 
-final class _MemberSaveState {
-  _SaveStatus status = _SaveStatus.idle;
-  String? path;
-  String? error;
+final class _LocalDownloadState {
+  const _LocalDownloadState._({
+    required this.phase,
+    this.path,
+    this.error,
+    this.unverified = false,
+  });
+
+  const _LocalDownloadState.queued()
+    : this._(phase: _LocalDownloadPhase.queued);
+
+  const _LocalDownloadState.saved(String path)
+    : this._(phase: _LocalDownloadPhase.saved, path: path);
+
+  const _LocalDownloadState.failed(String error, {bool unverified = false})
+    : this._(
+        phase: _LocalDownloadPhase.failed,
+        error: error,
+        unverified: unverified,
+      );
+
+  final _LocalDownloadPhase phase;
+  final String? path;
+  final String? error;
+  final bool unverified;
 }
 
 class _SavedOriginal extends StatefulWidget {
