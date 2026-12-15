@@ -49,9 +49,12 @@ the first release.
   follow the active light/dark theme and portrait/landscape layouts.
 - **Full gallery** opens at the selected date and groups entries by capture
   date. It scrolls vertically only and pages in both directions like a database
+  cursor, de-duplicating overlapping pages and stopping cleanly on a repeated
   cursor. Only visible thumbnails and the next row are requested, with a bounded
   scheduler, a 32 MiB memory LRU, and a bounded disk cache; importing drops
-  thumbnail concurrency to one.
+  thumbnail concurrency to one. Rotation and returning from the preview keep
+  the scrolled photo anchored; changing time order, merge, or page size does
+  too. Browsing never requests original files.
 - **Single-photo preview** opens from the gallery, swipes horizontally between
   adjacent files, supports zoom, and prefetches neighboring previews on both
   sides. It uses a fixed black canvas in both light and dark themes, shows the
@@ -90,11 +93,18 @@ the first release.
   (`0x9803` + `0xD8B0` on the verified ZV-E10 path), bounded embedded preview,
   then thumbnail fallback. Preview memory is capped at 24 MiB. CamPort never
   downloads a complete RAW or JPEG just to generate a preview.
-- Format filters (RAW, JPEG, PNG, MP4) and same-name RAW/JPG/PNG merge.
-- Calendar, gallery, and viewer share one selection state. The bottom bar shows
-  exactly “已选 X 个文件” (“X files selected”), with no date breakdown. Files
-  removed on the camera are deselected automatically, and selection is cleared
-  only after switching cameras or confirming an import.
+- **Filters, merge, and day selection**: format filters run before same-name
+  RAW/JPG/PNG merge and appear in the order All, JPEG, RAW, PNG, MP4. Day
+  headers offer 全选/取消全选; day select-all, partial entries, cross-date
+  selection, and clear all operate on one physical-file set, and merged display
+  never changes physical counts. Calendar, gallery, and viewer share that
+  selection. The bottom bar shows exactly “已选 X 个文件” (“X files selected”),
+  with no date breakdown. Files removed on the camera are deselected
+  automatically, and selection is cleared only after switching cameras or
+  confirming an import. Empty results, load failures with retry, and filter
+  switches with active selections keep the selection consistent. Gallery
+  surfaces follow `ThemeData` / `colorScheme` for light and dark themes (#61
+  owns the global dark-theme switch) and adapt to portrait and landscape.
 - Thumbnails and previews resolve [orientation](docs/research/sony-ptpip-protocol.md#拍摄方向)
   on demand and apply it once. Original file bytes stay unchanged.
 
@@ -147,6 +157,12 @@ separately verified on a physical device.
 
 Remote capture, live view, camera settings, USB/MTP import, and rating write-back
 are out of scope for the first release.
+
+The V4 gallery filtering, merge, day selection, bidirectional paging,
+anchor-preservation, and light/dark/rotation behavior are covered by automated
+widget and unit tests; device acceptance for those V4 gallery interactions is
+still pending. The global dark-theme switch is tracked in #61, and the V4
+preview redesign is tracked separately.
 
 ## Verified on device
 
