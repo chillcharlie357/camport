@@ -27,14 +27,16 @@ python3 tool/summarize_logs.py --json output/logs/camport-*.log
 
 摘要工具会校验事件 schema，按关联 ID 聚合，优先展示错误，并统计 P50/P95/最大耗时。坏 JSON、未知事件或未知字段会返回非零退出码。
 
-需要异常 message 和 stack 时使用：
+本机调试优先使用 Flutter 热重载，不必每次构建并安装 APK；需要异常 message
+和 stack 时带上 verbose 参数：
 
 ```sh
-tool/flutterw --no-version-check run \
+source scripts/dev.sh
+tool/flutterw --no-version-check run -d <device-id> \
   --dart-define=CAMPORT_VERBOSE_LOG=true
 ```
 
-真机调试包同样可以开启 verbose 后安装：
+在 Flutter 终端按 `r` 热重载、按 `R` 热重启。需要独立安装包时再构建 debug APK 并安装：
 
 ```sh
 source scripts/dev.sh

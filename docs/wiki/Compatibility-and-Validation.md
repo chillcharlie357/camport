@@ -4,10 +4,9 @@
 
 | 平台 | 状态 | 说明 |
 | --- | --- | --- |
-| Android | 首版优先 | 连接、分页元信息、缩略图与拍摄方向已在第一代 ZV-E10 + Android 真机核对；完整导入/后台矩阵待验收 |
-| iOS | 工程可编译 | 本地网络权限与后台传输待物理设备验证 |
-| macOS | 工程可编译 | ad-hoc 签名，未公证；桌面保存待验证 |
-| Windows | 工程可编译 | 未做 Authenticode 签名；桌面保存待验证 |
+| Android | 首版唯一发布目标 | 连接、日历、分页元信息、图库、缩略图、方向与压缩预览已在第一代 ZV-E10 + Android 真机核对；完整导入/后台矩阵待验收 |
+| iOS | 仅工程编译检查 | 不发布 Release 附件；本地网络权限与后台传输未在物理设备验证 |
+| macOS / Windows | 不支持 | 不再纳入构建、测试或发布流水线 |
 
 ## 相机兼容
 
@@ -15,12 +14,12 @@
 | --- | --- |
 | Sony ZV-E10 一代 | 首版目标；核心连接与图库读取已核对，完整导入/性能基线待完成 |
 | 其他 Sony 机型 | 未验证，不宣称兼容 |
-| 其他品牌 | 仅保留扩展接口，未实现；协议版图见 [多品牌相机连接协议调研](../research/multi-brand-camera-protocols.md) |
+| 其他品牌 | 仅保留扩展接口，未实现；协议版图见 [多品牌相机连接协议调研](https://github.com/chillcharlie357/camport/blob/main/docs/research/multi-brand-camera-protocols.md) |
 
 ## 扫码连接
 
 - 解析 Sony `W1:` 与标准 `WIFI:` 二维码，得到 SSID 与密码。
-- 平台桥接：Android 用 `WifiNetworkSpecifier` 自动加入相机 Wi-Fi；iOS/macOS 无自动加入 API，退回手动连接提示。
+- 平台桥接：Android 用 `WifiNetworkSpecifier` 自动加入相机 Wi-Fi；iOS 仅保留编译检查，未接入自动加入。
 - 状态：代码完成并有单元测试；真机已确认扫码与已保存相机都能进入 PTP/IP 内容传输，完整 30 次连接矩阵、密码变化和后台恢复仍在验收。
 
 ## 验证边界
@@ -88,7 +87,7 @@
 
 **后缀/MPF 路线的结论。** 3 张纯 JPEG 的 MPF 第二图约 0.4–1.05 MB，却位于 13–20 MB 原片尾部；普通会话中 Sony `0x9211` 的尾读返回重复文件头，`0x101B` 返回 `0x2009`。因此不能靠读取后缀在预算内拿到第二图，纯 JPEG 改走对象属性路径；该能力已接入 Sony 适配器的 `PreviewMethod.cameraJpeg` 并由自动测试覆盖。
 
-**接入后的真机端到端记录（2026-12-15，debug 构建）。** `DSC05688.JPG` 冷加载 `source=cameraJpeg`、1080×1616、`elapsed_ms=969`（`0x9803` 命令约 540 ms，响应约 932,293 字节）；`DSC03478.JPG`（orientation 6）冷加载 1080×1616、方向正确、`elapsed_ms=766`；`DSC03477.JPG`（orientation 1）缓存/预取命中 `elapsed_ms=0`、`first_frame=18 ms`。冷加载没有请求 `GetObject 0x1009`、`0x9211`、`0x9219` 或 `0x101B`；弱网/超时/取消与全库 P50/P95 仍待复测。详见[纯 JPEG 调研记录](../research/zve10-jpeg-only.md)。
+**接入后的真机端到端记录（2026-12-15，debug 构建）。** `DSC05688.JPG` 冷加载 `source=cameraJpeg`、1080×1616、`elapsed_ms=969`（`0x9803` 命令约 540 ms，响应约 932,293 字节）；`DSC03478.JPG`（orientation 6）冷加载 1080×1616、方向正确、`elapsed_ms=766`；`DSC03477.JPG`（orientation 1）缓存/预取命中 `elapsed_ms=0`、`first_frame=18 ms`。冷加载没有请求 `GetObject 0x1009`、`0x9211`、`0x9219` 或 `0x101B`；弱网/超时/取消与全库 P50/P95 仍待复测。详见[纯 JPEG 调研记录](https://github.com/chillcharlie357/camport/blob/main/docs/research/zve10-jpeg-only.md)。
 
 ### 快速翻图与纯 JPEG
 
@@ -106,14 +105,14 @@
 
 - 标准依据：ISO 15740:2013（PTP）；PTP/IP 传输参考 CIPA DC-X005。DC-X005 页面明确标注为 2005 年 tentative draft，不能将其称作当前 ISO 正式标准。
 - 开源库评估：优先评估 [libgphoto2](https://github.com/gphoto/libgphoto2) 的 PTP 核心与 PTP/IP 传输实现。它采用 LGPL-2.1，并包含多品牌相机驱动；Sony 私有 SDIO 命令仍属于 CamPort 的品牌适配层。
-- 集成状态：当前 App 仍通过仓库内 Dart `PtpIpTransport` 连接。尚未将 libgphoto2 原生库打包进各端，因此不能称为已切换。下一步要验证 Android、iOS、macOS、Windows 的原生构建、流式下载、PTP/IP 网络绑定和 Sony 私有命令桥接；上游目前不承诺 Windows 支持，需单独验证或提供 Windows 传输实现。
+- 集成状态：当前 App 仍通过仓库内 Dart `PtpIpTransport` 连接。尚未将 libgphoto2 原生库打包进 App，因此不能称为已切换。下一步只评估 Android 与未来 iOS 的原生构建、流式下载、PTP/IP 网络绑定和 Sony 私有命令桥接；桌面端不再支持。
 - 早期曾在 Sony 会话协商成功后收到空存储列表，后续普通 PTP 会话能枚举一张卡。复测时同时记录会话路径和 `storage_count`，避免把某次空列表推广成机型限制。
 
 ## 证据来源
 
-- [需求与验收标准](../requirements/sony-camera-requirements-and-acceptance.md)
-- [产品与架构设计](../superpowers/specs/2026-11-10-sony-camera-transfer-design.md)
-- [Android 参考应用静态协议线索](../research/android-protocol-evidence.md)
+- [需求与验收标准](https://github.com/chillcharlie357/camport/blob/main/docs/requirements/sony-camera-requirements-and-acceptance.md)
+- [产品与架构设计](https://github.com/chillcharlie357/camport/blob/main/docs/superpowers/specs/2026-11-10-sony-camera-transfer-design.md)
+- [Android 参考应用静态协议线索](https://github.com/chillcharlie357/camport/blob/main/docs/research/android-protocol-evidence.md)
 - [ISO 15740:2013](https://www.iso.org/standard/63602.html)
 - [CIPA DC-X005 PTP-IP 文档](https://cipa.jp/std/documents/e/DC-X005.pdf)
 - [libgphoto2 PTP/IP 实现说明](https://github.com/gphoto/libgphoto2/blob/master/camlibs/ptp2/README.ptp2)

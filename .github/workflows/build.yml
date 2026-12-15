@@ -6,6 +6,9 @@ on:
       ref:
         required: true
         type: string
+      platform:
+        required: true
+        type: string
       version:
         required: true
         type: string
@@ -36,6 +39,7 @@ env:
 jobs:
   android:
     name: Android
+    if: inputs.platform == 'android'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -111,6 +115,7 @@ jobs:
 
   ios:
     name: iOS compile check
+    if: inputs.platform == 'ios'
     runs-on: macos-15
     timeout-minutes: 40
     steps:

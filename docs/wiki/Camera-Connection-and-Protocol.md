@@ -7,12 +7,12 @@
 - **PTP**：ISO 15740:2013 定义数码影像设备间的图片传输协议；ISO 页面显示该版本于 2023 年复审确认仍为现行版本。PTP 定义会话、事务和对象操作，但不保证每台相机开放相同操作或存储卡访问能力。
 - **PTP/IP**：CIPA 的 DC-X005 描述如何把 ISO 15740 PTP 承载在 TCP/IP 上，包含命令/数据通道和事件通道。该公开文档标注为 2005 年的 tentative draft，因此不把它写成现行 ISO 正式标准。
 - **成熟实现参考**：[libgphoto2](https://github.com/gphoto/libgphoto2) 是 LGPL-2.1 授权的相机访问库，包含通用 PTP 核心、PTP/IP 传输实现和多品牌相机驱动。CamPort 的连接层以它作为标准 PTP/PTP-IP 的首选成熟实现评估目标；Sony/Nikon/Canon 等非标准命令仍由各自适配器处理。
-- **平台状态**：libgphoto2 上游 PTP/IP 代码具备可移植性，但完整库的官方平台支持并不等于 Flutter 四端现成可用。Android/iOS 需要各自的原生构建与桥接；上游没有 Windows 支持承诺。正式切换前须完成 Android、iOS、macOS、Windows 的构建验证，并确认数据流式传输和 Sony 厂商命令可用。
+- **平台状态**：libgphoto2 上游 PTP/IP 代码具备可移植性，但完整库的官方平台支持并不等于 Flutter 端现成可用。当前只评估 Android 与未来 iOS 的原生构建与桥接；桌面端不再支持。正式切换前须完成目标平台构建验证，并确认数据流式传输和 Sony 厂商命令可用。
 - **当前实现状态**：仓库内的 `PtpIpTransport` 仍是当前运行实现，具备真实 `ServerSocket` 协议测试。尚未把 libgphoto2 打包进 App；在各平台替代实现通过构建与真机验收前，不宣称已经由 libgphoto2 驱动。
 
 ## 多品牌协议版图
 
-除 Sony 外，Nikon、Canon 在内容传输模式下也走标准 PTP/IP（端口 15740），Fujifilm 走专有 55740 端口协议，Panasonic/Olympus/GoPro 走 HTTP 系协议，Nikon/Fujifilm/GoPro/Panasonic 还依赖 BLE 做发现与配网。完整的品牌协议分解、参考实现索引和接入顺序建议见 [多品牌相机连接协议调研](../research/multi-brand-camera-protocols.md)。
+除 Sony 外，Nikon、Canon 在内容传输模式下也走标准 PTP/IP（端口 15740），Fujifilm 走专有 55740 端口协议，Panasonic/Olympus/GoPro 走 HTTP 系协议，Nikon/Fujifilm/GoPro/Panasonic 还依赖 BLE 做发现与配网。完整的品牌协议分解、参考实现索引和接入顺序建议见 [多品牌相机连接协议调研](https://github.com/chillcharlie357/camport/blob/main/docs/research/multi-brand-camera-protocols.md)。
 
 ## 发现
 
@@ -24,14 +24,14 @@
 
 - 解析相机屏幕上显示的二维码，支持 Sony `W1:S:<prefix>:C:<name>:P:<password>:` 与标准 `WIFI:` 两种格式。
 - 从 Sony 负载推导 `DIRECT-<prefix>:<name>` 形式的 SSID，区分 WPA 与开放网络，并正确处理 `\;` 等转义。
-- 得到 SSID/密码后调用平台能力加入相机 Wi-Fi（Android 用 `WifiNetworkSpecifier`；iOS/macOS 无自动加入 API，退回手动连接提示），随后进入 SSDP 发现。
-- 扫码连接成功并核实相机身份后，CamPort 将重连凭据交给[系统凭证库](../adr/0002-credential-store-for-reconnect.md)。普通配置和日志不保存密码或二维码原文。无法核实身份或保存失败时，下次可能需要重新扫码。
+- 得到 SSID/密码后调用 Android `WifiNetworkSpecifier` 加入相机 Wi-Fi，随后进入 SSDP 发现。iOS 目前仅保留编译检查，未接入自动加入相机 Wi-Fi。
+- 扫码连接成功并核实相机身份后，CamPort 将重连凭据交给[系统凭证库](https://github.com/chillcharlie357/camport/blob/main/docs/adr/0002-credential-store-for-reconnect.md)。普通配置和日志不保存密码或二维码原文。无法核实身份或保存失败时，下次可能需要重新扫码。
 
 ## PTP/IP 连接
 
 - 建立命令/数据通道和事件通道，完成握手后才发送命令。
 - `GetDeviceInfo (0x1001)` 返回本次会话声明的操作。支持 `OpenSession (0x1002)` 时，先开标准会话并调用 `GetStorageIDs (0x1004)`。第一代 ZV-E10 固件 `2.02` 实测 `session.ready` 中 `contents=false`、`storage_count=1`，此时已能浏览卡内文件。
-- 标准路径没有可用存储且存在 Sony 内容传输线索时，再尝试[内容会话协商](../research/sony-ptpip-protocol.md#内容会话协商)。`GetStorageIDs` 成功但列表为空，说明相机响应了命令，下一步应核对会话模式和卡的可见性。强制改用内容会话能否改善预览仍待验证。
+- 标准路径没有可用存储且存在 Sony 内容传输线索时，再尝试[内容会话协商](https://github.com/chillcharlie357/camport/blob/main/docs/research/sony-ptpip-protocol.md#内容会话协商)。`GetStorageIDs` 成功但列表为空，说明相机响应了命令，下一步应核对会话模式和卡的可见性。强制改用内容会话能否改善预览仍待验证。
 - 校验会话、GUID、事务 ID、长度、phase 和 EndData。
 - 命令串行执行；`tid=0` 不消耗从 1 开始的默认事务 ID。
 - 设置 I/O 进展等待和 `sink.flush` 上限超时、可选保活间隔、最大包大小。
@@ -42,10 +42,10 @@
 
 - 通过 ObjectInfo 获取文件名、格式、大小和可用拍摄时间等元数据。
 - 日历只读文件元信息，按拍摄日期统计物理文件。同拍 RAW 和 JPEG 各计一次，即使图库将它们合并显示。`GetObjectHandles` 返回的对象还可能包含目录，不能直接用作文件数。
-- 首扫默认先报告 8 个文件，再继续分批更新。返回日历或扫描重试时，保留已显示的较完整结果。已有[完整快照](../adr/0004-cached-metadata-snapshot.md)时，后台校准成功后再替换，只有完整结果能确认文件已删除。
+- 首扫默认先报告 8 个文件，再继续分批更新。返回日历或扫描重试时，保留已显示的较完整结果，不退回首批 8 条。已有[完整快照](https://github.com/chillcharlie357/camport/blob/main/docs/adr/0004-cached-metadata-snapshot.md)时，后台校准成功后再替换，只有完整结果能确认文件已删除。
 - ZV-E10 真机已确认 `GetObjectHandles (0x1007)` 会返回 association（目录）句柄，媒体句柄跨会话稳定。快照以已核实的相机序列号加存储信息指纹为键（空卷标不可靠）；复用快照时只对新增句柄调用 `GetObjectInfo (0x1008)`，目录句柄描述后跳过。同一句柄内容被替换且句柄与存储指纹未变时，当前只能靠手动完整刷新检测。
 - 用稳定的存储信息哈希构建缩略图缓存键，避免错配缓存。
-- 分页扫描只取文件元信息。展示时按需解析并缓存[拍摄方向](../research/sony-ptpip-protocol.md#拍摄方向)，不根据 ObjectInfo 宽高猜测。
+- 分页扫描只取文件元信息。展示时按需解析并缓存[拍摄方向](https://github.com/chillcharlie357/camport/blob/main/docs/research/sony-ptpip-protocol.md#拍摄方向)，不根据 ObjectInfo 宽高猜测。
 
 ## 缩略图
 
@@ -74,14 +74,14 @@
 
 **有同拍 RAW 时**，在已扫描的文件元信息中按相机、存储、目录、忽略大小写的文件名主干和准确拍摄时间查找唯一匹配。即使只筛选 JPEG 也不额外扫描。双方版本有效时，从 RAW 的 TIFF 目录定位内嵌 JPEG，按 RAW 的读取预算取图并归正方向。切换同拍 JPEG 和 RAW 共享同一份内嵌图。借用失败时保留 JPEG 的缩略图，不能把 RAW 缺失当成 JPEG 已删除。
 
-**只有 JPEG 时**，由会话适配器提供读取能力，上层只请求 `PreviewMethod.cameraJpeg`。ZV-E10 已真机验证并对接：连接时查询 JPEG 格式的 `0x9801` 确认支持 `0xD8B0`，再用 `0x9803` 取回相机生成的 1616×1080 压缩 JPEG 并归正方向，无需原片下载。不支持该属性、超出预算或响应损坏时回退缩略图，不自动 `GetObject`。对支持随机读取的其他设备，可继续按 APP2 MPF 索引取第二图；只能在偏移 0 读取的设备（包括本次 ZV-E10 普通会话）不要扩读尾部。三张实测 JPEG 的第二图虽均小于 2 MiB，但都在 13–20 MB 原片尾部，普通会话的非零偏移会重复返回文件头。详见[纯 JPEG 真机记录](../research/zve10-jpeg-only.md)和[样片偏移与配对验证](Compatibility-and-Validation#单图预览实测)。
+**只有 JPEG 时**，由会话适配器提供读取能力，上层只请求 `PreviewMethod.cameraJpeg`。ZV-E10 已真机验证并对接：连接时查询 JPEG 格式的 `0x9801` 确认支持 `0xD8B0`，再用 `0x9803` 取回相机生成的 1616×1080 压缩 JPEG 并归正方向，无需原片下载。不支持该属性、超出预算或响应损坏时回退缩略图，不自动 `GetObject`。对支持随机读取的其他设备，可继续按 APP2 MPF 索引取第二图；只能在偏移 0 读取的设备（包括本次 ZV-E10 普通会话）不要扩读尾部。三张实测 JPEG 的第二图虽均小于 2 MiB，但都在 13–20 MB 原片尾部，普通会话的非零偏移会重复返回文件头。详见[纯 JPEG 真机记录](https://github.com/chillcharlie357/camport/blob/main/docs/research/zve10-jpeg-only.md)和[样片偏移与配对验证](Compatibility-and-Validation#单图预览实测)。
 
 [Sony ZV-E10 帮助指南](https://helpguide.sony.net/ilc/2070/v1/zh-cn/contents/TP1000432932.html)中的「2M」是相机端发送影像的尺寸选项，官方文档未说明第三方可按文件请求该设置。本次实测的 `0xD8B0` 属性返回 1616×1080 压缩 JPEG，是独立验证的对象属性路径，不直接等同于官方 2M。CamPort 的 `2 MiB` 是读取字节预算，两者没有换算关系。
 
 ## 原片下载
 
 - 先 `describeFile` 再用 `expectFile` 校验源版本和预期长度。
-- 根据当前会话声明的能力选择[分块读取](../research/sony-ptpip-protocol.md#分块读取)操作，单块不超过 1 MiB。字节数不符合预期时回滚到已提交进度。
+- 根据当前会话声明的能力选择[分块读取](https://github.com/chillcharlie357/camport/blob/main/docs/research/sony-ptpip-protocol.md#分块读取)操作，单块不超过 1 MiB。字节数不符合预期时回滚到已提交进度。
 - 仅支持 `GetObject` 的相机重头下载，不声称支持断点续传。
 - 下载过程进行字节计数与校验，成功校验后才发布最终文件。
 
