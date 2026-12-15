@@ -23,6 +23,48 @@ String _stateLabel(TransferJob job) {
   };
 }
 
+String _verificationLabel(PublicationStatus? status) => switch (status) {
+  null => '未校验',
+  PublicationStatus.matched => '已通过',
+  PublicationStatus.missing => '文件缺失',
+  PublicationStatus.lengthMismatch => '大小不符',
+  PublicationStatus.contentMismatch => '内容不一致',
+  PublicationStatus.unknown => '待核实',
+};
+
+String _targetLabel(TransferJob job) => switch (job.targetKind) {
+  'appPrivate' => '应用私有目录',
+  'pictures' => 'Pictures/CamPort',
+  'downloads' => 'Downloads/CamPort',
+  _ => job.targetId,
+};
+
+String _saveLocation(TransferJob job) =>
+    job.mediaStoreUri ?? job.destinationPath;
+
+String _publishLabel(TransferJob job) => switch (job.publishState) {
+  PublishState.pending => '未发布',
+  PublishState.verified => '已验证，待发布',
+  PublishState.publishing =>
+    job.state == TransferState.failed ? '发布结果待确认' : '发布中',
+  PublishState.published => '已发布',
+};
+
+int _retryCount(TransferJob job) =>
+    job.attemptCount > 0 ? job.attemptCount - 1 : 0;
+
+double _jobProgress(TransferJob job) {
+  if (job.totalBytes <= 0) return 0;
+  return (job.bytesTransferred / job.totalBytes).clamp(0.0, 1.0);
+}
+
+bool _isPreviewableName(String name) {
+  final lower = name.toLowerCase();
+  return lower.endsWith('.jpg') ||
+      lower.endsWith('.jpeg') ||
+      lower.endsWith('.png');
+}
+
 /// Durable import queue viewer. Continue/pause drive [AppRuntime.resumeTransfers]
 /// and [AppRuntime.pauseTransfers]; retry and cancel mutate the durable queue
 /// directly. Original bytes and completed files are never removed from here.
@@ -73,6 +115,28 @@ class _ImportQueueScreenState extends State<ImportQueueScreen> {
     }
   }
 
+  Future<void> _confirmCancel(TransferJob job) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('取消导入？'),
+        content: const Text('相机中的原片不会被删除。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('返回'),
+          ),
+          FilledButton(
+            key: const Key('confirm-cancel'),
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('确认取消'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true && mounted) await _cancel(job);
+  }
+
   Future<void> _cancel(TransferJob job) async {
     try {
       setState(() => _actionError = null);
@@ -109,71 +173,190 @@ class _ImportQueueScreenState extends State<ImportQueueScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
     return AnimatedBuilder(
       animation: Listenable.merge([runtime, runtime.queue]),
-      builder: (context, _) => Scaffold(
-        appBar: AppBar(title: const Text('导入队列')),
-        body: SafeArea(
-          child:
-              runtime.queue.jobs.isEmpty &&
-                  runtime.error == null &&
-                  _actionError == null
-              ? const _EmptyState()
-              : Column(
-                  children: [
-                    _ControlBar(
-                      running: runtime.queue.isRunning,
-                      hasEligible: _hasEligible,
-                      onResume: _resume,
-                      onPause: _pause,
-                    ),
-                    if (runtime.error != null || _actionError != null)
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              _actionError ?? runtime.error.toString(),
-                              style: Theme.of(context).textTheme.bodySmall
-                                  ?.copyWith(
-                                    color: Theme.of(context).colorScheme.error,
+      builder: (context, _) {
+        final jobs = runtime.queue.jobs;
+        final empty =
+            jobs.isEmpty && runtime.error == null && _actionError == null;
+        return Scaffold(
+          appBar: AppBar(title: const Text('导入队列')),
+          body: SafeArea(
+            child: empty
+                ? const _EmptyState()
+                : Column(
+                    children: [
+                      _ControlBar(
+                        running: runtime.queue.isRunning,
+                        hasEligible: _hasEligible,
+                        onResume: _resume,
+                        onPause: _pause,
+                      ),
+                      if (runtime.error != null || _actionError != null)
+                        _CenteredContent(
+                          child: Padding(
+                            padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  _actionError ?? runtime.error.toString(),
+                                  style: theme.textTheme.bodySmall?.copyWith(
+                                    color: colors.error,
                                   ),
+                                ),
+                                if (!runtime.queue.isRunning && _hasEligible)
+                                  TextButton(
+                                    onPressed: _resume,
+                                    child: const Text('重试继续导入'),
+                                  ),
+                              ],
                             ),
-                            if (!runtime.queue.isRunning && _hasEligible)
-                              TextButton(
-                                onPressed: _resume,
-                                child: const Text('重试继续导入'),
-                              ),
-                          ],
+                          ),
+                        ),
+                      if (runtime.queue.recoveryWarning != null)
+                        _CenteredContent(
+                          child: Padding(
+                            padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
+                            child: Text(
+                              runtime.queue.recoveryWarning!,
+                              style: theme.textTheme.bodySmall,
+                            ),
+                          ),
+                        ),
+                      Expanded(
+                        child: _CenteredContent(
+                          child: ListView.builder(
+                            padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
+                            itemCount: jobs.length + 1,
+                            itemBuilder: (context, index) {
+                              if (index == 0) {
+                                return Padding(
+                                  padding: const EdgeInsets.only(bottom: 12),
+                                  child: _QueueSummary(
+                                    jobs: jobs,
+                                    connected: runtime.connected,
+                                  ),
+                                );
+                              }
+                              final job = jobs[index - 1];
+                              return Padding(
+                                padding: const EdgeInsets.only(bottom: 10),
+                                child: _JobCard(
+                                  job: job,
+                                  onRetry: _retry,
+                                  onCancel: _confirmCancel,
+                                  onReverify: _reverify,
+                                  onOpen: _openDetail,
+                                ),
+                              );
+                            },
+                          ),
                         ),
                       ),
-                    if (runtime.queue.recoveryWarning != null)
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
-                        child: Text(
-                          runtime.queue.recoveryWarning!,
-                          style: Theme.of(context).textTheme.bodySmall,
-                        ),
-                      ),
-                    Expanded(
-                      child: ListView.builder(
-                        padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
-                        itemCount: runtime.queue.jobs.length,
-                        itemBuilder: (context, index) {
-                          final job = runtime.queue.jobs[index];
-                          return _JobCard(
-                            job: job,
-                            onRetry: _retry,
-                            onCancel: _cancel,
-                            onReverify: _reverify,
-                            onOpen: _openDetail,
-                          );
-                        },
-                      ),
-                    ),
-                  ],
+                    ],
+                  ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _CenteredContent extends StatelessWidget {
+  const _CenteredContent({required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => Center(
+    child: ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 720),
+      child: child,
+    ),
+  );
+}
+
+class _QueueSummary extends StatelessWidget {
+  const _QueueSummary({required this.jobs, required this.connected});
+
+  final List<TransferJob> jobs;
+  final bool connected;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final completed = jobs
+        .where((job) => job.state == TransferState.completed)
+        .length;
+    final remaining = jobs
+        .where(
+          (job) =>
+              job.state != TransferState.completed &&
+              job.state != TransferState.cancelled,
+        )
+        .length;
+    final totalBytes = jobs.fold<int>(0, (sum, job) => sum + job.totalBytes);
+    final transferred = jobs.fold<int>(
+      0,
+      (sum, job) =>
+          sum +
+          (job.bytesTransferred > job.totalBytes
+              ? job.totalBytes
+              : job.bytesTransferred),
+    );
+    final progress = totalBytes > 0 ? transferred / totalBytes : 0.0;
+    final detail = remaining == 0
+        ? '没有待处理的任务'
+        : connected
+        ? '还有 $remaining 个文件未完成'
+        : '还有 $remaining 个文件未完成 · 等待连接相机';
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    '已完成 $completed / ${jobs.length}',
+                    key: const Key('queue-summary-count'),
+                    style: theme.textTheme.titleMedium,
+                  ),
                 ),
+                const SizedBox(width: 8),
+                Text(
+                  _formatBytes(totalBytes),
+                  key: const Key('queue-summary-size'),
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    color: colors.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(4),
+              child: LinearProgressIndicator(
+                key: const Key('queue-overall-progress'),
+                value: progress.clamp(0.0, 1.0),
+                minHeight: 6,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              detail,
+              key: const Key('queue-summary-detail'),
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: colors.onSurfaceVariant,
+              ),
+            ),
+          ],
         ),
       ),
     );
@@ -185,7 +368,8 @@ class _EmptyState extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
     return Center(
       child: Padding(
         padding: const EdgeInsets.all(32),
@@ -198,9 +382,15 @@ class _EmptyState extends StatelessWidget {
               color: colors.onSurfaceVariant,
             ),
             const SizedBox(height: 14),
-            Text('暂无导入任务', style: Theme.of(context).textTheme.titleMedium),
+            Text('暂无导入任务', style: theme.textTheme.titleMedium),
             const SizedBox(height: 6),
-            Text('在图库选择文件后，导入任务会出现在这里。', textAlign: TextAlign.center),
+            Text(
+              '在图库选择文件后，导入任务会出现在这里。',
+              textAlign: TextAlign.center,
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: colors.onSurfaceVariant,
+              ),
+            ),
           ],
         ),
       ),
@@ -223,23 +413,28 @@ class _ControlBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.fromLTRB(20, 12, 20, 12),
       decoration: BoxDecoration(
         color: colors.surface,
-        border: Border(bottom: BorderSide(color: colors.outline)),
+        border: Border(bottom: BorderSide(color: colors.outlineVariant)),
       ),
-      child: Row(
-        children: [
-          Text('导入任务', style: Theme.of(context).textTheme.titleMedium),
-          const Spacer(),
-          if (running)
-            FilledButton(onPressed: onPause, child: const Text('暂停'))
-          else if (hasEligible)
-            FilledButton(onPressed: onResume, child: const Text('继续')),
-        ],
+      child: _CenteredContent(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 12, 20, 12),
+          child: Row(
+            children: [
+              Text('导入任务', style: theme.textTheme.titleMedium),
+              const Spacer(),
+              if (running)
+                FilledButton(onPressed: onPause, child: const Text('暂停'))
+              else if (hasEligible)
+                FilledButton(onPressed: onResume, child: const Text('继续')),
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -278,9 +473,9 @@ class _JobCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final progress = job.totalBytes > 0
-        ? job.bytesTransferred / job.totalBytes
-        : 0.0;
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final progress = _jobProgress(job);
     return Card(
       child: Padding(
         padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
@@ -296,14 +491,14 @@ class _JobCard extends StatelessWidget {
                       job.fileName,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.titleMedium,
+                      style: theme.textTheme.titleMedium,
                     ),
                   ),
                   const SizedBox(width: 8),
                   Text(
                     _stateLabel(job),
-                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                      color: _stateColor(job, Theme.of(context).colorScheme),
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      color: _stateColor(context, job),
                       fontWeight: FontWeight.w600,
                     ),
                   ),
@@ -314,15 +509,14 @@ class _JobCard extends StatelessWidget {
             if (job.totalBytes > 0) ...[
               ClipRRect(
                 borderRadius: BorderRadius.circular(4),
-                child: LinearProgressIndicator(
-                  value: progress.clamp(0.0, 1.0),
-                  minHeight: 6,
-                ),
+                child: LinearProgressIndicator(value: progress, minHeight: 6),
               ),
               const SizedBox(height: 6),
               Text(
                 '${_formatBytes(job.bytesTransferred)} / ${_formatBytes(job.totalBytes)}',
-                style: Theme.of(context).textTheme.bodySmall,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: colors.onSurfaceVariant,
+                ),
               ),
             ],
             if (job.lastError != null && job.lastError!.isNotEmpty) ...[
@@ -331,14 +525,14 @@ class _JobCard extends StatelessWidget {
                 job.lastError!,
                 maxLines: 3,
                 overflow: TextOverflow.ellipsis,
-                style: Theme.of(context).textTheme.bodySmall
-                    ?.copyWith(color: Theme.of(context).colorScheme.error),
+                style: theme.textTheme.bodySmall?.copyWith(color: colors.error),
               ),
             ],
             if (_reverifiable || _retryable || _cancellable) ...[
               const SizedBox(height: 8),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.end,
+              Wrap(
+                alignment: WrapAlignment.end,
+                spacing: 4,
                 children: [
                   if (_reverifiable)
                     TextButton(
@@ -352,14 +546,12 @@ class _JobCard extends StatelessWidget {
                       onPressed: () => onRetry(job),
                       child: const Text('重试'),
                     ),
-                  if (_cancellable) ...[
-                    if (_retryable) const SizedBox(width: 4),
+                  if (_cancellable)
                     TextButton(
                       key: Key('cancel-${job.id}'),
                       onPressed: () => onCancel(job),
                       child: const Text('取消'),
                     ),
-                  ],
                 ],
               ),
             ],
@@ -435,83 +627,108 @@ class _JobDetailScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
     final canPreview =
         job.state == TransferState.completed &&
-        (job.fileName.toLowerCase().endsWith('.jpg') ||
-            job.fileName.toLowerCase().endsWith('.jpeg') ||
-            job.fileName.toLowerCase().endsWith('.png'));
+        _isPreviewableName(job.fileName);
+    final canReverify =
+        job.isSharedStorage &&
+        (job.state == TransferState.completed ||
+            job.state == TransferState.failed);
+    final progressPercent = (_jobProgress(job) * 100).round();
+    final header = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(job.fileName, style: theme.textTheme.titleLarge),
+        const SizedBox(height: 8),
+        Text(
+          '${_stateLabel(job)} · ${_formatBytes(job.totalBytes)}',
+          style: theme.textTheme.bodyMedium,
+        ),
+        if (canPreview) ...[
+          const SizedBox(height: 12),
+          OutlinedButton.icon(
+            key: const Key('open-local-photo'),
+            onPressed: () => _openLocal(context),
+            icon: const Icon(Icons.image_outlined),
+            label: const Text('查看本机照片'),
+          ),
+        ],
+        if (canReverify) ...[
+          const SizedBox(height: 12),
+          OutlinedButton.icon(
+            key: const Key('detail-reverify'),
+            onPressed: () => _reverify(context),
+            icon: const Icon(Icons.verified_user_outlined),
+            label: const Text('重新核验'),
+          ),
+        ],
+      ],
+    );
+    final details = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _DetailRow(label: '状态', value: _stateLabel(job)),
+        const SizedBox(height: 12),
+        _DetailRow(label: '文件大小', value: _formatBytes(job.totalBytes)),
+        const SizedBox(height: 12),
+        _DetailRow(
+          label: '进度',
+          value:
+              '$progressPercent% · ${_formatBytes(job.bytesTransferred)} / ${_formatBytes(job.totalBytes)}',
+        ),
+        const SizedBox(height: 16),
+        const Divider(height: 1),
+        const SizedBox(height: 16),
+        _DetailRow(label: '保存目标', value: _targetLabel(job)),
+        const SizedBox(height: 12),
+        _DetailRow(label: '发布状态', value: _publishLabel(job)),
+        const SizedBox(height: 12),
+        _DetailRow(label: '本机校验', value: _verificationLabel(job.verification)),
+        const SizedBox(height: 12),
+        _DetailRow(label: '保存位置', value: _saveLocation(job)),
+        const SizedBox(height: 12),
+        _DetailRow(label: '重试次数', value: '${_retryCount(job)}'),
+        if (job.lastError != null && job.lastError!.isNotEmpty) ...[
+          const SizedBox(height: 12),
+          _DetailRow(label: '最近错误', value: job.lastError!),
+        ],
+        const SizedBox(height: 12),
+        _DetailRow(label: '本机 SHA-256', value: job.checksum ?? '尚未计算'),
+      ],
+    );
     return Scaffold(
       appBar: AppBar(title: const Text('导入详情')),
       body: SafeArea(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.all(20),
-          child: Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 560),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    job.fileName,
-                    style: Theme.of(context).textTheme.titleLarge,
-                  ),
-                  const SizedBox(height: 8),
-                  Text('${_stateLabel(job)} · ${_formatBytes(job.totalBytes)}'),
-                  if (canPreview) ...[
-                    const SizedBox(height: 12),
-                    OutlinedButton.icon(
-                      onPressed: () => _openLocal(context),
-                      icon: const Icon(Icons.image_outlined),
-                      label: const Text('查看本机照片'),
-                    ),
-                  ],
-                  if (job.isSharedStorage &&
-                      (job.state == TransferState.completed ||
-                          job.state == TransferState.failed)) ...[
-                    const SizedBox(height: 12),
-                    OutlinedButton.icon(
-                      onPressed: () => _reverify(context),
-                      icon: const Icon(Icons.verified_user_outlined),
-                      label: const Text('重新核验'),
-                    ),
-                  ],
-                  const SizedBox(height: 20),
-                  const Divider(height: 1),
-                  const SizedBox(height: 16),
-                  _DetailRow(
-                    label: '本机 SHA-256',
-                    value: job.checksum ?? '尚未计算',
-                  ),
-                  const SizedBox(height: 12),
-                  _DetailRow(
-                    label: '保存目标',
-                    value: job.targetKind == 'appPrivate'
-                        ? '应用私有目录'
-                        : job.targetId,
-                  ),
-                  const SizedBox(height: 12),
-                  _DetailRow(
-                    label: '发布状态',
-                    value: switch (job.publishState) {
-                      PublishState.pending => '未发布',
-                      PublishState.verified => '已验证，待发布',
-                      PublishState.publishing =>
-                        job.state == TransferState.failed ? '发布结果待确认' : '发布中',
-                      PublishState.published => '已发布',
-                    },
-                  ),
-                  const SizedBox(height: 12),
-                  _DetailRow(label: '保存位置', value: job.destinationPath),
-                  const SizedBox(height: 12),
-                  _DetailRow(label: '重试次数', value: '${job.attemptCount}'),
-                  if (job.lastError != null && job.lastError!.isNotEmpty) ...[
-                    const SizedBox(height: 12),
-                    _DetailRow(label: '最近错误', value: job.lastError!),
-                  ],
-                ],
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final wide = constraints.maxWidth >= 720;
+            return SingleChildScrollView(
+              padding: const EdgeInsets.all(20),
+              child: Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 960),
+                  child: wide
+                      ? Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Expanded(flex: 4, child: header),
+                            const SizedBox(width: 24),
+                            Expanded(flex: 5, child: details),
+                          ],
+                        )
+                      : Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            header,
+                            const SizedBox(height: 20),
+                            details,
+                          ],
+                        ),
+                ),
               ),
-            ),
-          ),
+            );
+          },
         ),
       ),
     );
@@ -526,31 +743,38 @@ class _DetailRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(label, style: Theme.of(context).textTheme.bodySmall),
+        Text(
+          label,
+          style: theme.textTheme.bodySmall?.copyWith(
+            color: colors.onSurfaceVariant,
+          ),
+        ),
         const SizedBox(height: 2),
         Text(
           value,
-          style: Theme.of(context).textTheme.bodyMedium
-              ?.copyWith(color: Theme.of(context).colorScheme.onSurface),
+          style: theme.textTheme.bodyMedium?.copyWith(color: colors.onSurface),
         ),
       ],
     );
   }
 }
 
-Color _stateColor(TransferJob job, ColorScheme colors) {
+Color _stateColor(BuildContext context, TransferJob job) {
+  final theme = Theme.of(context);
+  final colors = theme.colorScheme;
+  final dark = theme.brightness == Brightness.dark;
   if (job.state == TransferState.completed &&
       job.verification == PublicationStatus.unknown) {
-    return colors.tertiary;
+    return dark ? const Color(0xFFFFB74D) : const Color(0xFFB26A00);
   }
   return switch (job.state) {
     TransferState.completed =>
-      colors.brightness == Brightness.dark
-          ? const Color(0xFF81C784)
-          : const Color(0xFF2E7D32),
+      dark ? const Color(0xFF81C784) : const Color(0xFF2E7D32),
     TransferState.failed => colors.error,
     TransferState.cancelled => colors.onSurfaceVariant,
     TransferState.copying => colors.primary,

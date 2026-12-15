@@ -3,7 +3,6 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
-import '../../app/app_theme.dart';
 import '../../data/local/gallery_preferences.dart';
 import '../../data/local/thumbnail_disk_cache.dart';
 import '../../domain/models/camera_file.dart';
@@ -43,6 +42,7 @@ class GalleryScreen extends StatefulWidget {
     this.resolveDestination,
     this.hasSharedStorage = false,
     this.onImportForView,
+    this.onRetryDownload,
     this.onReadSavedPhoto,
     this.importedJobs,
     this.readImportedPhoto,
@@ -66,6 +66,8 @@ class GalleryScreen extends StatefulWidget {
   final ImportDestination Function(String kind)? resolveDestination;
   final bool hasSharedStorage;
   final Future<PreviewImportResult> Function(List<CameraFile>)? onImportForView;
+  final Future<PreviewImportResult> Function(CameraFile file, TransferJob job)?
+  onRetryDownload;
   final Future<Uint8List> Function(String path)? onReadSavedPhoto;
   final Iterable<TransferJob> Function()? importedJobs;
   final Future<Uint8List> Function(TransferJob job)? readImportedPhoto;
@@ -92,17 +94,17 @@ class _GalleryScreenState extends State<GalleryScreen> {
   late GalleryController _controller;
   late ThumbnailRepository _thumbnails;
   final _scroll = ScrollController();
-  static const _center = ValueKey('gallery-center');
   bool _viewportScheduled = false;
   bool _previewOpen = false;
   GalleryFeed? _feed;
-  GalleryTimeOrder? _feedOrder;
   Timer? _idle;
   double _lastOffset = 0;
   bool _forward = true;
   bool _prefetch = false;
   String? _focusFileId;
+  String? _anchorFileId;
   bool _restoringPosition = false;
+  int _feedGeneration = 0;
   late PreviewService _previews;
   bool _resetThumbnailsAfterPreview = false;
   bool _importing = false;
@@ -172,6 +174,7 @@ class _GalleryScreenState extends State<GalleryScreen> {
       _previews = _newPreviews();
       _feed = null;
       _focusFileId = null;
+      _anchorFileId = null;
       _epoch = widget.connectionEpoch?.call() ?? 0;
       if (_scroll.hasClients) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -239,9 +242,10 @@ class _GalleryScreenState extends State<GalleryScreen> {
   void _fileMissing(CameraFile file) {
     final calendar = widget.calendar;
     if (calendar != null) {
-      unawaited(calendar.removeFile(file.id));
+      unawaited(calendar.removeFile(file.id, sourceVersion: file.thumbnailKey));
       return;
     }
+    _controller.removeFile(file.id, sourceVersion: file.thumbnailKey);
     if (!mounted) return;
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
@@ -259,6 +263,7 @@ class _GalleryScreenState extends State<GalleryScreen> {
       _controller.replaceFiles(calendar.files, complete: true);
       _feed = null;
       _focusFileId = null;
+      _anchorFileId = null;
       _prefetch = false;
       _idle?.cancel();
       _idle = null;
@@ -312,8 +317,20 @@ class _GalleryScreenState extends State<GalleryScreen> {
       _prefetch = false;
       _idle?.cancel();
       _idle = null;
+      _captureAnchor();
     }
     _scheduleViewport();
+  }
+
+  void _captureAnchor() {
+    if (_restoringPosition) return;
+    final feed = _feed;
+    if (feed == null || feed.isEmpty || !_scroll.hasClients) return;
+    if (!_scroll.position.hasContentDimensions) return;
+    final row = feed.rowAt(_scroll.offset);
+    final current = _anchorFileId;
+    if (current != null && feed.rowFor(current) == row) return;
+    _anchorFileId = feed.entries[feed.rows[row].start].members.first.id;
   }
 
   Future<void> _clearThumbnailCache() async {
@@ -328,21 +345,31 @@ class _GalleryScreenState extends State<GalleryScreen> {
 
   Future<void> _importFiles(List<CameraFile> files) async {
     final action = widget.onImport;
-    if (action == null) {
+    if (action == null || !_isConnected()) {
       _showImportNotice();
       return;
     }
     if (_importing || files.isEmpty) return;
     final selection = _controller.selection;
     final session = _calendarSession;
+    final summary = summarizeGalleryImport(
+      files: files,
+      jobs: widget.importedJobs?.call() ?? const [],
+      cameraId: widget.cameraId,
+    );
     setState(() => _importing = true);
     try {
       final choice = await showGalleryImportDialog(
         context,
-        files: files,
+        files: summary.pendingFiles,
+        skippedCount: summary.skippedCount,
         hasSharedStorage: widget.hasSharedStorage,
       );
       if (!mounted || choice == null) return;
+      if (choice.viewQueue) {
+        widget.onOpenQueue?.call();
+        return;
+      }
       if (widget.isConnected?.call() == false) {
         throw StateError('相机已断开，请重连后重试');
       }
@@ -355,7 +382,7 @@ class _GalleryScreenState extends State<GalleryScreen> {
       if (target == null) {
         throw StateError('缺少保存目标，无法导入');
       }
-      await action(files, target);
+      await action(summary.pendingFiles, target);
       if (!mounted || session != _calendarSession) return;
       selection.removeImported(files);
       widget.onOpenQueue?.call();
@@ -382,6 +409,7 @@ class _GalleryScreenState extends State<GalleryScreen> {
       }
       final position = _scroll.position;
       if (!position.hasContentDimensions) return;
+      _captureAnchor();
       final top = position.pixels;
       final bottom = top + position.viewportDimension;
       final first = feed.rowAt(top);
@@ -435,9 +463,13 @@ class _GalleryScreenState extends State<GalleryScreen> {
           controller: _controller,
           thumbnails: _thumbnails,
           previews: _previews,
+          importedJobs: widget.importedJobs,
+          activity: widget.activity,
           onCurrentChanged: (file) => current = file,
-          isDemo: widget.cameraName == null,
+          isDemo: !_isConnected() || widget.cameraName == null,
           onImport: widget.onImportForView,
+          onRetryDownload: widget.onRetryDownload,
+          isConnected: _isConnected,
           readSavedPhoto: widget.onReadSavedPhoto,
         ),
       ),
@@ -468,7 +500,10 @@ class _GalleryScreenState extends State<GalleryScreen> {
       );
   }
 
-  GalleryFeed _syncFeed(double width) {
+  bool _isConnected() =>
+      widget.isConnected?.call() ?? widget.cameraName != null;
+
+  GalleryFeed _syncFeed(double width, double viewportHeight) {
     final entries = _controller.visibleEntries;
     final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
     final columns = (width / (scale > 1.4 ? 320 : 220)).floor().clamp(
@@ -487,40 +522,67 @@ class _GalleryScreenState extends State<GalleryScreen> {
         focus == null) {
       return old;
     }
+    if (old != null) _captureAnchor();
     _focusFileId = null;
     final offset = _scroll.hasClients ? _scroll.offset : 0.0;
+    final sameLayout =
+        old != null &&
+        identical(old.entries, entries) &&
+        old.columns == columns &&
+        old.tileHeight == height &&
+        old.pageSize == _controller.pageSize;
+    if (sameLayout && focus != null) {
+      final row = old.rowFor(focus);
+      if (row != null && row >= old.first && row < old.limit) {
+        _anchorFileId = focus;
+        _scheduleJump(old, old.imageTop(row), offset);
+        return old;
+      }
+    }
     final feed = GalleryFeed(
       entries: entries,
       columns: columns,
       tileHeight: height,
-      headerHeight: widget.calendar == null ? 0 : 24 + 22 * scale,
+      headerHeight: 28 + 24 * scale,
       pageSize: _controller.pageSize,
       date: widget.initialDate,
       fileId: focus,
     );
     _feed = feed;
+    _feedGeneration++;
+    if (focus != null && feed.rowFor(focus) != null) {
+      _anchorFileId = focus;
+    }
     final restore =
         old != null &&
-        _feedOrder == _controller.timeOrder &&
         (widget.calendar != null || offset != 0) &&
         (focus == null || feed.rowFor(focus) == null);
-    _feedOrder = _controller.timeOrder;
-    final target = restore ? feed.restorePosition(old, offset) : 0.0;
-    _restoringPosition = target != offset && !feed.isEmpty;
-    if (_restoringPosition) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted || !identical(feed, _feed)) return;
-        _restoringPosition = false;
-        if (!_scroll.hasClients) return;
-        final position = _scroll.position;
-        _scroll.jumpTo(
-          target.clamp(position.minScrollExtent, position.maxScrollExtent),
-        );
-        _scheduleViewport();
-        WidgetsBinding.instance.ensureVisualUpdate();
-      });
-    }
+    final target = restore
+        ? feed.restorePosition(
+            old,
+            offset,
+            fileId: _anchorFileId,
+            viewportHeight: viewportHeight,
+          )
+        : 0.0;
+    _scheduleJump(feed, target, offset);
     return feed;
+  }
+
+  void _scheduleJump(GalleryFeed feed, double target, double offset) {
+    _restoringPosition = target != offset && !feed.isEmpty;
+    if (!_restoringPosition) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !identical(feed, _feed)) return;
+      _restoringPosition = false;
+      if (!_scroll.hasClients) return;
+      final position = _scroll.position;
+      _scroll.jumpTo(
+        target.clamp(position.minScrollExtent, position.maxScrollExtent),
+      );
+      _scheduleViewport();
+      WidgetsBinding.instance.ensureVisualUpdate();
+    });
   }
 
   @override
@@ -551,7 +613,10 @@ class _GalleryScreenState extends State<GalleryScreen> {
             top: false,
             child: LayoutBuilder(
               builder: (context, constraints) {
-                final feed = _syncFeed(constraints.maxWidth);
+                final feed = _syncFeed(
+                  constraints.maxWidth,
+                  constraints.maxHeight,
+                );
                 _scheduleViewport();
                 return Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -626,14 +691,18 @@ class _GalleryScreenState extends State<GalleryScreen> {
                           : feed.isEmpty
                           ? _GalleryMessage(
                               icon: Icons.photo_library_outlined,
-                              title: _controller.hasMore
+                              title: _controller.activeFormat != null
+                                  ? '没有此格式的文件'
+                                  : _controller.hasMore
                                   ? '已扫描结果中暂无文件'
-                                  : '没有此格式的文件',
+                                  : '相机中没有文件',
                               detail: _controller.loadMoreError != null
                                   ? '扫描暂停，点击重试继续。'
                                   : _controller.hasMore
                                   ? '正在继续扫描相机文件信息。'
-                                  : '切换其他格式以查看文件。',
+                                  : _controller.activeFormat != null
+                                  ? '切换其他格式以查看文件。'
+                                  : '请检查相机内容后重新载入。',
                             )
                           : _buildFeed(feed),
                     ),
@@ -645,6 +714,7 @@ class _GalleryScreenState extends State<GalleryScreen> {
           bottomNavigationBar: GallerySelectionBar(
             selectedCount: _controller.selectedCount,
             isDemo: widget.onImport == null,
+            canImport: _connected,
             onClear: _controller.clearSelection,
             onImport: _importSelected,
           ),
@@ -657,18 +727,21 @@ class _GalleryScreenState extends State<GalleryScreen> {
     final complete =
         widget.calendar?.hasSnapshot == true &&
         widget.calendar?.isScanning == false;
+    final centerKey = ValueKey<String>('gallery-center-$_feedGeneration');
+    final beforeKey = ValueKey<String>('gallery-before-$_feedGeneration');
     return CustomScrollView(
       controller: _scroll,
-      center: _center,
+      center: centerKey,
       slivers: [
         if (feed.first == 0 && complete)
           const SliverToBoxAdapter(child: _FeedBoundary(label: '已到顶部')),
         SliverList.builder(
+          key: beforeKey,
           itemCount: feed.center - feed.first,
           itemBuilder: (_, index) => _buildRow(feed, feed.center - index - 1),
         ),
         SliverList.builder(
-          key: _center,
+          key: centerKey,
           itemCount: feed.limit - feed.center,
           itemBuilder: (_, index) => _buildRow(feed, feed.center + index),
         ),
@@ -690,6 +763,9 @@ class _GalleryScreenState extends State<GalleryScreen> {
               date: row.date,
               count: row.dayCount,
               format: _controller.activeFormat,
+              allSelected: _controller.allSelectedForDate(row.date),
+              onToggleSelection: () =>
+                  _controller.toggleDateSelection(row.date),
             ),
           ),
         SizedBox(
@@ -735,6 +811,7 @@ class _PreviewNotice extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
     return Padding(
       padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
       child: LayoutBuilder(
@@ -751,7 +828,7 @@ class _PreviewNotice extends StatelessWidget {
                 ? '已连接 · 按需预览'
                 : '连接中断 · 缓存仍可查看',
             style: Theme.of(context).textTheme.bodySmall
-                ?.copyWith(color: AppTheme.mutedText),
+                ?.copyWith(color: scheme.onSurfaceVariant),
           );
 
           if (constraints.maxWidth < 300 || largeText) {
@@ -806,11 +883,15 @@ class _DateGroupHeader extends StatelessWidget {
     required this.date,
     required this.count,
     required this.format,
+    required this.allSelected,
+    required this.onToggleSelection,
   });
 
   final String date;
   final int count;
   final CameraFileFormat? format;
+  final bool allSelected;
+  final VoidCallback onToggleSelection;
 
   @override
   Widget build(BuildContext context) {
@@ -821,10 +902,11 @@ class _DateGroupHeader extends StatelessWidget {
     const weekdays = ['一', '二', '三', '四', '五', '六', '日'];
     final weekday = parsed == null ? null : '周${weekdays[parsed.weekday - 1]}';
     return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 12, 20, 6),
+      padding: const EdgeInsets.fromLTRB(20, 2, 12, 2),
       child: Row(
         children: [
           Expanded(
+            flex: 3,
             child: Text.rich(
               TextSpan(
                 children: [
@@ -841,13 +923,26 @@ class _DateGroupHeader extends StatelessWidget {
               maxLines: 1,
             ),
           ),
+          const SizedBox(width: 8),
           Flexible(
+            flex: 2,
             child: Text(
               '${format == null ? '全部格式' : cameraFormatLabel(format!)} · $count 个文件',
               style: Theme.of(context).textTheme.bodySmall,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
             ),
+          ),
+          const SizedBox(width: 4),
+          TextButton(
+            key: ValueKey('select-day-$date'),
+            onPressed: onToggleSelection,
+            style: TextButton.styleFrom(
+              minimumSize: const Size(48, 48),
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+              tapTargetSize: MaterialTapTargetSize.padded,
+            ),
+            child: Text(allSelected ? '取消全选' : '全选'),
           ),
         ],
       ),
@@ -862,13 +957,14 @@ class _FeedBoundary extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
     return Padding(
       padding: const EdgeInsets.fromLTRB(20, 10, 20, 0),
       child: Center(
         child: Text(
           label,
           style: Theme.of(context).textTheme.bodySmall
-              ?.copyWith(color: AppTheme.mutedText),
+              ?.copyWith(color: scheme.onSurfaceVariant),
         ),
       ),
     );
@@ -888,13 +984,14 @@ class _GalleryMessage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
     return Center(
       child: Padding(
         padding: const EdgeInsets.all(32),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(icon, size: 32, color: AppTheme.mutedText),
+            Icon(icon, size: 32, color: scheme.onSurfaceVariant),
             const SizedBox(height: 14),
             Text(title, style: Theme.of(context).textTheme.titleMedium),
             const SizedBox(height: 6),

@@ -3,7 +3,6 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 
-import '../../app/app_theme.dart';
 import '../../data/local/gallery_preferences.dart';
 import '../../data/local/thumbnail_disk_cache.dart';
 import '../../domain/models/camera_file.dart';
@@ -34,6 +33,7 @@ class CameraCalendarScreen extends StatefulWidget {
     this.resolveDestination,
     this.hasSharedStorage = false,
     this.onImportForView,
+    this.onRetryDownload,
     this.onReadSavedPhoto,
     this.importedJobs,
     this.readImportedPhoto,
@@ -52,6 +52,8 @@ class CameraCalendarScreen extends StatefulWidget {
   final ImportDestination Function(String kind)? resolveDestination;
   final bool hasSharedStorage;
   final Future<PreviewImportResult> Function(List<CameraFile>)? onImportForView;
+  final Future<PreviewImportResult> Function(CameraFile file, TransferJob job)?
+  onRetryDownload;
   final Future<Uint8List> Function(String path)? onReadSavedPhoto;
   final Iterable<TransferJob> Function()? importedJobs;
   final Future<Uint8List> Function(TransferJob job)? readImportedPhoto;
@@ -290,6 +292,7 @@ class _CameraCalendarScreenState extends State<CameraCalendarScreen>
             resolveDestination: widget.resolveDestination,
             hasSharedStorage: widget.hasSharedStorage,
             onImportForView: widget.onImportForView,
+            onRetryDownload: widget.onRetryDownload,
             onReadSavedPhoto: widget.onReadSavedPhoto,
             importedJobs: widget.importedJobs,
             readImportedPhoto: widget.readImportedPhoto,
@@ -322,7 +325,7 @@ class _CameraCalendarScreenState extends State<CameraCalendarScreen>
 
   Future<void> _importSelected() async {
     final action = widget.onImport;
-    if (action == null) {
+    if (!_isConnected() || action == null) {
       ScaffoldMessenger.of(context)
         ..hideCurrentSnackBar()
         ..showSnackBar(const SnackBar(content: Text('未连接相机，无法导入原片。')));
@@ -332,14 +335,24 @@ class _CameraCalendarScreenState extends State<CameraCalendarScreen>
     if (_importing || files.isEmpty) return;
     final selection = calendar.selection;
     final session = calendar.session;
+    final summary = summarizeGalleryImport(
+      files: files,
+      jobs: widget.importedJobs?.call() ?? const [],
+      cameraId: widget.cameraId,
+    );
     setState(() => _importing = true);
     try {
       final choice = await showGalleryImportDialog(
         context,
-        files: files,
+        files: summary.pendingFiles,
+        skippedCount: summary.skippedCount,
         hasSharedStorage: widget.hasSharedStorage,
       );
       if (!mounted || choice == null) return;
+      if (choice.viewQueue) {
+        widget.onOpenQueue?.call();
+        return;
+      }
       if (widget.isConnected?.call() == false) {
         throw StateError('相机已断开，请重连后重试');
       }
@@ -350,7 +363,7 @@ class _CameraCalendarScreenState extends State<CameraCalendarScreen>
       }
       final target = widget.resolveDestination?.call(choice.kind);
       if (target == null) throw StateError('缺少保存目标，无法导入');
-      await action(files, target);
+      await action(summary.pendingFiles, target);
       if (!mounted || session != calendar.session) return;
       selection.removeImported(files);
       widget.onOpenQueue?.call();
@@ -448,6 +461,7 @@ class _CameraCalendarScreenState extends State<CameraCalendarScreen>
           bottomNavigationBar: GallerySelectionBar(
             selectedCount: calendar.selection.count,
             isDemo: widget.onImport == null,
+            canImport: _connected,
             onClear: calendar.selection.clear,
             onImport: () => unawaited(_importSelected()),
           ),
@@ -490,6 +504,7 @@ class _CameraCalendarScreenState extends State<CameraCalendarScreen>
   }
 
   Widget _buildSyncState(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
     final lastSync = calendar.lastSync;
     final lastLabel = lastSync == null
         ? '尚未同步'
@@ -522,7 +537,7 @@ class _CameraCalendarScreenState extends State<CameraCalendarScreen>
                     ? Icons.error_outline
                     : Icons.cloud_done_outlined,
                 size: 18,
-                color: AppTheme.mutedText,
+                color: scheme.onSurfaceVariant,
               ),
               const SizedBox(width: 8),
               Expanded(
@@ -552,13 +567,13 @@ class _CameraCalendarScreenState extends State<CameraCalendarScreen>
               margin: const EdgeInsets.only(top: 8),
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
               decoration: BoxDecoration(
-                color: const Color(0xFFFFF4D6),
+                color: scheme.tertiaryContainer,
                 borderRadius: BorderRadius.circular(10),
               ),
               child: Text(
                 warning,
                 style: Theme.of(context).textTheme.bodySmall
-                    ?.copyWith(color: const Color(0xFF6B4E00)),
+                    ?.copyWith(color: scheme.onTertiaryContainer),
               ),
             ),
         ],
@@ -718,6 +733,7 @@ class _MonthGrid extends StatelessWidget {
     int day,
     DateTime today,
   ) {
+    final scheme = Theme.of(context).colorScheme;
     final key = '$prefix-${day.toString().padLeft(2, '0')}';
     final count = counts[key] ?? 0;
     final date = DateTime.tryParse(key);
@@ -743,10 +759,10 @@ class _MonthGrid extends StatelessWidget {
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(10),
                 side: isToday
-                    ? const BorderSide(color: AppTheme.accent)
+                    ? BorderSide(color: scheme.primary)
                     : BorderSide.none,
               ),
-              backgroundColor: enabled ? AppTheme.surface : Colors.transparent,
+              backgroundColor: enabled ? scheme.surface : Colors.transparent,
             ),
             child: Column(
               mainAxisAlignment: MainAxisAlignment.center,
@@ -757,7 +773,9 @@ class _MonthGrid extends StatelessWidget {
                     child: Text(
                       '$day',
                       style: Theme.of(context).textTheme.bodyLarge?.copyWith(
-                        color: enabled ? AppTheme.text : AppTheme.line,
+                        color: enabled
+                            ? scheme.onSurface
+                            : scheme.onSurface.withValues(alpha: 0.38),
                         fontWeight: enabled ? FontWeight.w600 : null,
                       ),
                     ),
@@ -769,7 +787,7 @@ class _MonthGrid extends StatelessWidget {
                     '$count',
                     maxLines: 1,
                     style: Theme.of(context).textTheme.labelSmall
-                        ?.copyWith(color: AppTheme.accent, letterSpacing: 0),
+                        ?.copyWith(color: scheme.primary, letterSpacing: 0),
                   )
                 else
                   const SizedBox(height: 11),

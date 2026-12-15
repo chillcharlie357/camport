@@ -601,6 +601,8 @@ class _ConnectScreenState extends State<ConnectScreen> {
                 runtime.importFiles(profile.id, files, target: target),
             onImportForView: (files) =>
                 runtime.importForPreview(profile.id, files),
+            onRetryDownload: (file, job) =>
+                runtime.retryPreviewDownload(profile.id, file, job),
             onReadSavedPhoto: runtime.readSavedPhoto,
             importedJobs: () => runtime.queue.jobs,
             readImportedPhoto: runtime.readLocalPhoto,

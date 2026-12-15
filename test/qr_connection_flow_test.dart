@@ -11,6 +11,7 @@ import 'package:camport/domain/models/camera_profile.dart';
 import 'package:camport/domain/models/camera_capabilities.dart';
 import 'package:camport/domain/models/camera_file.dart';
 import 'package:camport/domain/models/camera_page.dart';
+import 'package:camport/domain/models/transfer_job.dart';
 import 'package:camport/domain/models/transfer_progress.dart';
 import 'package:camport/domain/ports/camera_credential_store.dart';
 import 'package:camport/domain/ports/camera_metadata_source.dart';
@@ -119,6 +120,8 @@ class FlowBackground extends TransferBackground {
   @override
   Future<void> releaseNetwork() async => releases++;
   @override
+  Future<void> start({required int pendingFiles}) async {}
+  @override
   Future<void> stop() async {}
   @override
   Future<void> dispose() async {
@@ -131,6 +134,7 @@ class FlowFactory implements CameraSessionFactory {
   String cameraId = camera.id;
   String displayName = 'Sony ZV-E10';
   bool transportLost = false;
+  int downloads = 0;
   int searches = 0;
   int failuresBeforeFound = 0;
   int failuresBeforeHandshake = 0;
@@ -261,29 +265,14 @@ class FlowSession
   @override
   void expectFile(String fileId, {String? sourceVersion, int? byteLength}) {}
   @override
-  Stream<TransferProgress> downloadOriginal(String fileId, String destination) {
-    final controller = StreamController<TransferProgress>();
-    var cancelled = false;
-    controller.onCancel = () => cancelled = true;
-    controller.onListen = () {
-      unawaited(
-        () async {
-          final bytes = List<int>.filled(4096, 7);
-          await File(destination).writeAsBytes(bytes, flush: true);
-          if (cancelled) return;
-          controller.add(
-            TransferProgress(
-              bytesTransferred: bytes.length,
-              totalBytes: bytes.length,
-            ),
-          );
-          await controller.close();
-        }().catchError((Object error, StackTrace stack) {
-          if (!cancelled) controller.addError(error, stack);
-        }),
-      );
-    };
-    return controller.stream;
+  Stream<TransferProgress> downloadOriginal(
+    String fileId,
+    String destinationPath,
+  ) async* {
+    factory.downloads++;
+    await File(destinationPath)
+        .writeAsBytes(List<int>.filled(4096, 7), flush: true);
+    yield const TransferProgress(bytesTransferred: 4096, totalBytes: 4096);
   }
 
   @override
@@ -1478,6 +1467,49 @@ void main() {
       expect(find.text('手动输入地址'), findsOneWidget);
       expect(find.byType(CameraCalendarScreen), findsNothing);
       expect(runtime.savedProfiles, hasLength(1));
+    },
+  );
+
+  test(
+    'queue restart never resumes when the saved camera identity changes',
+    () async {
+      await runtime.connectFromQr(credential);
+      const jpeg = CameraFile(
+        id: 'jpeg-1',
+        name: 'DSC_0001.JPG',
+        extension: 'JPG',
+        format: CameraFileFormat.jpeg,
+        byteLength: 4096,
+        thumbnailKey: 'version-1',
+      );
+      await runtime.queue.add(
+        cameraId: camera.id,
+        files: [jpeg],
+        destination: runtime.importDirectory,
+      );
+      await runtime.close();
+      await openRuntime();
+      factory.cameraId = 'other-camera';
+
+      await runtime.queue.start();
+      for (
+        var i = 0;
+        i < 500 &&
+            (runtime.queue.isRunning ||
+                runtime.queue.jobs.single.state == TransferState.queued);
+        i++
+      ) {
+        await Future<void>.delayed(const Duration(milliseconds: 2));
+      }
+
+      final job = runtime.queue.jobs.single;
+      expect(job.state, isNot(TransferState.completed));
+      expect(job.lastError, contains('不一致'));
+      expect(factory.downloads, 0);
+      expect(runtime.connected, isFalse);
+      expect(runtime.profile, isNull);
+      expect(runtime.savedProfiles.map((profile) => profile.id), [camera.id]);
+      expect(await File(job.destinationPath).exists(), isFalse);
     },
   );
 }

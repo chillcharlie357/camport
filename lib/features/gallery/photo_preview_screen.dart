@@ -4,9 +4,10 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 
-import '../../app/app_theme.dart';
 import '../../domain/models/camera_file.dart';
 import '../../domain/models/gallery_entry.dart';
+import '../../domain/models/photo_exif_metadata.dart';
+import '../../domain/models/transfer_job.dart';
 import '../../domain/ports/raw_preview_source.dart';
 import '../../data/dev_log.dart';
 import '../saved_photo.dart';
@@ -14,7 +15,14 @@ import 'camera_thumbnail.dart';
 import 'format_filter_row.dart';
 import 'gallery_controller.dart';
 import 'gallery_selection_bar.dart';
+import 'photo_details_panel.dart';
+import 'photo_metadata_loader.dart';
+import 'photo_preview_filmstrip.dart';
+import 'photo_preview_layout.dart';
+import 'preview_download_state.dart';
 import 'preview_import_result.dart';
+import 'preview_histogram.dart';
+import 'preview_histogram_widget.dart';
 import 'preview_service.dart';
 import 'thumbnail_repository.dart';
 
@@ -30,6 +38,11 @@ class PhotoPreviewScreen extends StatefulWidget {
     this.isDemo = true,
     this.onImport,
     this.readSavedPhoto,
+    this.importedJobs,
+    this.activity,
+    this.onRetryDownload,
+    this.isConnected,
+    this.computeHistogram,
     super.key,
   });
   final GalleryEntry entry;
@@ -51,13 +64,21 @@ class PhotoPreviewScreen extends StatefulWidget {
   final bool isDemo;
   final Future<PreviewImportResult> Function(List<CameraFile>)? onImport;
   final Future<Uint8List> Function(String path)? readSavedPhoto;
+  final Iterable<TransferJob> Function()? importedJobs;
+  final Listenable? activity;
+  final Future<PreviewImportResult> Function(CameraFile file, TransferJob job)?
+  onRetryDownload;
+  final bool Function()? isConnected;
+
+  /// Computes an RGB histogram for already-displayed encoded preview bytes.
+  /// Defaults to a bounded background isolate calculation.
+  final Future<PreviewHistogram?> Function(Uint8List)? computeHistogram;
 
   @override
   State<PhotoPreviewScreen> createState() => _PhotoPreviewScreenState();
 }
 
 class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
-  static const _viewerBackground = AppTheme.photoCanvas;
   static const int _previewWarnMs = 2500;
 
   late final PageController _pageController;
@@ -68,15 +89,26 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
   bool _zoomed = false;
 
   late final PreviewService _previews;
+  late final PhotoMetadataLoader _metadataLoader;
   bool _previewLoading = false;
   String? _loadedVersion;
   int _previewGeneration = 0;
+  int _metadataGeneration = 0;
+  PhotoExifMetadata? _metadata;
+  bool _detailsOpen = false;
+  Offset? _infoSwipeStart;
   ValueChanged<PreviewOrigin>? _firstFrame;
   int _prefetchGeneration = 0;
   bool _prefetchRunning = false;
   final _prefetchQueue = <CameraFile>[];
   final _previewCache = <String, PreviewImage>{};
-  final Map<String, _MemberSaveState> _saveStates = {};
+  final _localStates = <String, _LocalDownloadState>{};
+  final _pending = <String>{};
+  int _histogramGeneration = 0;
+  String? _histogramRequestKey;
+  Uint8List? _histogramRequestBytes;
+  PreviewHistogram? _histogram;
+  PreviewOrigin? _histogramSource;
 
   @override
   void initState() {
@@ -89,6 +121,7 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
           cameraId: widget.controller.cameraId,
           rawPreviews: widget.rawPreviews,
         );
+    _metadataLoader = PhotoMetadataLoader(adapter: widget.thumbnails.adapter);
     _zoom.addListener(_zoomChanged);
     _memberId = widget.entry.representative.id;
     _entries = widget.controller.visibleEntries;
@@ -98,12 +131,31 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
       keepPage: false,
     );
     widget.controller.addListener(_syncEntries);
+    widget.thumbnails.addListener(_thumbnailsChanged);
+    widget.activity?.addListener(_activityChanged);
     if (_entries.isNotEmpty) _loadPreview(_currentFile);
+  }
+
+  @override
+  void didUpdateWidget(covariant PhotoPreviewScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.activity != widget.activity) {
+      oldWidget.activity?.removeListener(_activityChanged);
+      widget.activity?.addListener(_activityChanged);
+    }
+    if (oldWidget.thumbnails != widget.thumbnails) {
+      oldWidget.thumbnails.removeListener(_thumbnailsChanged);
+      widget.thumbnails.addListener(_thumbnailsChanged);
+      _syncHistogram();
+    }
   }
 
   @override
   void dispose() {
     widget.controller.removeListener(_syncEntries);
+    widget.thumbnails.removeListener(_thumbnailsChanged);
+    widget.activity?.removeListener(_activityChanged);
+    _histogramGeneration++;
     if (widget.previews == null) _previews.dispose();
     _pageController.dispose();
     _zoom.dispose();
@@ -111,6 +163,110 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
   }
 
   GalleryEntry get _currentEntry => _entries[_currentIndex];
+
+  void _activityChanged() {
+    if (mounted) setState(() {});
+  }
+
+  void _thumbnailsChanged() {
+    if (mounted) _syncHistogram();
+  }
+
+  ({String key, Uint8List bytes, PreviewOrigin source})?
+  _displayedHistogramSource(CameraFile file) {
+    if (_isViewable(file) && _savedPathFor(file) != null) {
+      return null;
+    }
+    final preview = _previewFor(file);
+    if (preview != null && preview.source != PreviewOrigin.thumbnail) {
+      return (
+        key: 'preview:${file.id}:${preview.source.name}:${preview.version}',
+        bytes: preview.bytes,
+        source: preview.source,
+      );
+    }
+    final thumbnail = widget.thumbnails.stateFor(file).bytes;
+    if (thumbnail == null || thumbnail.isEmpty) return null;
+    return (
+      key: 'thumbnail:${file.id}:${_previews.versionFor(file)}',
+      bytes: thumbnail,
+      source: PreviewOrigin.thumbnail,
+    );
+  }
+
+  void _resetHistogram() {
+    _histogramGeneration++;
+    final hadChart = _histogram != null || _histogramSource != null;
+    _histogramRequestKey = null;
+    _histogramRequestBytes = null;
+    _histogram = null;
+    _histogramSource = null;
+    if (hadChart && mounted) setState(() {});
+  }
+
+  void _syncHistogram() {
+    if (!mounted) return;
+    if (_entries.isEmpty || !widget.controller.histogramVisible) {
+      _resetHistogram();
+      return;
+    }
+    final file = _currentFile;
+    final display = _displayedHistogramSource(file);
+    if (display == null) {
+      _resetHistogram();
+      return;
+    }
+    if (_histogramRequestKey == display.key &&
+        identical(_histogramRequestBytes, display.bytes)) {
+      return;
+    }
+    final generation = ++_histogramGeneration;
+    _histogramRequestKey = display.key;
+    _histogramRequestBytes = display.bytes;
+    if (_histogram != null || _histogramSource != null) {
+      setState(() {
+        _histogram = null;
+        _histogramSource = null;
+      });
+    }
+    Future<PreviewHistogram?> computation;
+    try {
+      computation =
+          (widget.computeHistogram ?? computePreviewHistogramInBackground)(
+            display.bytes,
+          );
+    } catch (_) {
+      return;
+    }
+    unawaited(
+      computation.then(
+        (result) {
+          if (!mounted ||
+              generation != _histogramGeneration ||
+              !widget.controller.histogramVisible) {
+            return;
+          }
+          if (_histogramRequestKey != display.key ||
+              !identical(_histogramRequestBytes, display.bytes)) {
+            return;
+          }
+          setState(() {
+            _histogram = result;
+            _histogramSource = result == null ? null : display.source;
+          });
+        },
+        onError: (Object _, StackTrace _) {
+          if (!mounted || generation != _histogramGeneration) return;
+          if (_histogramRequestKey != display.key) return;
+          if (_histogram == null && _histogramSource == null) return;
+          setState(() {
+            _histogram = null;
+            _histogramSource = null;
+          });
+        },
+      ),
+    );
+  }
 
   int _indexOfMember() {
     final index = _entries.indexWhere(
@@ -121,13 +277,23 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
 
   void _syncEntries() {
     final entries = widget.controller.visibleEntries;
-    if (identical(entries, _entries)) return;
+    if (identical(entries, _entries)) {
+      // Selection, saved and filmstrip preference changes keep the same entry
+      // list but still alter visible markers or the strip itself.
+      if (mounted) setState(() {});
+      _syncHistogram();
+      return;
+    }
     final previous = _memberId;
     final wasEmpty = _entries.isEmpty;
     final index = _currentIndex;
     setState(() {
       _entries = entries;
-      if (entries.isEmpty) return;
+      if (entries.isEmpty) {
+        _metadata = null;
+        _detailsOpen = false;
+        return;
+      }
       final memberIndex = entries.indexWhere(
         (entry) => entry.members.any((member) => member.id == _memberId),
       );
@@ -148,9 +314,11 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
     _previewCache.removeWhere((id, _) => !liveIds.contains(id));
     if (entries.isEmpty) {
       _previewGeneration++;
+      _metadataGeneration++;
       _prefetchGeneration++;
       _prefetchQueue.clear();
       _previewLoading = false;
+      _syncHistogram();
       return;
     }
     final file = _currentFile;
@@ -169,6 +337,7 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
     } else if (moved && _pageController.hasClients) {
       _pageController.jumpToPage(_currentIndex);
     }
+    _syncHistogram();
   }
 
   CameraFile get _currentFile => _currentEntry.members.firstWhere(
@@ -228,12 +397,21 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
       return true;
     }());
     final cached = _previewFor(file);
+    final metadataGeneration = ++_metadataGeneration;
+    final cachedMetadata = isPhoto(file)
+        ? _metadataLoader.cachedFor(file)
+        : null;
     setState(() {
       _memberId = file.id;
       _previewLoading = cached == null;
       _loadedVersion = _previews.versionFor(file);
+      _metadata = cachedMetadata;
     });
+    _syncHistogram();
     widget.onCurrentChanged?.call(file);
+    if (isPhoto(file)) {
+      unawaited(_loadMetadata(file, metadataGeneration));
+    }
     _prefetchGeneration++;
     _prefetchQueue.clear();
     PreviewImage? preview;
@@ -258,6 +436,7 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
     setState(() {
       _previewLoading = false;
     });
+    _syncHistogram();
     _scheduleNearbyPreviews();
     final loaded = resolved != null;
     final elapsedMs = watch.elapsedMilliseconds;
@@ -309,6 +488,78 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
   }) =>
       widget.loadCurrentPreview?.call(file) ??
       _previews.loadPreview(file, priority: priority, isNeeded: isNeeded);
+
+  Future<void> _loadMetadata(CameraFile file, int generation) async {
+    final metadata = await _metadataLoader.load(
+      file,
+      isNeeded: () =>
+          mounted &&
+          generation == _metadataGeneration &&
+          _currentFile.id == file.id,
+    );
+    if (!mounted ||
+        generation != _metadataGeneration ||
+        _currentFile.id != file.id) {
+      return;
+    }
+    if (identical(metadata, _metadata)) return;
+    setState(() => _metadata = metadata);
+  }
+
+  void _openDetails() {
+    if (_entries.isEmpty || _detailsOpen) return;
+    setState(() => _detailsOpen = true);
+  }
+
+  void _closeDetails() {
+    if (!_detailsOpen) return;
+    setState(() => _detailsOpen = false);
+  }
+
+  String? _savedPathFor(CameraFile file) {
+    final status = _downloadStatus(file);
+    if (!status.isSaved) return null;
+    final path = status.path?.trim();
+    return path == null || path.isEmpty ? null : path;
+  }
+
+  PhotoDetailsData _detailsData(CameraFile file) {
+    final status = _downloadStatus(file);
+    final saveState = switch (status.phase) {
+      PreviewDownloadPhase.idle => PhotoDetailsSaveState.idle,
+      PreviewDownloadPhase.queued => PhotoDetailsSaveState.queued,
+      PreviewDownloadPhase.transferring => PhotoDetailsSaveState.saving,
+      PreviewDownloadPhase.saved => PhotoDetailsSaveState.saved,
+      PreviewDownloadPhase.failed => PhotoDetailsSaveState.failed,
+    };
+    return PhotoDetailsData(
+      file: file,
+      metadata: _metadata,
+      saveState: saveState,
+      saveError: saveState == PhotoDetailsSaveState.failed
+          ? status.error
+          : null,
+      savedPath: status.isSaved ? _savedPathFor(file) : null,
+    );
+  }
+
+  void _onInfoPointerDown(PointerDownEvent event) {
+    _infoSwipeStart = event.position;
+  }
+
+  void _onInfoPointerUp(PointerUpEvent event) {
+    final start = _infoSwipeStart;
+    _infoSwipeStart = null;
+    if (start == null) return;
+    final delta = event.position - start;
+    if (delta.dy <= -48 && delta.dy.abs() > delta.dx.abs()) {
+      _openDetails();
+    }
+  }
+
+  void _onInfoPointerCancel(PointerCancelEvent event) {
+    _infoSwipeStart = null;
+  }
 
   void _storePreview(CameraFile file, PreviewImage preview) {
     _previewCache.remove(file.id);
@@ -427,6 +678,16 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
     _loadPreview(_currentEntry.representative);
   }
 
+  void _selectFromFilmstrip(int index) {
+    if (index < 0 || index >= _entries.length || index == _currentIndex) {
+      return;
+    }
+    _zoom.value = Matrix4.identity();
+    _currentIndex = index;
+    if (_pageController.hasClients) _pageController.jumpToPage(index);
+    _loadPreview(_currentEntry.representative);
+  }
+
   void _goTo(int index) {
     if (_zoomed || index < 0 || index >= _entries.length) return;
     _pageController.animateToPage(
@@ -480,11 +741,8 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
   }
 
   Widget _image(CameraFile file, {PreviewImage? preview}) {
-    final state = _saveStates[file.id];
-    final saved = state?.path;
-    if (_isViewable(file) &&
-        state?.status == _SaveStatus.saved &&
-        saved != null) {
+    final saved = _savedPathFor(file);
+    if (_isViewable(file) && saved != null) {
       return _SavedOriginal(
         key: ValueKey(file.id),
         path: saved,
@@ -528,7 +786,12 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
       semanticLabel: '${file.name} $label',
       frameBuilder: (context, child, frame, _) {
         if (frame == null && widget.thumbnails.stateFor(file).bytes != null) {
-          return thumbnail;
+          return Semantics(
+            container: true,
+            image: true,
+            label: '${file.name} $label',
+            child: ExcludeSemantics(child: thumbnail),
+          );
         }
         if (frame != null && report != null) {
           WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -544,6 +807,7 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
           if (mounted && identical(_previewFor(file), preview)) {
             setState(() => _forgetPreview(file));
             widget.thumbnails.loadForPreview(file);
+            _syncHistogram();
           }
         });
         return thumbnail;
@@ -555,69 +819,109 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
       file.format == CameraFileFormat.jpeg ||
       file.format == CameraFileFormat.png;
 
-  bool _hasViewableMember(List<CameraFile> members) => members.any(_isViewable);
+  String _downloadKey(CameraFile file) => previewDownloadFileKey(
+    cameraId: widget.controller.cameraId ?? '',
+    file: file,
+  );
 
-  Future<void> _saveOriginal(List<CameraFile> members) async {
-    if (members.any(
-      (file) => _saveStates[file.id]?.status == _SaveStatus.saving,
-    )) {
-      return;
-    }
-    for (final file in members) {
-      (_saveStates[file.id] ??= _MemberSaveState())
-        ..status = _SaveStatus.saving
-        ..error = null;
-    }
-    setState(() {});
-    try {
-      final selection = widget.controller.selection;
-      final result = await widget.onImport!(members);
-      selection.removeImported(
-        members.where(
-          (file) =>
-              result.completed.containsKey(file.id) ||
-              (result.queued.contains(file.id) &&
-                  !result.failed.containsKey(file.id)),
-        ),
-      );
-      if (!mounted) return;
-      _applyImportResult(members, result);
-    } catch (error) {
-      if (!mounted) return;
-      for (final file in members) {
-        (_saveStates[file.id] ??= _MemberSaveState())
-          ..status = _SaveStatus.failed
-          ..path = null
-          ..error = '$error';
-      }
-    }
-    setState(() {});
+  bool _isConnected() => widget.isConnected?.call() ?? !widget.isDemo;
+
+  PreviewDownloadStatus _downloadStatus(CameraFile file) {
+    final key = _downloadKey(file);
+    final local = _localStates[key];
+    final localFailed = local?.phase == _LocalDownloadPhase.failed;
+    return resolvePreviewDownloadStatus(
+      file: file,
+      cameraId: widget.controller.cameraId ?? '',
+      jobs: _importedJobs,
+      connected: _isConnected(),
+      pending: _pending.contains(key),
+      localQueued: local?.phase == _LocalDownloadPhase.queued,
+      localSavedPath: local?.phase == _LocalDownloadPhase.saved
+          ? local?.path
+          : null,
+      localError: localFailed ? local?.error ?? '导入失败' : null,
+      localUnverified: localFailed && (local?.unverified ?? false),
+    );
   }
 
-  void _applyImportResult(
-    List<CameraFile> members,
+  bool _canActOnFailure(PreviewDownloadStatus status) {
+    final hasJobAction = status.job != null && widget.onRetryDownload != null;
+    if (status.unverified) {
+      return hasJobAction || (status.connected && widget.onImport != null);
+    }
+    return status.canRetry && (hasJobAction || widget.onImport != null);
+  }
+
+  bool _canDownloadCurrent(CameraFile file, PreviewDownloadStatus status) {
+    if (status.isActive || status.isSaved) return false;
+    if (_pending.contains(_downloadKey(file))) return false;
+    if (status.phase == PreviewDownloadPhase.idle) {
+      return status.canStart && widget.onImport != null;
+    }
+    return status.phase == PreviewDownloadPhase.failed &&
+        _canActOnFailure(status);
+  }
+
+  Future<void> _downloadCurrent() async {
+    if (_entries.isEmpty ||
+        (widget.onImport == null && widget.onRetryDownload == null)) {
+      return;
+    }
+    final file = _currentFile;
+    final status = _downloadStatus(file);
+    if (!_canDownloadCurrent(file, status)) return;
+    final key = _downloadKey(file);
+    if (_pending.contains(key)) return;
+    setState(() {
+      _pending.add(key);
+      _localStates.remove(key);
+    });
+    try {
+      final result =
+          status.phase == PreviewDownloadPhase.failed &&
+              status.job != null &&
+              widget.onRetryDownload != null
+          ? await widget.onRetryDownload!(file, status.job!)
+          : await widget.onImport!([file]);
+      if (!mounted) return;
+      setState(() {
+        _pending.remove(key);
+        final next = _localStateFor(file, result);
+        if (next == null) {
+          _localStates.remove(key);
+        } else {
+          _localStates[key] = next;
+        }
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _pending.remove(key);
+        _localStates[key] = _LocalDownloadState.failed('$error');
+      });
+    } finally {
+      _pending.remove(key);
+    }
+  }
+
+  _LocalDownloadState? _localStateFor(
+    CameraFile file,
     PreviewImportResult result,
   ) {
-    for (final file in members) {
-      final state = _saveStates[file.id] ??= _MemberSaveState();
-      if (result.completed.containsKey(file.id)) {
-        state
-          ..status = _SaveStatus.saved
-          ..path = result.completed[file.id]
-          ..error = null;
-      } else if (result.failed.containsKey(file.id)) {
-        state
-          ..status = _SaveStatus.failed
-          ..path = null
-          ..error = result.failed[file.id];
-      } else if (result.queued.contains(file.id)) {
-        state
-          ..status = _SaveStatus.queued
-          ..error = null;
-      } else {
-        state.status = _SaveStatus.idle;
-      }
+    final path = result.completed[file.id];
+    if (path != null) return _LocalDownloadState.saved(path);
+    final failure = result.failed[file.id];
+    if (failure != null) {
+      return _LocalDownloadState.failed(
+        failure,
+        unverified: result.unverified.contains(file.id),
+      );
     }
+    if (result.queued.contains(file.id)) {
+      return const _LocalDownloadState.queued();
+    }
+    return null;
   }
 
   String _qualityLabel(CameraFile file) {
@@ -645,34 +949,16 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
   String _sizeLabel(int byteLength) =>
       '${(byteLength / (1024 * 1024)).toStringAsFixed(1)} MB';
 
-  int _totalBytes(List<CameraFile> members) =>
-      members.fold(0, (sum, file) => sum + file.byteLength);
+  Iterable<TransferJob> get _importedJobs =>
+      widget.importedJobs?.call() ??
+      _previews.jobs?.call() ??
+      const <TransferJob>[];
 
-  bool _isSaving(List<CameraFile> members) =>
-      members.any((file) => _saveStates[file.id]?.status == _SaveStatus.saving);
-
-  String _saveStatusLabel(CameraFile file) {
-    final state = _saveStates[file.id];
-    if (state == null || state.status == _SaveStatus.idle) return '';
-    return switch (state.status) {
-      _SaveStatus.saving => '正在传输原片…',
-      _SaveStatus.saved => '已保存原片',
-      _SaveStatus.queued => '已加入导入队列 · 继续传输中',
-      _SaveStatus.failed => '导入失败：${state.error ?? '未知错误'}',
-      _SaveStatus.idle => '',
-    };
-  }
-
-  String _memberStatusSuffix(CameraFile file) {
-    final state = _saveStates[file.id];
-    if (state == null || state.status == _SaveStatus.idle) return '';
-    return switch (state.status) {
-      _SaveStatus.saving => ' · 传输中',
-      _SaveStatus.saved => ' · 已保存',
-      _SaveStatus.queued => ' · 排队中',
-      _SaveStatus.failed => ' · 失败',
-      _SaveStatus.idle => '',
-    };
+  bool _entryIsSaved(GalleryEntry entry) {
+    for (final member in entry.members) {
+      if (_downloadStatus(member).isSaved) return true;
+    }
+    return false;
   }
 
   Widget _page(int index) {
@@ -716,40 +1002,8 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
   Widget _viewer(BuildContext context, BoxConstraints constraints) {
     final hasPreviousDate = _dateTarget(previous: true) != null;
     final hasNextDate = _dateTarget(previous: false) != null;
-    return Stack(
-      children: [
-        Positioned.fill(
-          child: GestureDetector(
-            behavior: HitTestBehavior.translucent,
-            onVerticalDragEnd: _zoomed ? null : _onVerticalDragEnd,
-            child: PageView.builder(
-              controller: _pageController,
-              physics: _zoomed
-                  ? const NeverScrollableScrollPhysics()
-                  : const ClampingScrollPhysics(),
-              itemCount: _entries.length,
-              onPageChanged: _onPageChanged,
-              itemBuilder: (context, index) => _page(index),
-            ),
-          ),
-        ),
-        Align(
-          alignment: Alignment.topCenter,
-          child: IgnorePointer(
-            child: Container(
-              margin: const EdgeInsets.only(top: 8),
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-              decoration: BoxDecoration(
-                color: Colors.black45,
-                borderRadius: BorderRadius.circular(14),
-              ),
-              child: Text(
-                '${_currentIndex + 1} / ${_entries.length}',
-                style: const TextStyle(color: Colors.white, fontSize: 12),
-              ),
-            ),
-          ),
-        ),
+    return PhotoPreviewCanvas(
+      overlay: [
         if (!_zoomed && _currentIndex > 0) _edgeButton(previous: true),
         if (!_zoomed && _currentIndex < _entries.length - 1)
           _edgeButton(previous: false),
@@ -773,22 +1027,37 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
               ),
             ),
           ),
-        Positioned(
-          right: 13,
-          bottom: 13,
-          child: IconButton(
-            tooltip: _zoomed ? '缩小查看' : '放大查看',
-            onPressed: () => _toggleZoom(constraints.biggest),
-            style: IconButton.styleFrom(
-              minimumSize: const Size.square(48),
-              backgroundColor: Colors.black45,
-              foregroundColor: Colors.white,
-              side: const BorderSide(color: Colors.white30),
+        Align(
+          alignment: Alignment.bottomRight,
+          child: Padding(
+            padding: const EdgeInsets.all(13),
+            child: IconButton(
+              tooltip: _zoomed ? '缩小查看' : '放大查看',
+              onPressed: () => _toggleZoom(constraints.biggest),
+              style: IconButton.styleFrom(
+                minimumSize: const Size.square(48),
+                backgroundColor: Colors.black45,
+                foregroundColor: Colors.white,
+                side: const BorderSide(color: Colors.white30),
+              ),
+              icon: Icon(_zoomed ? Icons.zoom_out : Icons.zoom_in),
             ),
-            icon: Icon(_zoomed ? Icons.zoom_out : Icons.zoom_in),
           ),
         ),
       ],
+      child: GestureDetector(
+        behavior: HitTestBehavior.translucent,
+        onVerticalDragEnd: _zoomed ? null : _onVerticalDragEnd,
+        child: PageView.builder(
+          controller: _pageController,
+          physics: _zoomed
+              ? const NeverScrollableScrollPhysics()
+              : const ClampingScrollPhysics(),
+          itemCount: _entries.length,
+          onPageChanged: _onPageChanged,
+          itemBuilder: (context, index) => _page(index),
+        ),
+      ),
     );
   }
 
@@ -806,167 +1075,235 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
     );
   }
 
+  Widget _downloadAction(BuildContext context) {
+    if (_entries.isEmpty) return const SizedBox.shrink();
+    final file = _currentFile;
+    final status = _downloadStatus(file);
+    final busy = _pending.contains(_downloadKey(file)) || status.isActive;
+    final enabled = !busy && _canDownloadCurrent(file, status);
+    final Widget icon;
+    if (busy) {
+      icon = Icon(
+        status.phase == PreviewDownloadPhase.queued
+            ? Icons.schedule
+            : Icons.sync,
+      );
+    } else if (status.isSaved) {
+      icon = const Icon(Icons.download_done);
+    } else if (status.phase == PreviewDownloadPhase.failed) {
+      icon = Icon(status.unverified ? Icons.verified_outlined : Icons.refresh);
+    } else {
+      icon = const Icon(Icons.download_outlined);
+    }
+    return IconButton(
+      key: photoPreviewDownloadKey,
+      tooltip: status.actionTooltip,
+      onPressed: enabled ? _downloadCurrent : null,
+      icon: icon,
+    );
+  }
+
   Widget _infoPanel(CameraFile file, List<CameraFile> members) {
-    final colors = Theme.of(context).colorScheme;
-    return AnimatedBuilder(
-      animation: widget.thumbnails,
-      builder: (context, _) => Container(
-        color: colors.surface,
-        padding: const EdgeInsets.fromLTRB(18, 14, 18, 12),
-        child: SafeArea(
-          top: false,
-          child: SingleChildScrollView(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  file.name,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context).textTheme.titleMedium
-                      ?.copyWith(color: colors.onSurface),
+    return PhotoPreviewInfoPanel(
+      key: photoPreviewInfoPanelKey,
+      child: AnimatedBuilder(
+        animation: widget.thumbnails,
+        builder: (context, _) {
+          final theme = Theme.of(context);
+          final scheme = theme.colorScheme;
+          final mutedStyle = theme.textTheme.bodySmall?.copyWith(
+            color: scheme.onSurfaceVariant,
+          );
+          final status = _downloadStatus(file);
+          final connected = _isConnected();
+          final key = _downloadKey(file);
+          final failed = status.phase == PreviewDownloadPhase.failed;
+          final retryEnabled =
+              failed && !_pending.contains(key) && _canActOnFailure(status);
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Listener(
+                onPointerDown: _onInfoPointerDown,
+                onPointerUp: _onInfoPointerUp,
+                onPointerCancel: _onInfoPointerCancel,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    PhotoPreviewMetadata(
+                      fileName: file.name,
+                      position: _currentIndex + 1,
+                      total: _entries.length,
+                      captureTime: photoPreviewCaptureTimeLabel(file),
+                      format: cameraFormatLabel(file.format),
+                      size: _sizeLabel(file.byteLength),
+                      previewSource: _qualityLabel(file),
+                    ),
+                    if (_metadata?.exposureSummaryLabels.isNotEmpty ?? false)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 4),
+                        child: PhotoExposureSummary(
+                          key: photoExposureSummaryKey,
+                          metadata: _metadata,
+                          onTap: _openDetails,
+                        ),
+                      ),
+                  ],
                 ),
+              ),
+              if (members.length > 1) ...[
+                const SizedBox(height: 12),
+                PhotoPreviewFormatTabs(
+                  members: members,
+                  current: file,
+                  onSelected: _loadPreview,
+                ),
+              ],
+              if (widget.controller.histogramVisible &&
+                  _histogram != null &&
+                  _histogramSource != null) ...[
+                const SizedBox(height: 12),
+                PreviewHistogramSection(
+                  key: previewHistogramSectionKey,
+                  histogram: _histogram!,
+                  source: _histogramSource!,
+                ),
+              ],
+              const SizedBox(height: 10),
+              Text(
+                status.statusLabel,
+                key: photoPreviewDownloadStatusKey,
+                style: mutedStyle?.copyWith(
+                  color: failed ? scheme.error : scheme.onSurfaceVariant,
+                ),
+              ),
+              if (_savedPathFor(file) case final savedPath?) ...[
                 const SizedBox(height: 4),
                 Text(
-                  '${cameraDateKey(file) ?? '未知日期'} · ${cameraFormatLabel(file.format)} · ${_sizeLabel(file.byteLength)}',
-                  style: Theme.of(context).textTheme.bodySmall,
+                  '保存位置：$savedPath',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: mutedStyle,
                 ),
-                const SizedBox(height: 8),
-                Text(_qualityLabel(file)),
-                if (_saveStatusLabel(file).isNotEmpty) ...[
-                  const SizedBox(height: 8),
-                  Text(
-                    _saveStatusLabel(file),
-                    style: Theme.of(context).textTheme.bodySmall,
-                  ),
-                ],
-                if (members.length > 1) ...[
-                  const SizedBox(height: 12),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: [
-                      for (final member in members)
-                        OutlinedButton(
-                          style: OutlinedButton.styleFrom(
-                            minimumSize: const Size(48, 48),
-                            alignment: Alignment.centerLeft,
-                            disabledForegroundColor: colors.primary,
-                            backgroundColor: member.id == file.id
-                                ? colors.surfaceContainerHighest
-                                : null,
-                            side: BorderSide(
-                              color: member.id == file.id
-                                  ? colors.primary
-                                  : colors.outline,
-                            ),
-                          ),
-                          onPressed: member.id == file.id
-                              ? null
-                              : () => _loadPreview(member),
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                member.name,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                              Text(
-                                '${cameraFormatLabel(member.format)} · ${_sizeLabel(member.byteLength)}${_memberStatusSuffix(member)}',
-                                style: Theme.of(context).textTheme.bodySmall,
-                              ),
-                              if (_saveStates[member.id]?.path != null)
-                                Text(
-                                  '保存位置：${_saveStates[member.id]!.path}',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: Theme.of(context).textTheme.bodySmall,
-                                ),
-                            ],
-                          ),
-                        ),
-                    ],
-                  ),
-                ],
-                if (widget.controller.persistenceError != null)
-                  TextButton(
-                    onPressed: widget.controller.preferences.retry,
+              ],
+              if (failed) ...[
+                const SizedBox(height: 4),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: TextButton.icon(
+                    key: photoPreviewRetryKey,
+                    onPressed: retryEnabled ? _downloadCurrent : null,
                     style: TextButton.styleFrom(
                       minimumSize: const Size(48, 48),
                     ),
-                    child: const Text('显示设置保存失败，点击重试'),
-                  ),
-                if (widget.onImport != null) ...[
-                  const SizedBox(height: 12),
-                  Text(
-                    '将保存 ${members.length} 个文件 · 合计 ${_sizeLabel(_totalBytes(members))}',
-                    style: Theme.of(context).textTheme.bodySmall,
-                  ),
-                  const SizedBox(height: 8),
-                  FilledButton.icon(
-                    onPressed: _isSaving(members)
-                        ? null
-                        : () => _saveOriginal(members),
-                    icon: _isSaving(members)
-                        ? const SizedBox(
-                            width: 18,
-                            height: 18,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Icon(Icons.file_download_outlined),
-                    label: Text(
-                      _isSaving(members)
-                          ? '正在传输原片…'
-                          : _hasViewableMember(members)
-                          ? '查看并保存原图'
-                          : '导入此 ${cameraFormatLabel(file.format)} 文件',
+                    icon: Icon(
+                      status.unverified
+                          ? Icons.verified_outlined
+                          : Icons.refresh,
+                      size: 18,
                     ),
+                    label: Text(status.unverified ? '重新核验' : '重试下载'),
                   ),
-                  if (members.length > 1)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 8),
-                      child: Text(
-                        '将保存 ${members.length} 个文件，先完成可查看的 JPEG/PNG，RAW 继续在队列传输。',
-                        style: Theme.of(context).textTheme.bodySmall,
-                      ),
-                    ),
-                ],
-                const SizedBox(height: 8),
-                Text(
-                  widget.isDemo ? '未连接相机，无法导入原片。' : '只有选择导入时才传输原片。',
-                  style: Theme.of(context).textTheme.bodySmall,
                 ),
               ],
-            ),
-          ),
-        ),
+              if (widget.controller.persistenceError != null)
+                TextButton(
+                  onPressed: widget.controller.preferences.retry,
+                  style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
+                  child: const Text('显示设置保存失败，点击重试'),
+                ),
+              const SizedBox(height: 8),
+              Text(
+                !connected ? '未连接相机，无法导入原片。' : '仅下载当前显示的原片，不会更改批量选择。',
+                style: mutedStyle,
+              ),
+            ],
+          );
+        },
       ),
     );
   }
 
   Widget _body(BuildContext context, BoxConstraints constraints) {
     if (_entries.isEmpty) {
-      return const Center(
-        child: Text('没有符合筛选条件的文件', style: TextStyle(color: Colors.white)),
+      return const PhotoPreviewCanvas(
+        child: Center(
+          child: Text('没有符合筛选条件的文件', style: TextStyle(color: Colors.white)),
+        ),
       );
     }
-    final wide =
-        constraints.maxWidth > constraints.maxHeight &&
-        constraints.maxWidth >= 600;
-    return Flex(
-      direction: wide ? Axis.horizontal : Axis.vertical,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
+    final landscape = isPhotoPreviewLandscape(constraints);
+    final file = _currentFile;
+    final base = PhotoPreviewLayout(
+      canvas: LayoutBuilder(builder: _viewer),
+      filmstrip: widget.controller.filmstripVisible
+          ? PhotoPreviewFilmstrip(
+              entries: _entries,
+              currentIndex: _currentIndex,
+              size: widget.controller.filmstripSize,
+              landscape: landscape,
+              thumbnails: widget.thumbnails,
+              selectionFor: widget.controller.selectionFor,
+              isSaved: _entryIsSaved,
+              onSelected: _selectFromFilmstrip,
+            )
+          : null,
+      panel: _detailsOpen && landscape
+          ? _detailsPanel(
+              file,
+              borderRadius: const BorderRadius.horizontal(
+                left: Radius.circular(16),
+              ),
+            )
+          : _infoPanel(file, _currentEntry.members),
+    );
+    if (!_detailsOpen || landscape) return base;
+    return Stack(
+      fit: StackFit.expand,
       children: [
-        Expanded(child: LayoutBuilder(builder: _viewer)),
-        ConstrainedBox(
-          constraints: wide
-              ? BoxConstraints.tightFor(width: constraints.maxWidth * .4)
-              : BoxConstraints(maxHeight: constraints.maxHeight * .45),
-          child: _infoPanel(_currentFile, _currentEntry.members),
+        ExcludeSemantics(
+          excluding: true,
+          child: IgnorePointer(ignoring: true, child: base),
+        ),
+        Positioned.fill(
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: _closeDetails,
+            child: const ColoredBox(color: Colors.black54),
+          ),
+        ),
+        Align(
+          alignment: Alignment.bottomCenter,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxWidth: constraints.maxWidth,
+              maxHeight: constraints.maxHeight * .88,
+            ),
+            child: Listener(
+              behavior: HitTestBehavior.opaque,
+              child: _detailsPanel(
+                file,
+                borderRadius: const BorderRadius.vertical(
+                  top: Radius.circular(22),
+                ),
+              ),
+            ),
+          ),
         ),
       ],
+    );
+  }
+
+  Widget _detailsPanel(
+    CameraFile file, {
+    required BorderRadiusGeometry borderRadius,
+  }) {
+    return PhotoDetailsPanel(
+      data: _detailsData(file),
+      borderRadius: borderRadius,
+      onClose: _closeDetails,
     );
   }
 
@@ -975,38 +1312,73 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
     final title = _entries.isEmpty || !_currentEntry.isPhotoEntry
         ? '文件预览'
         : _currentFile.name.replaceFirst(RegExp(r'\.[^.]+$'), '');
-    return Scaffold(
-      backgroundColor: _viewerBackground,
-      appBar: AppBar(
-        backgroundColor: _viewerBackground,
-        foregroundColor: Colors.white,
-        title: Text(title, overflow: TextOverflow.ellipsis),
-        actions: [
-          GalleryOverflowMenu(
-            controller: widget.controller,
-            isDemo: widget.isDemo,
-          ),
-        ],
-      ),
-      body: SafeArea(
-        top: false,
-        bottom: false,
-        child: LayoutBuilder(builder: _body),
-      ),
-      bottomNavigationBar: GallerySelectionSummary(
-        selection: widget.controller.selection,
-        entry: _entries.isEmpty ? null : _currentEntry,
+    return PopScope<void>(
+      canPop: !_detailsOpen,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && _detailsOpen) _closeDetails();
+      },
+      child: Scaffold(
+        backgroundColor: photoPreviewCanvasColor,
+        appBar: AppBar(
+          backgroundColor: photoPreviewCanvasColor,
+          foregroundColor: Colors.white,
+          title: Text(title, overflow: TextOverflow.ellipsis),
+          actions: [
+            _downloadAction(context),
+            IconButton(
+              key: photoPreviewDetailsButtonKey,
+              tooltip: '拍摄详情',
+              onPressed: _entries.isEmpty || _detailsOpen ? null : _openDetails,
+              icon: const Icon(Icons.info_outline),
+            ),
+            GalleryOverflowMenu(
+              controller: widget.controller,
+              isDemo: widget.isDemo,
+              showFilmstripSettings: true,
+            ),
+          ],
+        ),
+        body: SafeArea(
+          top: false,
+          bottom: false,
+          child: LayoutBuilder(builder: _body),
+        ),
+        bottomNavigationBar: GallerySelectionSummary(
+          selection: widget.controller.selection,
+          entry: _entries.isEmpty ? null : _currentEntry,
+        ),
       ),
     );
   }
 }
 
-enum _SaveStatus { idle, saving, queued, saved, failed }
+enum _LocalDownloadPhase { queued, saved, failed }
 
-final class _MemberSaveState {
-  _SaveStatus status = _SaveStatus.idle;
-  String? path;
-  String? error;
+final class _LocalDownloadState {
+  const _LocalDownloadState._({
+    required this.phase,
+    this.path,
+    this.error,
+    this.unverified = false,
+  });
+
+  const _LocalDownloadState.queued()
+    : this._(phase: _LocalDownloadPhase.queued);
+
+  const _LocalDownloadState.saved(String path)
+    : this._(phase: _LocalDownloadPhase.saved, path: path);
+
+  const _LocalDownloadState.failed(String error, {bool unverified = false})
+    : this._(
+        phase: _LocalDownloadPhase.failed,
+        error: error,
+        unverified: unverified,
+      );
+
+  final _LocalDownloadPhase phase;
+  final String? path;
+  final String? error;
+  final bool unverified;
 }
 
 class _SavedOriginal extends StatefulWidget {

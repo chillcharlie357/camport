@@ -9,6 +9,7 @@ import 'package:camport/domain/models/camera_file.dart';
 import 'package:camport/domain/models/camera_page.dart';
 import 'package:camport/domain/ports/camera_adapter.dart';
 import 'package:camport/features/gallery/gallery_controller.dart';
+import 'package:camport/features/gallery/photo_preview_layout.dart';
 import 'package:camport/features/gallery/photo_preview_screen.dart';
 import 'package:camport/features/gallery/preview_import_result.dart';
 import 'package:camport/features/gallery/preview_service.dart';
@@ -261,8 +262,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('同拍 RAW 内嵌预览'), findsOneWidget);
     expect(imports, isEmpty);
-    await tester.ensureVisible(find.text('查看并保存原图'));
-    await tester.tap(find.text('查看并保存原图'));
+    await tester.tap(find.byKey(photoPreviewDownloadKey));
     await tester.pumpAndSettle();
     expect(imports, [jpeg]);
     controller.replaceFiles([jpeg]);
@@ -389,9 +389,9 @@ void main() {
       await _showPreview(tester, harness);
       expect(harness.changes.last.id, 'jpeg');
 
-      final rawButton = find.widgetWithText(OutlinedButton, 'PAIR.ARW');
-      await tester.ensureVisible(rawButton);
-      await tester.tap(rawButton);
+      final rawTab = find.byKey(photoPreviewFormatTabKey('raw'));
+      await tester.ensureVisible(rawTab);
+      await tester.tap(rawTab);
       await tester.pumpAndSettle();
       expect(harness.changes.last.id, 'raw');
       expect(find.bySemanticsLabel('PAIR.ARW 压缩预览'), findsOneWidget);

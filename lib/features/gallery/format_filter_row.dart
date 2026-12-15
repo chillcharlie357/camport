@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../data/local/gallery_preferences.dart';
 import 'gallery_controller.dart';
 
 class GalleryOverflowMenu extends StatelessWidget {
@@ -8,12 +9,14 @@ class GalleryOverflowMenu extends StatelessWidget {
     this.allowReload = false,
     this.isDemo = true,
     this.onClearCache,
+    this.showFilmstripSettings = false,
     super.key,
   });
   final GalleryController controller;
   final bool allowReload;
   final bool isDemo;
   final Future<void> Function()? onClearCache;
+  final bool showFilmstripSettings;
 
   @override
   Widget build(BuildContext context) {
@@ -50,7 +53,10 @@ class GalleryOverflowMenu extends StatelessWidget {
             maxHeight: MediaQuery.sizeOf(context).height * .85,
             maxWidth: 560,
           ),
-          builder: (_) => GalleryDisplaySheet(controller: controller),
+          builder: (_) => GalleryDisplaySheet(
+            controller: controller,
+            showFilmstripSettings: showFilmstripSettings,
+          ),
         );
       },
       itemBuilder: (_) => [
@@ -75,8 +81,13 @@ class GalleryOverflowMenu extends StatelessWidget {
 
 /// Formats are intentionally presented only inside More → 筛选与显示.
 class GalleryDisplaySheet extends StatelessWidget {
-  const GalleryDisplaySheet({required this.controller, super.key});
+  const GalleryDisplaySheet({
+    required this.controller,
+    this.showFilmstripSettings = false,
+    super.key,
+  });
   final GalleryController controller;
+  final bool showFilmstripSettings;
 
   @override
   Widget build(BuildContext context) {
@@ -132,6 +143,83 @@ class GalleryDisplaySheet extends StatelessWidget {
                 subtitle: const Text('同名 RAW 与 JPG/JPEG/PNG 合为一项'),
                 value: controller.mergeRawJpeg,
                 onChanged: controller.setMergeRawJpeg,
+              ),
+              if (showFilmstripSettings) ...[
+                const Divider(),
+                SwitchListTile(
+                  key: const ValueKey('filmstrip-visible-switch'),
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 8),
+                  title: const Text('显示胶片带'),
+                  subtitle: const Text('在预览中快速切换相邻照片'),
+                  value: controller.filmstripVisible,
+                  onChanged: controller.setFilmstripVisible,
+                ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  child: Row(
+                    children: [
+                      const Expanded(child: Text('胶片带大小')),
+                      for (final option in const [
+                        (FilmstripSize.small, '小', 'filmstrip-size-small'),
+                        (FilmstripSize.medium, '中', 'filmstrip-size-medium'),
+                        (FilmstripSize.large, '大', 'filmstrip-size-large'),
+                      ])
+                        Padding(
+                          padding: const EdgeInsets.only(left: 8),
+                          child: OutlinedButton(
+                            key: ValueKey(option.$3),
+                            style: OutlinedButton.styleFrom(
+                              minimumSize: const Size(48, 48),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                              ),
+                            ),
+                            onPressed: controller.filmstripVisible
+                                ? () => controller.setFilmstripSize(option.$1)
+                                : null,
+                            child: Text(option.$2),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+                SwitchListTile(
+                  key: const ValueKey('histogram-visible-switch'),
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 8),
+                  title: const Text('显示预览直方图'),
+                  subtitle: const Text('基于当前预览图像，不代表 RAW 传感器数据'),
+                  value: controller.histogramVisible,
+                  onChanged: controller.setHistogramVisible,
+                ),
+                if (controller.persistenceError != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 4),
+                    child: TextButton(
+                      key: const ValueKey('filmstrip-retry-save'),
+                      onPressed: controller.preferences.retry,
+                      style: TextButton.styleFrom(
+                        minimumSize: const Size(48, 48),
+                      ),
+                      child: const Text('显示设置保存失败，点击重试'),
+                    ),
+                  ),
+              ],
+              const Divider(),
+              const Text('拍摄时间'),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final order in GalleryTimeOrder.values)
+                    ChoiceChip(
+                      label: Text(
+                        order == GalleryTimeOrder.newestFirst ? '最新优先' : '最早优先',
+                      ),
+                      selected: controller.timeOrder == order,
+                      onSelected: (_) => controller.setTimeOrder(order),
+                    ),
+                ],
               ),
               const Divider(),
               ListTile(

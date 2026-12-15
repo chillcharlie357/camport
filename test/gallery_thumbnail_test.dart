@@ -10,6 +10,7 @@ import 'package:camport/domain/models/camera_file.dart';
 import 'package:camport/domain/models/camera_page.dart';
 import 'package:camport/domain/models/transfer_progress.dart';
 import 'package:camport/domain/ports/raw_preview_source.dart';
+import 'package:camport/features/gallery/photo_preview_layout.dart';
 import 'package:camport/features/gallery/preview_import_result.dart';
 import 'package:image/image.dart' as img;
 
@@ -227,7 +228,11 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('preview-1')));
     await tester.pumpAndSettle();
     expect(find.text('缩略图预览 · 画质有限'), findsOneWidget);
-    expect(adapter.requests.length, before);
+    expect(adapter.requests.where((id) => id == '1'), hasLength(1));
+    expect(
+      adapter.requests.skip(before).every((id) => int.parse(id).isOdd),
+      isTrue,
+    );
     expect(adapter.originalRequests, 0);
     expect(tester.takeException(), isNull);
   });
@@ -240,7 +245,8 @@ void main() {
     final before = adapter.requests.length;
     await tester.tap(find.byKey(const ValueKey('preview-0')));
     await tester.pumpAndSettle();
-    expect(adapter.requests.length, before);
+    expect(adapter.requests.where((id) => id == '0'), hasLength(1));
+    expect(adapter.requests.skip(before).any((id) => id == '0'), isFalse);
     expect(find.text('缩略图预览'), findsOneWidget);
     expect(adapter.originalRequests, 0);
     expect(tester.takeException(), isNull);
@@ -252,10 +258,10 @@ void main() {
     await openGallery(tester, adapter: adapter);
     await tester.tap(find.byKey(const ValueKey('preview-raw')));
     await tester.pumpAndSettle();
-    await tester.tap(find.widgetWithText(OutlinedButton, 'DSC_1.ARW'));
+    await tester.tap(find.byKey(photoPreviewFormatTabKey('raw')));
     await tester.pumpAndSettle();
     expect(find.text('正在获取相机预览'), findsOneWidget);
-    await tester.tap(find.widgetWithText(OutlinedButton, 'DSC_1.JPG'));
+    await tester.tap(find.byKey(photoPreviewFormatTabKey('jpeg')));
     response.complete(
       RawPreview(
         bytes: img.encodeJpg(img.Image(width: 64, height: 48)),
@@ -312,7 +318,8 @@ void main() {
 
       expect(find.text('缩略图预览 · 画质有限'), findsOneWidget);
       expect(find.bySemanticsLabel('DSC_1.ARW 缩略图'), findsOneWidget);
-      expect(find.text('导入此 RAW 文件'), findsOneWidget);
+      expect(find.byKey(photoPreviewDownloadKey), findsOneWidget);
+      expect(find.byTooltip('下载当前格式'), findsOneWidget);
       expect(adapter.originalRequests, 0);
     },
   );
@@ -352,14 +359,14 @@ void main() {
       expect(find.text('相机未提供可用预览 · 可手动导入 RAW 原片'), findsOneWidget);
       expect(adapter.originalRequests, 0);
 
-      await tester.tap(find.text('导入此 RAW 文件'));
+      await tester.tap(find.byKey(photoPreviewDownloadKey));
       await tester.pumpAndSettle();
       expect(imports, ['raw']);
     },
   );
 
   testWidgets(
-    'merged card view-and-save imports the group and shows the saved JPEG',
+    'merged card download imports only the shown JPEG and opens it locally',
     (tester) async {
       final adapter = RawPreviewAdapter(paired: true);
       final imported = <String>[];
@@ -382,15 +389,18 @@ void main() {
       );
       await tester.tap(find.byKey(const ValueKey('preview-raw')));
       await tester.pumpAndSettle();
-      expect(find.text('查看并保存原图'), findsOneWidget);
-      await tester.tap(find.text('查看并保存原图'));
+      expect(find.byTooltip('下载当前格式'), findsOneWidget);
+      await tester.tap(find.byKey(photoPreviewDownloadKey));
       await tester.pumpAndSettle();
-      expect(imported, containsAll(['raw', 'jpeg']));
+      expect(imported, ['jpeg']);
       expect(
         find.byKey(const ValueKey('saved-original-image')),
         findsOneWidget,
       );
-      await expectPortrait(tester);
+      await expectPortrait(
+        tester,
+        within: find.byKey(const ValueKey('saved-original-image')),
+      );
     },
   );
 }

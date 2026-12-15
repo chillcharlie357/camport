@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:camport/domain/models/camera_file.dart';
 import 'package:camport/domain/models/camera_page.dart';
 import 'package:camport/domain/models/transfer_progress.dart';
+import 'package:camport/features/gallery/photo_preview_layout.dart';
 
 import 'gallery_screen_test.dart' show openGallery;
 import 'gallery_test.dart' show ListingAdapter;
@@ -120,24 +121,15 @@ void main() {
       // The merged card now has both members, but the open member stays RAW.
       expect(find.text('1 / 2'), findsOneWidget);
       expect(find.textContaining('· RAW ·'), findsOneWidget);
-      final jpgButton = tester.widget<OutlinedButton>(
-        find
-            .ancestor(
-              of: find.text('DSC_2.JPG'),
-              matching: find.byType(OutlinedButton),
-            )
-            .first,
+      final jpgTab = tester.widget<PhotoPreviewFormatTab>(
+        find.byKey(photoPreviewFormatTabKey('dsc_2-jpg')),
       );
-      final rawButton = tester.widget<OutlinedButton>(
-        find
-            .ancestor(
-              of: find.text('DSC_2.ARW'),
-              matching: find.byType(OutlinedButton),
-            )
-            .first,
+      final rawTab = tester.widget<PhotoPreviewFormatTab>(
+        find.byKey(photoPreviewFormatTabKey('dsc_2-arw')),
       );
-      expect(jpgButton.onPressed, isNotNull);
-      expect(rawButton.onPressed, isNull);
+      expect(jpgTab.onTap, isNotNull);
+      expect(rawTab.onTap, isNull);
+      expect(rawTab.selected, isTrue);
       expect(adapter.originalRequests, 0);
     },
   );
