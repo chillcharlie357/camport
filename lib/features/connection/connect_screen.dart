@@ -3,7 +3,6 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../../app/app_runtime.dart';
-import '../../app/app_theme.dart';
 import '../../data/sony/sony_discovery.dart';
 import '../../data/sony/sony_qr.dart';
 import '../../domain/models/camera_profile.dart';
@@ -23,6 +22,9 @@ class ConnectScreen extends StatefulWidget {
   const ConnectScreen({
     required this.runtime,
     this.scanOnOpen = false,
+    this.searchOnOpen = false,
+    this.manualOnOpen = false,
+    this.reconnectOnOpen,
     this.scanQr,
     super.key,
   });
@@ -31,6 +33,16 @@ class ConnectScreen extends StatefulWidget {
 
   /// Opens the QR scanner as soon as the screen appears.
   final bool scanOnOpen;
+
+  /// Starts discovery for an already-connected camera Wi-Fi as soon as the
+  /// screen appears.
+  final bool searchOnOpen;
+
+  /// Opens the manual address/port form when the screen appears.
+  final bool manualOnOpen;
+
+  /// Reconnects a saved camera immediately when the screen appears.
+  final CameraProfile? reconnectOnOpen;
 
   /// Replaces the platform scanner at the UI boundary in tests.
   final Future<CameraWifiCredential?> Function(BuildContext context)? scanQr;
@@ -43,9 +55,15 @@ enum _ConnectionStage { joiningWifi, searching, connecting }
 
 enum _ConnectionFailureKind { wifi, notFound, handshake, connection, identity }
 
+enum _ProgressFlow { qr, search, manual }
+
+enum _RetryAction { scanQr, search, manual, connectProfile, connectSaved }
+
 class _ConnectScreenState extends State<ConnectScreen> {
   final _hostController = TextEditingController();
   final _portController = TextEditingController(text: '15740');
+  final _manualController = ExpansibleController();
+  final _manualKey = GlobalKey();
   String? _hostError;
   String? _portError;
   String? _sessionError;
@@ -53,18 +71,24 @@ class _ConnectScreenState extends State<ConnectScreen> {
   int _operation = 0;
 
   bool _leaving = false;
+  _ProgressFlow _flow = _ProgressFlow.search;
   _ConnectionStage? _stage;
   _ConnectionFailureKind? _failureKind;
   CameraProfile? _retryProfile;
-  bool _savedRetry = false;
+  _RetryAction? _retryAction;
 
   AppRuntime get runtime => widget.runtime;
 
   @override
   void initState() {
     super.initState();
+    if (widget.manualOnOpen) _manualController.expand();
     if (widget.scanOnOpen) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _scanQr());
+    } else if (widget.reconnectOnOpen case final saved?) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _connectSaved(saved));
+    } else if (widget.searchOnOpen) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _search());
     }
   }
 
@@ -99,9 +123,44 @@ class _ConnectScreenState extends State<ConnectScreen> {
   @override
   void dispose() {
     _leave();
+    _manualController.dispose();
     _hostController.dispose();
     _portController.dispose();
     super.dispose();
+  }
+
+  void _hostChanged(String _) {
+    if (_hostError != null) setState(() => _hostError = null);
+  }
+
+  void _portChanged(String _) {
+    if (_portError != null) setState(() => _portError = null);
+  }
+
+  void _openManual() {
+    if (!_manualController.isExpanded) _manualController.expand();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final manualContext = _manualKey.currentContext;
+      if (!mounted || manualContext == null) return;
+      unawaited(
+        Scrollable.ensureVisible(
+          manualContext,
+          duration: const Duration(milliseconds: 200),
+          alignment: 0.1,
+        ),
+      );
+    });
+  }
+
+  void _applyRuntimeStage(CameraConnectionStage stage) {
+    if (!mounted) return;
+    final mapped = switch (stage) {
+      CameraConnectionStage.joiningWifi => _ConnectionStage.joiningWifi,
+      CameraConnectionStage.searching => _ConnectionStage.searching,
+      CameraConnectionStage.connecting ||
+      CameraConnectionStage.ready => _ConnectionStage.connecting,
+    };
+    if (_stage != mapped) setState(() => _stage = mapped);
   }
 
   bool _validate() {
@@ -120,7 +179,15 @@ class _ConnectScreenState extends State<ConnectScreen> {
   }
 
   Future<void> _submit() async {
-    if (_submitting || runtime.connecting || !_validate()) return;
+    if (_submitting ||
+        runtime.connecting ||
+        runtime.discovering ||
+        runtime.joiningWifi ||
+        runtime.connectionStage != null ||
+        !_validate()) {
+      return;
+    }
+    _flow = _ProgressFlow.manual;
     final endpoint = SonyCameraEndpoint.manual(
       _hostController.text.trim(),
       port: int.parse(_portController.text.trim()),
@@ -129,20 +196,29 @@ class _ConnectScreenState extends State<ConnectScreen> {
   }
 
   Future<void> _search() async {
-    if (_submitting || runtime.discovering || runtime.connecting) {
+    if (_submitting ||
+        runtime.discovering ||
+        runtime.connecting ||
+        runtime.joiningWifi ||
+        runtime.connectionStage != null) {
       return;
     }
     final operation = ++_operation;
+    _flow = _ProgressFlow.search;
     setState(() {
       _submitting = true;
-      _stage = _ConnectionStage.searching;
+      _stage = _ConnectionStage.joiningWifi;
       _failureKind = null;
       _retryProfile = null;
-      _savedRetry = false;
+      _retryAction = null;
       _sessionError = null;
     });
     try {
-      await runtime.search();
+      await runtime.search(
+        onStage: (stage) {
+          if (_current(operation)) _applyRuntimeStage(stage);
+        },
+      );
       if (!_current(operation)) return;
       if (runtime.error != null || runtime.endpoints.isEmpty) {
         setState(() {
@@ -150,6 +226,7 @@ class _ConnectScreenState extends State<ConnectScreen> {
           _failureKind = runtime.error is CameraWifiUnavailableException
               ? _ConnectionFailureKind.wifi
               : _ConnectionFailureKind.notFound;
+          _retryAction = _RetryAction.search;
           _sessionError = runtime.error?.toString();
         });
       } else if (runtime.endpoints.length == 1) {
@@ -165,6 +242,7 @@ class _ConnectScreenState extends State<ConnectScreen> {
           _failureKind = error is CameraWifiUnavailableException
               ? _ConnectionFailureKind.wifi
               : _ConnectionFailureKind.notFound;
+          _retryAction = _RetryAction.search;
           _sessionError = error.toString();
         });
       }
@@ -172,9 +250,7 @@ class _ConnectScreenState extends State<ConnectScreen> {
       if (_current(operation)) {
         setState(() {
           _submitting = false;
-          if (runtime.connected || _stage == _ConnectionStage.searching) {
-            _stage = null;
-          }
+          if (runtime.connected) _stage = null;
         });
       }
     }
@@ -191,7 +267,14 @@ class _ConnectScreenState extends State<ConnectScreen> {
       return;
     }
     final operation = ++_operation;
-    setState(() => _submitting = true);
+    _flow = _ProgressFlow.qr;
+    setState(() {
+      _submitting = true;
+      _failureKind = null;
+      _retryProfile = null;
+      _retryAction = null;
+      _sessionError = null;
+    });
     try {
       final credential =
           await (widget.scanQr?.call(context) ??
@@ -205,7 +288,7 @@ class _ConnectScreenState extends State<ConnectScreen> {
         _stage = _ConnectionStage.joiningWifi;
         _failureKind = null;
         _retryProfile = null;
-        _savedRetry = false;
+        _retryAction = null;
         _sessionError = null;
       });
       await runtime.connectFromQr(credential);
@@ -218,20 +301,28 @@ class _ConnectScreenState extends State<ConnectScreen> {
       }
     } catch (error) {
       if (_current(operation)) {
+        final kind = _classifyFailure(
+          error,
+          fallback: _ConnectionFailureKind.handshake,
+        );
+        final discovered = runtime.endpoints.length == 1
+            ? runtime.endpoints.single
+            : null;
         setState(() {
           _stage = null;
-          _failureKind =
-              error is CameraWifiUnavailableException ||
-                  runtime.failedConnectionStage ==
-                      CameraConnectionStage.joiningWifi
-              ? _ConnectionFailureKind.wifi
-              : runtime.failedConnectionStage == CameraConnectionStage.searching
-              ? _ConnectionFailureKind.notFound
-              : _ConnectionFailureKind.handshake;
-          if (_failureKind == _ConnectionFailureKind.handshake &&
-              runtime.endpoints.length == 1) {
-            _retryProfile = runtime.endpoints.single;
-          }
+          _failureKind = kind;
+          _retryProfile = kind == _ConnectionFailureKind.handshake
+              ? discovered
+              : null;
+          _retryAction = switch (kind) {
+            _ConnectionFailureKind.wifi ||
+            _ConnectionFailureKind.identity => _RetryAction.scanQr,
+            _ConnectionFailureKind.handshake when discovered != null =>
+              _RetryAction.connectProfile,
+            _ConnectionFailureKind.handshake ||
+            _ConnectionFailureKind.notFound ||
+            _ConnectionFailureKind.connection => _RetryAction.search,
+          };
           _sessionError = error.toString();
         });
       }
@@ -246,6 +337,7 @@ class _ConnectScreenState extends State<ConnectScreen> {
   }
 
   Future<void> _connectEndpoint(CameraProfile endpoint) async {
+    _flow = _ProgressFlow.search;
     await _connectProfile(endpoint, discovered: true);
   }
 
@@ -254,29 +346,50 @@ class _ConnectScreenState extends State<ConnectScreen> {
     bool alreadyBusy = false,
     bool discovered = false,
   }) async {
-    if ((!alreadyBusy && _submitting) || runtime.connecting) return;
+    if ((!alreadyBusy &&
+            (_submitting ||
+                runtime.discovering ||
+                runtime.joiningWifi ||
+                runtime.connectionStage != null)) ||
+        runtime.connecting) {
+      return;
+    }
     final operation = alreadyBusy ? _operation : ++_operation;
     if (!alreadyBusy) setState(() => _submitting = true);
     setState(() {
-      _stage = _ConnectionStage.connecting;
+      _stage = discovered
+          ? _ConnectionStage.connecting
+          : _ConnectionStage.joiningWifi;
       _failureKind = null;
       _retryProfile = profile;
-      _savedRetry = false;
+      _retryAction = null;
       _sessionError = null;
     });
     try {
-      await runtime.connectProfile(profile);
+      await runtime.connectProfile(
+        profile,
+        onStage: (stage) {
+          if (!_current(operation)) return;
+          if (discovered && stage == CameraConnectionStage.joiningWifi) return;
+          _applyRuntimeStage(stage);
+        },
+      );
       if (_current(operation)) _openGallery();
     } catch (error) {
       if (_current(operation)) {
+        final kind = _classifyFailure(
+          error,
+          fallback: discovered
+              ? _ConnectionFailureKind.handshake
+              : _ConnectionFailureKind.connection,
+        );
         setState(() {
           _stage = null;
-          _failureKind = error is CameraWifiUnavailableException
-              ? _ConnectionFailureKind.wifi
-              : discovered
-              ? _ConnectionFailureKind.handshake
-              : _ConnectionFailureKind.connection;
-          if (error is CameraWifiUnavailableException) _retryProfile = null;
+          _failureKind = kind;
+          _retryProfile = profile;
+          _retryAction = discovered
+              ? _RetryAction.connectProfile
+              : _RetryAction.manual;
           _sessionError = error.toString();
         });
       }
@@ -295,16 +408,18 @@ class _ConnectScreenState extends State<ConnectScreen> {
         runtime.connecting ||
         runtime.connectionStage != null ||
         runtime.discovering ||
-        runtime.joiningWifi) {
+        runtime.joiningWifi ||
+        (runtime.connected && runtime.profile?.id == saved.id)) {
       return;
     }
     final operation = ++_operation;
+    _flow = _ProgressFlow.search;
     setState(() {
       _submitting = true;
-      _stage = null;
+      _stage = _ConnectionStage.joiningWifi;
       _failureKind = null;
       _retryProfile = saved;
-      _savedRetry = true;
+      _retryAction = null;
       _sessionError = null;
     });
     try {
@@ -312,19 +427,18 @@ class _ConnectScreenState extends State<ConnectScreen> {
       if (_current(operation)) _openGallery();
     } catch (error) {
       if (_current(operation)) {
+        final kind = _classifyFailure(
+          error,
+          fallback: _ConnectionFailureKind.connection,
+        );
         setState(() {
           _stage = null;
-          _failureKind =
-              error is CameraCredentialUnavailableException ||
-                  error is CameraWifiUnavailableException ||
-                  runtime.failedConnectionStage ==
-                      CameraConnectionStage.joiningWifi
-              ? _ConnectionFailureKind.wifi
-              : error is CameraIdentityMismatchException
-              ? _ConnectionFailureKind.identity
-              : runtime.failedConnectionStage == CameraConnectionStage.searching
-              ? _ConnectionFailureKind.notFound
-              : _ConnectionFailureKind.connection;
+          _failureKind = kind;
+          _retryAction =
+              kind == _ConnectionFailureKind.wifi ||
+                  kind == _ConnectionFailureKind.identity
+              ? _RetryAction.scanQr
+              : _RetryAction.connectSaved;
           _sessionError = error.toString();
         });
       }
@@ -338,21 +452,67 @@ class _ConnectScreenState extends State<ConnectScreen> {
     }
   }
 
-  Future<void> _retryConnection() async {
-    final retryProfile =
-        runtime.failedConnectionStage == CameraConnectionStage.connecting &&
-            _failureKind == null
-        ? runtime.lastProfile
-        : _retryProfile;
-    if (_failureKind == _ConnectionFailureKind.wifi ||
-        _failureKind == _ConnectionFailureKind.identity) {
-      await _scanQr();
-    } else if (_savedRetry && _retryProfile != null) {
-      await _connectSaved(_retryProfile!);
-    } else if (retryProfile != null) {
-      await _connectProfile(retryProfile, discovered: true);
-    } else {
-      await _search();
+  _ConnectionFailureKind _classifyFailure(
+    Object error, {
+    required _ConnectionFailureKind fallback,
+  }) {
+    if (error is CameraIdentityMismatchException) {
+      return _ConnectionFailureKind.identity;
+    }
+    if (error is CameraCredentialUnavailableException ||
+        error is CameraWifiUnavailableException ||
+        runtime.failedConnectionStage == CameraConnectionStage.joiningWifi) {
+      return _ConnectionFailureKind.wifi;
+    }
+    if (runtime.failedConnectionStage == CameraConnectionStage.searching) {
+      return _ConnectionFailureKind.notFound;
+    }
+    return fallback;
+  }
+
+  _RetryAction _effectiveRetryAction(_ConnectionFailureKind kind) {
+    if (_retryAction case final action?) return action;
+    return switch (kind) {
+      _ConnectionFailureKind.wifi ||
+      _ConnectionFailureKind.identity => _RetryAction.scanQr,
+      _ConnectionFailureKind.notFound => _RetryAction.search,
+      _ConnectionFailureKind.handshake || _ConnectionFailureKind.connection =>
+        runtime.lastProfile != null
+            ? _RetryAction.connectSaved
+            : _RetryAction.search,
+    };
+  }
+
+  String _retryLabel(_RetryAction action) => switch (action) {
+    _RetryAction.scanQr => '重新扫码',
+    _RetryAction.search => '重新搜索',
+    _RetryAction.manual ||
+    _RetryAction.connectProfile ||
+    _RetryAction.connectSaved => '重试连接',
+  };
+
+  Future<void> _retryFailure(_ConnectionFailureKind kind) async {
+    switch (_effectiveRetryAction(kind)) {
+      case _RetryAction.scanQr:
+        await _scanQr();
+      case _RetryAction.search:
+        await _search();
+      case _RetryAction.manual:
+        await _submit();
+      case _RetryAction.connectProfile:
+        final profile = _retryProfile;
+        if (profile != null) {
+          await _connectProfile(profile, discovered: true);
+        } else {
+          await _search();
+        }
+      case _RetryAction.connectSaved:
+        final profile = _retryProfile ?? runtime.lastProfile;
+        if (profile != null) {
+          await _connectSaved(profile);
+        } else {
+          await _search();
+        }
     }
   }
 
@@ -362,6 +522,8 @@ class _ConnectScreenState extends State<ConnectScreen> {
       _submitting = false;
       _stage = null;
       _failureKind = null;
+      _retryProfile = null;
+      _retryAction = null;
       _sessionError = null;
     });
     try {
@@ -419,6 +581,7 @@ class _ConnectScreenState extends State<ConnectScreen> {
   }
 
   void _openGallery() {
+    if (!runtime.connected) return;
     final profile = runtime.profile;
     if (profile == null) return;
     final calendar = runtime.calendarController(profile.id);
@@ -483,96 +646,137 @@ class _ConnectScreenState extends State<ConnectScreen> {
             !runtime.connected &&
             runtime.connectionStage == null &&
             runtime.error is CameraWifiUnavailableException;
-        final reconnectFailure =
-            _failureKind == null &&
-            runtime.failedConnectionStage == CameraConnectionStage.connecting &&
-            runtime.error != null;
-        final failureKind = routeFailure
+        final failedStage =
+            !runtime.connected && runtime.connectionStage == null
+            ? runtime.failedConnectionStage
+            : null;
+        final runtimeFailure = routeFailure
             ? _ConnectionFailureKind.wifi
-            : reconnectFailure
-            ? _ConnectionFailureKind.connection
-            : _failureKind;
-        final failureMessage = routeFailure || reconnectFailure
-            ? runtime.error.toString()
-            : _sessionError;
+            : switch (failedStage) {
+                CameraConnectionStage.joiningWifi =>
+                  _ConnectionFailureKind.wifi,
+                CameraConnectionStage.searching =>
+                  _ConnectionFailureKind.notFound,
+                CameraConnectionStage.connecting ||
+                CameraConnectionStage.ready =>
+                  runtime.error is CameraIdentityMismatchException
+                      ? _ConnectionFailureKind.identity
+                      : _ConnectionFailureKind.connection,
+                null => null,
+              };
+        final failureKind = _failureKind ?? runtimeFailure;
+        final retryAction = failureKind == null
+            ? null
+            : _effectiveRetryAction(failureKind);
+        final failureMessage = _failureKind != null || runtimeFailure == null
+            ? _sessionError
+            : runtime.error?.toString();
+        final primaryChildren = <Widget>[
+          if (runtime.connected)
+            _StatusCard(
+              runtime: runtime,
+              onDisconnect: _disconnect,
+              onCancelConnection: _cancelConnection,
+              onOpenGallery: _openGallery,
+              onOpenQueue: _openQueue,
+            )
+          else if (visibleStage != null && !routeFailure)
+            _ConnectionProgressCard(
+              stage: visibleStage,
+              flow: _flow,
+              attempt: qrStage == null ? 1 : runtime.connectionAttempt,
+              onCancel: _cancelConnection,
+            )
+          else if (runtime.endpoints.length > 1)
+            _DiscoverySection(
+              runtime: runtime,
+              submitting: _submitting,
+              onSearch: _search,
+              onConnect: _connectEndpoint,
+            )
+          else if (failureKind != null)
+            _ConnectionFailureCard(
+              kind: failureKind,
+              message: failureMessage,
+              submitting: _submitting,
+              primaryLabel: retryAction == null
+                  ? '重试连接'
+                  : _retryLabel(retryAction),
+              onRetry: () => _retryFailure(failureKind),
+              onScan: _scanQr,
+              onManual: _openManual,
+              onOpenWifiSettings: runtime.background.openWifiSettings,
+            )
+          else
+            _ScanSection(submitting: busy, onScan: _scanQr, onSearch: _search),
+        ];
+        final secondaryChildren = <Widget>[
+          if (!runtime.connected && runtime.savedProfiles.isNotEmpty)
+            _SavedCamerasSection(
+              profiles: runtime.savedProfiles,
+              busy: busy,
+              onConnect: _connectSaved,
+              onForget: _forgetProfile,
+            ),
+          _ManualSection(
+            key: _manualKey,
+            manualController: _manualController,
+            hostController: _hostController,
+            portController: _portController,
+            hostError: _hostError,
+            portError: _portError,
+            submitting: busy,
+            onSubmit: _submit,
+            onHostChanged: _hostChanged,
+            onPortChanged: _portChanged,
+            onOpenWifiSettings: runtime.background.openWifiSettings,
+          ),
+        ];
         return Scaffold(
           appBar: AppBar(title: const Text('连接相机')),
           body: SafeArea(
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
-              child: Center(
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 560),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      if (runtime.connected)
-                        _StatusCard(
-                          runtime: runtime,
-                          onDisconnect: _disconnect,
-                          onCancelConnection: _cancelConnection,
-                          onOpenGallery: _openGallery,
-                          onOpenQueue: _openQueue,
-                        )
-                      else if (visibleStage != null && !routeFailure)
-                        _ConnectionProgressCard(
-                          stage: visibleStage,
-                          attempt: qrStage == null
-                              ? 1
-                              : runtime.connectionAttempt,
-                          onCancel: _cancelConnection,
-                        )
-                      else if (runtime.endpoints.length > 1)
-                        _DiscoverySection(
-                          runtime: runtime,
-                          submitting: _submitting,
-                          onSearch: _search,
-                          onConnect: _connectEndpoint,
-                        )
-                      else if (failureKind != null)
-                        _ConnectionFailureCard(
-                          kind: failureKind,
-                          message: failureMessage,
-                          submitting: _submitting,
-                          onRetry:
-                              routeFailure ||
-                                  failureKind == _ConnectionFailureKind.identity
-                              ? _scanQr
-                              : _retryConnection,
-                          onScan: _scanQr,
-                          onOpenWifiSettings:
-                              runtime.background.openWifiSettings,
-                        )
-                      else
-                        _ScanSection(
-                          submitting: busy,
-                          onScan: _scanQr,
-                          onSearch: _search,
-                        ),
-                      if (!runtime.connected &&
-                          runtime.savedProfiles.isNotEmpty) ...[
-                        const SizedBox(height: 20),
-                        _SavedCamerasSection(
-                          profiles: runtime.savedProfiles,
-                          busy: busy,
-                          onConnect: _connectSaved,
-                          onForget: _forgetProfile,
-                        ),
-                      ],
-                      const SizedBox(height: 20),
-                      _ManualSection(
-                        hostController: _hostController,
-                        portController: _portController,
-                        hostError: _hostError,
-                        portError: _portError,
-                        submitting: busy,
-                        onSubmit: _submit,
-                        onOpenWifiSettings: runtime.background.openWifiSettings,
-                      ),
-                    ],
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final wide = constraints.maxWidth >= 720;
+                final content = wide
+                    ? Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Expanded(
+                            flex: 5,
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: primaryChildren,
+                            ),
+                          ),
+                          const SizedBox(width: 28),
+                          Expanded(
+                            flex: 4,
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: secondaryChildren,
+                            ),
+                          ),
+                        ],
+                      )
+                    : Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          ...primaryChildren,
+                          const SizedBox(height: 20),
+                          ...secondaryChildren,
+                        ],
+                      );
+                return SingleChildScrollView(
+                  padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
+                  child: Center(
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(maxWidth: wide ? 1120 : 560),
+                      child: content,
+                    ),
                   ),
-                ),
-              ),
+                );
+              },
             ),
           ),
         );
@@ -594,14 +798,11 @@ class _ScanSection extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const Icon(
-          Icons.photo_camera_outlined,
-          size: 46,
-          color: AppTheme.accent,
-        ),
+        Icon(Icons.photo_camera_outlined, size: 46, color: colors.primary),
         const SizedBox(height: 22),
         Text('连接你的相机', style: Theme.of(context).textTheme.headlineSmall),
         const SizedBox(height: 6),
@@ -633,32 +834,45 @@ class _ScanSection extends StatelessWidget {
 class _ConnectionProgressCard extends StatelessWidget {
   const _ConnectionProgressCard({
     required this.stage,
+    required this.flow,
     required this.attempt,
     required this.onCancel,
   });
 
   final _ConnectionStage stage;
+  final _ProgressFlow flow;
   final int attempt;
   final VoidCallback onCancel;
 
   @override
   Widget build(BuildContext context) {
-    final activeStep = switch (stage) {
-      _ConnectionStage.joiningWifi => 1,
-      _ConnectionStage.searching => 2,
-      _ConnectionStage.connecting => 3,
+    final colors = Theme.of(context).colorScheme;
+    final steps = switch (flow) {
+      _ProgressFlow.qr => const ['读取二维码', '连接相机 Wi-Fi', '查找附近的相机', '读取相机信息'],
+      _ProgressFlow.search => const ['连接相机 Wi-Fi', '查找附近的相机', '读取相机信息'],
+      _ProgressFlow.manual => const ['等待相机网络', '读取相机信息'],
+    };
+    final activeStep = switch ((flow, stage)) {
+      (_ProgressFlow.qr, _ConnectionStage.joiningWifi) => 1,
+      (_ProgressFlow.qr, _ConnectionStage.searching) => 2,
+      (_ProgressFlow.qr, _ConnectionStage.connecting) => 3,
+      (_ProgressFlow.search, _ConnectionStage.joiningWifi) => 0,
+      (_ProgressFlow.search, _ConnectionStage.searching) => 1,
+      (_ProgressFlow.search, _ConnectionStage.connecting) => 2,
+      (_ProgressFlow.manual, _ConnectionStage.joiningWifi) => 0,
+      (_ProgressFlow.manual, _ConnectionStage.searching) => 0,
+      (_ProgressFlow.manual, _ConnectionStage.connecting) => 1,
     };
     final title = switch (stage) {
       _ConnectionStage.joiningWifi => '正在连接相机 Wi-Fi',
-      _ConnectionStage.searching => '正在查找相机',
-      _ConnectionStage.connecting => '正在连接相机',
+      _ConnectionStage.searching => '正在发现相机',
+      _ConnectionStage.connecting => '正在读取相机信息',
     };
     final subtitle = switch (stage) {
-      _ConnectionStage.joiningWifi => '等待系统完成网络连接',
-      _ConnectionStage.searching => '相机 Wi-Fi 已连接',
-      _ConnectionStage.connecting => '已找到相机，正在读取相机信息',
+      _ConnectionStage.joiningWifi => '等待相机网络就绪',
+      _ConnectionStage.searching => '正在查找附近的相机',
+      _ConnectionStage.connecting => '已连接相机网络，正在读取相机信息',
     };
-    const steps = ['读取二维码', '连接相机 Wi-Fi', '找到相机', '读取相机信息'];
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(20),
@@ -667,7 +881,7 @@ class _ConnectionProgressCard extends StatelessWidget {
           children: [
             Row(
               children: [
-                Icon(Icons.wifi, color: AppTheme.accent),
+                Icon(Icons.wifi, color: colors.primary),
                 const SizedBox(width: 12),
                 Expanded(
                   child: Column(
@@ -721,9 +935,8 @@ class _ProgressStep extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final color = complete || active
-        ? AppTheme.accent
-        : Theme.of(context).colorScheme.outlineVariant;
+    final colors = Theme.of(context).colorScheme;
+    final color = complete || active ? colors.primary : colors.outlineVariant;
     return SizedBox(
       height: last ? 42 : 58,
       child: Row(
@@ -789,16 +1002,20 @@ class _ConnectionFailureCard extends StatelessWidget {
     required this.kind,
     required this.message,
     required this.submitting,
+    required this.primaryLabel,
     required this.onRetry,
     required this.onScan,
+    required this.onManual,
     required this.onOpenWifiSettings,
   });
 
   final _ConnectionFailureKind kind;
   final String? message;
   final bool submitting;
+  final String primaryLabel;
   final VoidCallback onRetry;
   final VoidCallback onScan;
+  final VoidCallback onManual;
   final VoidCallback onOpenWifiSettings;
 
   @override
@@ -811,7 +1028,7 @@ class _ConnectionFailureCard extends StatelessWidget {
       _ConnectionFailureKind.identity => '相机身份不匹配',
     };
     final description = switch (kind) {
-      _ConnectionFailureKind.wifi => '请允许系统连接相机网络，再重新扫码。',
+      _ConnectionFailureKind.wifi => '请确认已允许系统连接相机 Wi-Fi，再重试或重新扫码。',
       _ConnectionFailureKind.notFound => '相机 Wi-Fi 已连接，但相机没有响应搜索。',
       _ConnectionFailureKind.handshake => '请让相机保持在“发送到智能手机”连接状态后重试。',
       _ConnectionFailureKind.connection => '请确认相机仍处于连接状态，然后重试。',
@@ -836,35 +1053,26 @@ class _ConnectionFailureCard extends StatelessWidget {
               height: 50,
               child: FilledButton(
                 onPressed: submitting ? null : onRetry,
-                child: Text(
-                  submitting
-                      ? '正在连接…'
-                      : kind == _ConnectionFailureKind.wifi
-                      ? '重新扫码'
-                      : kind == _ConnectionFailureKind.identity
-                      ? '重新扫码'
-                      : kind == _ConnectionFailureKind.handshake ||
-                            kind == _ConnectionFailureKind.connection
-                      ? '重试连接'
-                      : '重新搜索',
-                ),
+                child: Text(submitting ? '正在连接…' : primaryLabel),
               ),
             ),
             const SizedBox(height: 8),
-            Row(
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
               children: [
-                Expanded(
-                  child: OutlinedButton(
+                if (primaryLabel != '重新扫码')
+                  OutlinedButton(
                     onPressed: submitting ? null : onScan,
                     child: const Text('重新扫码'),
                   ),
+                OutlinedButton(
+                  onPressed: submitting ? null : onManual,
+                  child: const Text('手动输入地址'),
                 ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: OutlinedButton(
-                    onPressed: onOpenWifiSettings,
-                    child: const Text('Wi-Fi 设置'),
-                  ),
+                OutlinedButton(
+                  onPressed: onOpenWifiSettings,
+                  child: const Text('Wi-Fi 设置'),
                 ),
               ],
             ),
@@ -893,6 +1101,7 @@ class _StatusCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final profile = runtime.profile;
+    final colors = Theme.of(context).colorScheme;
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(18),
@@ -901,7 +1110,7 @@ class _StatusCard extends StatelessWidget {
           children: [
             Row(
               children: [
-                const Icon(Icons.photo_camera_outlined, color: AppTheme.accent),
+                Icon(Icons.photo_camera_outlined, color: colors.primary),
                 const SizedBox(width: 12),
                 Expanded(
                   child: Text(
@@ -965,14 +1174,15 @@ class _ConnectedBadge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
     return Semantics(
       label: '相机已连接',
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
         decoration: BoxDecoration(
-          color: AppTheme.raisedSurface,
+          color: colors.surfaceContainerHighest,
           borderRadius: BorderRadius.circular(100),
-          border: Border.all(color: AppTheme.line),
+          border: Border.all(color: colors.outline),
         ),
         child: Text('已连接', style: Theme.of(context).textTheme.labelSmall),
       ),
@@ -1085,27 +1295,35 @@ class _SavedCamerasSection extends StatelessWidget {
 
 class _ManualSection extends StatelessWidget {
   const _ManualSection({
+    required this.manualController,
     required this.hostController,
     required this.portController,
     required this.hostError,
     required this.portError,
     required this.submitting,
     required this.onSubmit,
+    required this.onHostChanged,
+    required this.onPortChanged,
     required this.onOpenWifiSettings,
+    super.key,
   });
 
+  final ExpansibleController manualController;
   final TextEditingController hostController;
   final TextEditingController portController;
   final String? hostError;
   final String? portError;
   final bool submitting;
   final VoidCallback onSubmit;
+  final ValueChanged<String> onHostChanged;
+  final ValueChanged<String> onPortChanged;
   final VoidCallback onOpenWifiSettings;
 
   @override
   Widget build(BuildContext context) {
     return ExpansionTile(
       key: const Key('manual-connection'),
+      controller: manualController,
       tilePadding: EdgeInsets.zero,
       title: const Text('其他连接方式'),
       childrenPadding: const EdgeInsets.only(bottom: 12),
@@ -1115,6 +1333,7 @@ class _ManualSection extends StatelessWidget {
           controller: hostController,
           keyboardType: TextInputType.url,
           autocorrect: false,
+          onChanged: onHostChanged,
           decoration: InputDecoration(
             labelText: '相机 IP 地址',
             hintText: '192.168.122.1',
@@ -1126,6 +1345,7 @@ class _ManualSection extends StatelessWidget {
           key: const Key('camera-port'),
           controller: portController,
           keyboardType: TextInputType.number,
+          onChanged: onPortChanged,
           decoration: InputDecoration(labelText: '端口', errorText: portError),
         ),
         const SizedBox(height: 10),

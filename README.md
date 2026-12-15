@@ -25,12 +25,28 @@ the first release.
 
 ### Connection
 
+- Home offers four visible entries: QR scan, search while already on the camera
+  Wi-Fi, manual LAN IPv4 address and port, and reconnect for a saved camera.
+- Manual address and port errors are corrected in place and reused by retry;
+  non-LAN addresses and ports outside 1–65535 are rejected before any network
+  work starts.
+- Connection progress shows the actual stage: waiting for the camera network,
+  discovering the camera, and reading camera information. Cancel invalidates the
+  in-flight attempt so a late result never opens the gallery; failures offer
+  retry or a fresh QR scan.
 - QR-code Wi-Fi provisioning for Sony `W1:` and standard `WIFI:` codes, joining
   the camera access point through Android's `WifiNetworkSpecifier`.
 - SSDP discovery limited to the local network; arbitrary address scanning is not
   performed.
 - Saved-camera reconnect from a credential store, with camera identity
   verification before a session or transfer queue is reused.
+- Disconnecting keeps the saved camera record and Wi-Fi credential. Forgetting a
+  camera requires confirmation and removes only that camera's connection record
+  and credential; imported originals and their completed queue jobs remain.
+- The app follows system light/dark mode with neutral surfaces; the single-photo
+  canvas stays black in both themes. Home and connection screens adapt between
+  portrait and landscape without losing entered address/port values or the
+  current connection stage.
 - PTP/IP command and event channels, including Sony Smartphone Connect
   contents-transfer negotiation.
 
@@ -85,6 +101,12 @@ calendar, gallery pagination, thumbnail, orientation, and compressed-preview
 paths have been verified on a real ZV-E10. Full hardware acceptance and
 performance baselines are still in progress, so CamPort does not yet claim
 broad model compatibility or benchmark superiority over other apps.
+
+The v4 home and camera-management flow is covered by widget and runtime tests
+plus a local mock PTP/IP camera (success, refused connection, timeout, identity
+mismatch, and re-entry after forgetting). Light/dark and portrait/landscape
+checks are automated; physical-device acceptance of the redesigned screens is
+still pending.
 
 Remote capture, live view, camera settings, USB/MTP import, and rating write-back
 are out of scope for the first release.

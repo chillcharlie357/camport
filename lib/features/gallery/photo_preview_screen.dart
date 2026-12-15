@@ -57,7 +57,7 @@ class PhotoPreviewScreen extends StatefulWidget {
 }
 
 class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
-  static const _viewerBackground = Color(0xFF15181B);
+  static const _viewerBackground = AppTheme.photoCanvas;
   static const int _previewWarnMs = 2500;
 
   late final PageController _pageController;
@@ -807,10 +807,11 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
   }
 
   Widget _infoPanel(CameraFile file, List<CameraFile> members) {
+    final colors = Theme.of(context).colorScheme;
     return AnimatedBuilder(
       animation: widget.thumbnails,
       builder: (context, _) => Container(
-        color: AppTheme.canvas,
+        color: colors.surface,
         padding: const EdgeInsets.fromLTRB(18, 14, 18, 12),
         child: SafeArea(
           top: false,
@@ -824,7 +825,7 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: Theme.of(context).textTheme.titleMedium
-                      ?.copyWith(color: AppTheme.text),
+                      ?.copyWith(color: colors.onSurface),
                 ),
                 const SizedBox(height: 4),
                 Text(
@@ -851,14 +852,14 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
                           style: OutlinedButton.styleFrom(
                             minimumSize: const Size(48, 48),
                             alignment: Alignment.centerLeft,
-                            disabledForegroundColor: AppTheme.accent,
+                            disabledForegroundColor: colors.primary,
                             backgroundColor: member.id == file.id
-                                ? AppTheme.raisedSurface
+                                ? colors.surfaceContainerHighest
                                 : null,
                             side: BorderSide(
                               color: member.id == file.id
-                                  ? AppTheme.accent
-                                  : AppTheme.line,
+                                  ? colors.primary
+                                  : colors.outline,
                             ),
                           ),
                           onPressed: member.id == file.id

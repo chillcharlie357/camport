@@ -4,7 +4,6 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 
 import '../../app/app_runtime.dart';
-import '../../app/app_theme.dart';
 import '../../domain/models/transfer_job.dart';
 import '../saved_photo.dart';
 
@@ -186,16 +185,17 @@ class _EmptyState extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
     return Center(
       child: Padding(
         padding: const EdgeInsets.all(32),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const Icon(
+            Icon(
               Icons.download_done_outlined,
               size: 40,
-              color: AppTheme.mutedText,
+              color: colors.onSurfaceVariant,
             ),
             const SizedBox(height: 14),
             Text('暂无导入任务', style: Theme.of(context).textTheme.titleMedium),
@@ -223,12 +223,13 @@ class _ControlBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.fromLTRB(20, 12, 20, 12),
-      decoration: const BoxDecoration(
-        color: AppTheme.surface,
-        border: Border(bottom: BorderSide(color: AppTheme.line)),
+      decoration: BoxDecoration(
+        color: colors.surface,
+        border: Border(bottom: BorderSide(color: colors.outline)),
       ),
       child: Row(
         children: [
@@ -302,7 +303,7 @@ class _JobCard extends StatelessWidget {
                   Text(
                     _stateLabel(job),
                     style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                      color: _stateColor(job),
+                      color: _stateColor(job, Theme.of(context).colorScheme),
                       fontWeight: FontWeight.w600,
                     ),
                   ),
@@ -533,24 +534,27 @@ class _DetailRow extends StatelessWidget {
         Text(
           value,
           style: Theme.of(context).textTheme.bodyMedium
-              ?.copyWith(color: AppTheme.text),
+              ?.copyWith(color: Theme.of(context).colorScheme.onSurface),
         ),
       ],
     );
   }
 }
 
-Color _stateColor(TransferJob job) {
+Color _stateColor(TransferJob job, ColorScheme colors) {
   if (job.state == TransferState.completed &&
       job.verification == PublicationStatus.unknown) {
-    return const Color(0xFFB26A00);
+    return colors.tertiary;
   }
   return switch (job.state) {
-    TransferState.completed => const Color(0xFF2E7D32),
-    TransferState.failed => const Color(0xFFB3261E),
-    TransferState.cancelled => AppTheme.mutedText,
-    TransferState.copying => AppTheme.accent,
-    _ => AppTheme.text,
+    TransferState.completed =>
+      colors.brightness == Brightness.dark
+          ? const Color(0xFF81C784)
+          : const Color(0xFF2E7D32),
+    TransferState.failed => colors.error,
+    TransferState.cancelled => colors.onSurfaceVariant,
+    TransferState.copying => colors.primary,
+    _ => colors.onSurface,
   };
 }
 
