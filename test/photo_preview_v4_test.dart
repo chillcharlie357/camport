@@ -447,7 +447,7 @@ void main() {
     expect(find.text('PAIR.ARW'), findsOneWidget);
     expect(find.text('1 / 2'), findsOneWidget);
     expect(find.text('2026-11-12 16:32 · RAW · 24.0 MB'), findsOneWidget);
-    expect(_sourceLabel(tester), '内嵌预览 · 非 RAW 原图');
+    expect(_sourceLabel(tester), '内嵌预览 · 非原片');
 
     await _swipeNext(tester);
     expect(find.text('OTHER.JPG'), findsOneWidget);
@@ -531,6 +531,43 @@ void main() {
     },
   );
 
+  testWidgets('semantic tap switches merged format tabs', (tester) async {
+    final semantics = tester.ensureSemantics();
+    final time = DateTime(2026, 11, 12, 16, 32);
+    final jpeg = _file(
+      'jpeg',
+      'PAIR.JPG',
+      capturedAt: time,
+      directory: 'card/DCIM',
+      megabytes: 5,
+    );
+    final raw = _file(
+      'raw',
+      'PAIR.ARW',
+      capturedAt: time,
+      directory: 'card/DCIM',
+      megabytes: 24,
+    );
+    final harness = await _createHarness(tester, [jpeg, raw]);
+    await _showPreview(tester, harness);
+
+    final rawTab = find.semantics.byLabel('RAW PAIR.ARW');
+    expect(rawTab, findsOne);
+    tester.semantics.tap(rawTab);
+    await tester.pumpAndSettle();
+
+    expect(find.text('PAIR.ARW'), findsOneWidget);
+    expect(
+      tester
+          .widget<PhotoPreviewFormatTab>(
+            find.byKey(photoPreviewFormatTabKey('raw')),
+          )
+          .selected,
+      isTrue,
+    );
+    semantics.dispose();
+  });
+
   testWidgets(
     'same-shot RAW preview is borrowed without changing the JPEG import target',
     (tester) async {
@@ -579,7 +616,7 @@ void main() {
 
       await tester.tap(find.byKey(photoPreviewFormatTabKey('raw')));
       await tester.pumpAndSettle();
-      expect(_sourceLabel(tester), '内嵌预览 · 非 RAW 原图');
+      expect(_sourceLabel(tester), '内嵌预览 · 非原片');
       expect(find.byKey(const ValueKey('raw-preview-image')), findsOneWidget);
 
       harness.controller.selectFormat(CameraFileFormat.jpeg);
@@ -729,8 +766,8 @@ void main() {
     await _warm(tester, previews, raw);
     await _showPreview(tester, harness, previews: previews);
 
-    expect(_sourceLabel(tester), '内嵌预览 · 非 RAW 原图');
-    expect(_sourceLabel(tester), isNot(contains('原片')));
+    expect(_sourceLabel(tester), '内嵌预览 · 非原片');
+    expect(_sourceLabel(tester), isNot('原片'));
     expect(find.text('RAW 原图'), findsNothing);
     final image = tester.widget<Image>(
       find.byKey(const ValueKey('raw-preview-image')),

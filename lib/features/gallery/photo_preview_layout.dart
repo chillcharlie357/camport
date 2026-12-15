@@ -232,6 +232,7 @@ final class PhotoPreviewFormatTab extends StatelessWidget {
       button: true,
       selected: selected,
       label: '${cameraFormatLabel(member.format)} ${member.name}',
+      onTap: selected ? null : onTap,
       excludeSemantics: true,
       child: TextButton(
         onPressed: selected ? null : onTap,

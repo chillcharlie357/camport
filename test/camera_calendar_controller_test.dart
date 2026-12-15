@@ -454,6 +454,34 @@ void main() {
     },
   );
 
+  test('a changed session keeps selected files that still exist', () async {
+    final keep = calendarPhoto('keep', DateTime.utc(2026, 4, 1));
+    final remove = calendarPhoto('remove', DateTime.utc(2026, 4, 2));
+    final adapter = FakeCalendarAdapter(files: [keep, remove]);
+    final store = MemoryMetadataStore();
+    final calendar = CameraCalendarController(
+      adapter: adapter,
+      cameraId: 'camera-1',
+      store: store,
+    );
+    addTearDown(calendar.dispose);
+    await calendar.ready;
+    calendar.selection
+      ..toggleFile(keep)
+      ..toggleFile(remove);
+    expect(calendar.selection.ids, {'keep', 'remove'});
+
+    adapter
+      ..metadataSession = 'session-2'
+      ..metadataSignature = 'new-card'
+      ..files = [keep];
+    await calendar.refresh();
+
+    expect(calendar.files.map((file) => file.id), ['keep']);
+    expect(calendar.selection.ids, {'keep'});
+    expect(calendar.selection.snapshotFor('keep')?.name, keep.name);
+  });
+
   test(
     'a confirmed removal wins against an older scan of the same version',
     () async {

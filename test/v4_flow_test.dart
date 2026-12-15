@@ -49,14 +49,17 @@ CameraFile _photo(String id, String name, DateTime capturedAt) => CameraFile(
 );
 
 class _JourneyCamera extends FlowFactory {
-  final files = [
-    _photo('pair-jpeg', 'PAIR.JPG', _newer),
-    _photo('pair-raw', 'PAIR.ARW', _newer),
-    _photo('older', 'OLDER.JPG', _older),
-    _photo('other', 'OTHER.JPG', _older),
-  ];
+  _JourneyCamera() {
+    files = [
+      _photo('pair-jpeg', 'PAIR.JPG', _newer),
+      _photo('pair-raw', 'PAIR.ARW', _newer),
+      _photo('older', 'OLDER.JPG', _older),
+      _photo('other', 'OTHER.JPG', _older),
+    ];
+  }
+
   final originalRequests = <String>[];
-  final thumbnail = portraitJpeg();
+  final thumbnail = portraitJpeg(width: 1500, height: 800);
 
   late final originals = {
     for (final file in files)

@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:camport/data/local/gallery_preferences.dart';
 import 'package:camport/domain/models/camera_file.dart';
 import 'package:camport/domain/models/camera_page.dart';
+import 'package:camport/domain/models/transfer_job.dart';
 import 'package:camport/domain/models/transfer_progress.dart';
 import 'package:camport/domain/ports/camera_adapter.dart';
 import 'package:camport/features/gallery/gallery_controller.dart';
@@ -12,6 +13,7 @@ import 'package:camport/features/gallery/photo_preview_layout.dart';
 import 'package:camport/features/gallery/photo_preview_screen.dart';
 import 'package:camport/features/gallery/preview_histogram.dart';
 import 'package:camport/features/gallery/preview_histogram_widget.dart';
+import 'package:camport/features/gallery/preview_import_result.dart';
 import 'package:camport/features/gallery/preview_service.dart';
 import 'package:camport/features/gallery/thumbnail_repository.dart';
 import 'package:flutter/material.dart';
@@ -156,6 +158,11 @@ Future<void> _showPreview(
   Size size = const Size(390, 844),
   Future<PreviewImage?> Function(CameraFile)? loader,
   Future<PreviewHistogram?> Function(Uint8List)? computeHistogram,
+  Future<PreviewImportResult> Function(List<CameraFile>)? onImport,
+  Future<Uint8List> Function(String path)? readSavedPhoto,
+  Iterable<TransferJob> Function()? importedJobs,
+  Listenable? activity,
+  bool Function()? isConnected,
 }) async {
   tester.view.physicalSize = size;
   final theme = brightness == Brightness.dark
@@ -179,6 +186,11 @@ Future<void> _showPreview(
         computeHistogram:
             computeHistogram ?? (bytes) async => computePreviewHistogram(bytes),
         isDemo: false,
+        onImport: onImport,
+        readSavedPhoto: readSavedPhoto,
+        importedJobs: importedJobs,
+        activity: activity,
+        isConnected: isConnected,
       ),
     ),
   );
@@ -241,6 +253,53 @@ void main() {
   });
 
   testWidgets(
+    'saving current original updates source label and clears histogram',
+    (tester) async {
+      final jpeg = _file(
+        'jpeg',
+        'PAIR.JPG',
+        capturedAt: DateTime(2026, 12, 16, 10),
+      );
+      final harness = await _createHarness(tester, [
+        jpeg,
+      ], thumbnailBytes: null);
+      await _showPreview(
+        tester,
+        harness,
+        onImport: (files) async => PreviewImportResult(
+          completed: {files.single.id: '/tmp/PAIR.JPG'},
+          queued: const [],
+          failed: const {},
+        ),
+        readSavedPhoto: (_) async => _redPreview,
+      );
+
+      expect(find.byKey(previewHistogramSectionKey), findsOneWidget);
+      expect(
+        tester.widget<Text>(find.byKey(photoPreviewSourceKey)).data,
+        '压缩预览',
+      );
+      expect(find.text('待下载'), findsOneWidget);
+
+      await tester.tap(find.byKey(photoPreviewDownloadKey));
+      await tester.pumpAndSettle();
+
+      expect(find.text('已保存原片'), findsOneWidget);
+      expect(
+        tester.widget<Text>(find.byKey(photoPreviewSourceKey)).data,
+        '本机原片',
+      );
+      expect(find.byKey(previewHistogramSectionKey), findsNothing);
+      expect(find.byKey(previewHistogramSourceKey), findsNothing);
+      expect(
+        find.byKey(const ValueKey('saved-original-image')),
+        findsOneWidget,
+      );
+      expect(harness.adapter.originalRequests, 0);
+    },
+  );
+
+  testWidgets(
     'embedded and paired RAW previews label histogram source without sensor claims',
     (tester) async {
       final raw = _file(
@@ -266,7 +325,7 @@ void main() {
         ),
       );
 
-      expect(_histogramLabel(tester), '基于内嵌预览 · 非 RAW 原图');
+      expect(_histogramLabel(tester), '基于内嵌预览 · 非原片');
       expect(_histogramLabel(tester), isNot(contains('传感器')));
       expect(find.textContaining('传感器直方图'), findsNothing);
       expect(_section(tester).histogram.sampleCount, 128);

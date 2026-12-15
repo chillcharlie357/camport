@@ -33,6 +33,7 @@ import '../features/import_queue/transfer_queue.dart';
 import '../features/gallery/preview_download_state.dart';
 import '../features/gallery/preview_import_result.dart';
 import '../features/gallery/camera_calendar_controller.dart';
+import '../features/gallery/gallery_selection.dart';
 import '../platform/camera_credential_store.dart';
 import '../platform/transfer_background.dart';
 import '../data/dev_log.dart';
@@ -132,6 +133,7 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
   final _proxies = <String, _SessionAdapter>{};
   final _calendarControllers = <String, CameraCalendarController>{};
   final _calendarControllerEpochs = <String, int>{};
+  final _calendarSelections = <String, GallerySelection>{};
   Uint8List _guid = Uint8List(16);
   CameraSession? _adapter;
   CameraSession? _opening;
@@ -490,6 +492,7 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
       await credentialStore.deleteSecret(profileId);
       _profiles.remove(profileId);
       if (_lastProfileId == profileId) _lastProfileId = null;
+      _disposeCalendar(profileId);
       await _persist();
     } catch (_) {
       _profiles[profileId] = old;
@@ -1307,6 +1310,7 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
       _reconnectOnResume = true;
       _opening = null;
       connectionEpoch++;
+      _discardOtherCalendars(result.id);
       onStage?.call(CameraConnectionStage.ready);
       assert(
         devLog(
@@ -1391,10 +1395,15 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
       return existing;
     }
     existing?.dispose();
+    final selection = _calendarSelections.putIfAbsent(
+      cameraId,
+      GallerySelection.new,
+    );
     final controller = CameraCalendarController(
       adapter: galleryAdapter(cameraId),
       cameraId: cameraId,
       store: metadataStore,
+      selection: selection,
       isConnected: () => connected && profile?.id == cameraId,
     );
     _calendarControllers[cameraId] = controller;
@@ -1408,6 +1417,25 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
     }
     _calendarControllers.clear();
     _calendarControllerEpochs.clear();
+    for (final selection in _calendarSelections.values) {
+      selection.dispose();
+    }
+    _calendarSelections.clear();
+  }
+
+  void _disposeCalendar(String cameraId) {
+    _calendarControllers.remove(cameraId)?.dispose();
+    _calendarControllerEpochs.remove(cameraId);
+    _calendarSelections.remove(cameraId)?.dispose();
+  }
+
+  void _discardOtherCalendars(String keepCameraId) {
+    final others = _calendarSelections.keys
+        .where((cameraId) => cameraId != keepCameraId)
+        .toList();
+    for (final cameraId in others) {
+      _disposeCalendar(cameraId);
+    }
   }
 
   SharedStorageImportDestination _resolveDestination(TransferJob job) {
@@ -1452,9 +1480,7 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
     }
     if (job.isSharedStorage) {
       final destination = _resolveDestination(job);
-      final check = job.checksum != null
-          ? await destination.verifyContent(job)
-          : await destination.verifyPublication(job);
+      final check = await destination.verifyPublication(job);
       if (check.status != PublicationStatus.matched) {
         throw FileSystemException(
           check.reason ?? '无法核实本机照片（${check.status.name}）',
@@ -1499,12 +1525,8 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
     return readLocalPhoto(job);
   }
 
-  static bool _isViewable(String name) {
-    final lower = name.toLowerCase();
-    return lower.endsWith('.jpg') ||
-        lower.endsWith('.jpeg') ||
-        lower.endsWith('.png');
-  }
+  static bool _isViewable(String name) =>
+      SharedStorageImportDestination.isImageName(name);
 
   static bool _isTerminal(TransferState state) =>
       state == TransferState.completed ||
@@ -1625,23 +1647,20 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
         completed[item.file.id] = job.destinationPath;
         continue;
       }
-      switch (job.state) {
-        case TransferState.completed:
-          if (job.isSharedStorage) {
-            unverified.add(item.file.id);
-            failed[item.file.id] = job.lastError ?? '暂时无法核实共享存储中的原片';
-          } else {
-            failed[item.file.id] = job.lastError ?? '尚未确认发布成功，未标记为已保存';
-          }
-        case TransferState.failed:
-        case TransferState.cancelled:
-          failed[item.file.id] = job.lastError ?? '导入失败';
-        case TransferState.queued:
-        case TransferState.connecting:
-        case TransferState.copying:
-        case TransferState.interrupted:
-          queued.add(item.file.id);
+      if (job.state.isInFlight || job.state == TransferState.interrupted) {
+        queued.add(item.file.id);
+        continue;
       }
+      if (job.state == TransferState.completed) {
+        if (job.isSharedStorage) {
+          unverified.add(item.file.id);
+          failed[item.file.id] = job.lastError ?? '暂时无法核实共享存储中的原片';
+        } else {
+          failed[item.file.id] = job.lastError ?? '尚未确认发布成功，未标记为已保存';
+        }
+        continue;
+      }
+      failed[item.file.id] = job.lastError ?? '导入失败';
     }
     return PreviewImportResult(
       completed: Map.unmodifiable(completed),
@@ -1679,24 +1698,40 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
       }
       return _previewResult([(file: file, job: current)]);
     }
+    Future<void>? pending;
     if (current.state == TransferState.failed ||
-        current.state == TransferState.cancelled ||
-        current.state == TransferState.interrupted) {
-      await queue.retry(current.id);
-    }
-    current = _jobById(current.id) ?? current;
-    if (current.state == TransferState.queued ||
+        current.state == TransferState.cancelled) {
+      try {
+        await _prepareJobRun();
+        pending = queue.retryJob(current.id).catchError((Object failure) {
+          error = failure;
+          _notify();
+        });
+      } catch (failure) {
+        error = failure;
+        _notify();
+      }
+    } else if (current.state == TransferState.queued ||
         current.state == TransferState.interrupted) {
       try {
-        await resumeTransfers();
+        await _prepareJobRun();
+        pending = queue.resumeJob(current.id).catchError((Object failure) {
+          error = failure;
+          _notify();
+        });
       } catch (failure) {
         error = failure;
         _notify();
       }
     }
     current = _jobById(current.id) ?? current;
-    if (!_isTerminal(current.state)) await _awaitJob(current.id);
-    return _previewResult([(file: file, job: job)]);
+    if (pending != null) {
+      await pending;
+    } else if (!_isTerminal(current.state)) {
+      await _awaitJob(current.id);
+    }
+    current = _jobById(current.id) ?? current;
+    return _previewResult([(file: file, job: current)]);
   }
 
   /// Android MediaStore forbids non-image files (RAW, MP4, …) in the
@@ -1746,6 +1781,49 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
       rethrow;
     }
     _launchQueue();
+  }
+
+  Future<void> _prepareJobRun() async {
+    _autoResume = true;
+    _lifecyclePaused = false;
+    error = null;
+    _notify();
+    try {
+      await _persist();
+    } catch (failure) {
+      error = failure;
+      _notify();
+      rethrow;
+    }
+  }
+
+  /// Resumes one queued or interrupted job without starting unrelated jobs.
+  Future<void> resumeJob(String jobId) async {
+    await _prepareJobRun();
+    if (_closed) return;
+    unawaited(
+      queue.resumeJob(jobId).catchError((Object e) {
+        error = e;
+        _notify();
+      }),
+    );
+  }
+
+  /// Retries one failed or cancelled job without restarting the whole queue.
+  Future<void> retryJob(String jobId) async {
+    await _prepareJobRun();
+    if (_closed) return;
+    unawaited(
+      queue.retryJob(jobId).catchError((Object e) {
+        error = e;
+        _notify();
+      }),
+    );
+  }
+
+  /// Pauses one job while preserving the state of every other queue entry.
+  Future<void> pauseJob(String jobId) async {
+    await queue.pauseJob(jobId);
   }
 
   void _launchQueue() {

@@ -6,6 +6,7 @@ import 'package:camport/domain/models/camera_file.dart';
 import 'package:camport/domain/models/camera_page.dart';
 import 'package:camport/domain/models/transfer_progress.dart';
 import 'package:camport/domain/ports/camera_adapter.dart';
+import 'package:camport/domain/ports/camera_preview_source.dart';
 import 'package:camport/features/gallery/gallery_controller.dart';
 import 'package:camport/features/gallery/photo_details_panel.dart';
 import 'package:camport/features/gallery/photo_preview_filmstrip.dart';
@@ -22,16 +23,18 @@ import 'gallery_screen_test.dart' show openGallery;
 import 'gallery_test.dart' show MemoryStore;
 
 final Uint8List _thumbnailBytes = img.encodeJpg(
-  img.Image(width: 32, height: 24),
+  img.Image(width: 512, height: 384),
 );
 final Uint8List _previewBytes = img.encodeJpg(
-  img.Image(width: 120, height: 80),
+  img.Image(width: 800, height: 1700),
 );
 
 final class _GestureCamera implements CameraAdapter {
-  _GestureCamera(this.files);
+  _GestureCamera(this.files, {Uint8List? thumbnailBytes})
+    : thumbnailBytes = thumbnailBytes ?? _thumbnailBytes;
 
   final List<CameraFile> files;
+  final Uint8List thumbnailBytes;
   final missingThumbnails = <String>{};
   int originalRequests = 0;
 
@@ -43,7 +46,7 @@ final class _GestureCamera implements CameraAdapter {
 
   @override
   Future<Uint8List?> loadThumbnail(String fileId) async =>
-      missingThumbnails.contains(fileId) ? null : _thumbnailBytes;
+      missingThumbnails.contains(fileId) ? null : thumbnailBytes;
 
   @override
   Stream<TransferProgress> downloadOriginal(
@@ -56,6 +59,34 @@ final class _GestureCamera implements CameraAdapter {
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+final class _PreviewGestureCamera extends _GestureCamera
+    implements CameraPreviewSource {
+  _PreviewGestureCamera(super.files, {required this.previewBytes});
+
+  final Uint8List previewBytes;
+
+  @override
+  PreviewDevice previewDevice(CameraFile file) => (
+    model: 'Test Camera',
+    firmware: '1.0',
+    mode: 'still',
+    format: file.format,
+  );
+
+  @override
+  List<PreviewMethod> verifiedPreviewMethods(PreviewDevice device) => const [
+    PreviewMethod.cameraJpeg,
+  ];
+
+  @override
+  Future<Uint8List?> requestPreview(
+    CameraFile file,
+    PreviewMethod method, {
+    required int maxEdge,
+    required int maxBytes,
+  }) async => previewBytes;
 }
 
 CameraFile _photo(String id, String name, DateTime capturedAt) => CameraFile(
@@ -75,15 +106,22 @@ List<CameraFile> _photos(int count) => [
 ];
 
 final class _GestureHarness {
-  _GestureHarness(this.controller, this.thumbnails, this.camera, this.previews);
+  _GestureHarness(
+    this.controller,
+    this.thumbnails,
+    this.camera,
+    this.previews,
+    this.previewBytes,
+  );
 
   final GalleryController controller;
   final ThumbnailRepository thumbnails;
   final _GestureCamera camera;
   final PreviewService previews;
+  final Uint8List previewBytes;
 
   PreviewImage preview(CameraFile file) => PreviewImage.fromEncoded(
-    bytes: _previewBytes,
+    bytes: previewBytes,
     source: file.format == CameraFileFormat.raw
         ? PreviewOrigin.embedded
         : PreviewOrigin.cameraJpeg,
@@ -93,8 +131,10 @@ final class _GestureHarness {
 
 Future<_GestureHarness> _createHarness(
   WidgetTester tester,
-  List<CameraFile> files,
-) async {
+  List<CameraFile> files, {
+  Uint8List? thumbnailBytes,
+  Uint8List? previewBytes,
+}) async {
   tester.view.physicalSize = const Size(390, 844);
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.resetPhysicalSize);
@@ -103,7 +143,10 @@ Future<_GestureHarness> _createHarness(
   addTearDown(preferences.dispose);
   await preferences.ready;
   preferences.setMergeRawJpeg(true);
-  final camera = _GestureCamera(files);
+  final camera = _GestureCamera(
+    files,
+    thumbnailBytes: thumbnailBytes ?? _thumbnailBytes,
+  );
   addTearDown(() => expect(camera.originalRequests, 0));
   final controller = GalleryController(
     adapter: camera,
@@ -122,7 +165,13 @@ Future<_GestureHarness> _createHarness(
     pairedRawFor: controller.pairedRawFor,
   );
   addTearDown(previews.dispose);
-  return _GestureHarness(controller, thumbnails, camera, previews);
+  return _GestureHarness(
+    controller,
+    thumbnails,
+    camera,
+    previews,
+    previewBytes ?? _previewBytes,
+  );
 }
 
 Future<void> _showPreview(
@@ -208,6 +257,16 @@ Future<void> _decodeImages(WidgetTester tester, Finder images) async {
     }
   });
   await tester.pump();
+}
+
+Future<void> _waitForFinder(WidgetTester tester, Finder finder) async {
+  for (var attempt = 0; attempt < 200 && finder.evaluate().isEmpty; attempt++) {
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 5)),
+    );
+    await tester.pump();
+  }
+  expect(finder, findsOneWidget);
 }
 
 void main() {
@@ -322,11 +381,15 @@ void main() {
   testWidgets('two-finger zoom and pan keep the route and page locked', (
     tester,
   ) async {
-    final camera = _GestureCamera(_photos(3));
+    final camera = _PreviewGestureCamera(
+      _photos(3),
+      previewBytes: _previewBytes,
+    );
     await openGallery(tester, adapter: camera, cameraName: '相机');
     await tester.tap(find.byKey(const ValueKey('preview-0')));
     await tester.pumpAndSettle();
-    final photo = _image('SHOT_0.JPG', '缩略图');
+    await _waitForFinder(tester, _image('SHOT_0.JPG', '压缩预览'));
+    final photo = _image('SHOT_0.JPG', '压缩预览');
     final fit = tester.getRect(photo);
     final center = tester.getCenter(_canvas);
 
@@ -593,7 +656,7 @@ void main() {
     expect(layers, hasLength(2));
     await tester.pumpAndSettle();
     expect(_image(raw.name, '内嵌预览'), findsOneWidget);
-    expect(find.text('内嵌预览 · 非 RAW 原图'), findsOneWidget);
+    expect(find.text('内嵌预览 · 非原片'), findsOneWidget);
   });
 
   testWidgets('reduced motion skips route, zoom, page and spring animations', (
@@ -604,7 +667,10 @@ void main() {
       disableAnimations: true,
     );
     addTearDown(dispatcher.clearAccessibilityFeaturesTestValue);
-    final camera = _GestureCamera(_photos(2));
+    final camera = _PreviewGestureCamera(
+      _photos(2),
+      previewBytes: _previewBytes,
+    );
     await openGallery(tester, adapter: camera, cameraName: '相机');
     final tile = find.byKey(const ValueKey('preview-0'));
     await tester.tap(tile);
@@ -612,7 +678,8 @@ void main() {
     expect(_routeAnimation(tester).value, 1);
     expect(find.byType(Hero), findsNothing);
 
-    final image = _image('SHOT_0.JPG', '缩略图');
+    await _waitForFinder(tester, _image('SHOT_0.JPG', '压缩预览'));
+    final image = _image('SHOT_0.JPG', '压缩预览');
     final fit = tester.getRect(image);
     await _doubleTap(tester, fit.center);
     expect(tester.getRect(image).width, closeTo(fit.width * 2, .01));
@@ -711,4 +778,97 @@ void main() {
       expect(find.text('1 / 2'), findsOneWidget);
     },
   );
+
+  testWidgets(
+    'low-resolution previews cap double tap and zoom controls at fit scale',
+    (tester) async {
+      final small = img.encodeJpg(img.Image(width: 160, height: 120));
+      final harness = await _createHarness(
+        tester,
+        _photos(1),
+        thumbnailBytes: small,
+        previewBytes: small,
+      );
+      await _showPreview(tester, harness);
+      final image = _image('SHOT_0.JPG');
+      final fit = tester.getRect(image);
+      expect(find.byTooltip('放大查看'), findsOneWidget);
+
+      await _doubleTap(tester, fit.center);
+      await tester.pumpAndSettle();
+      expect(tester.getRect(image), fit);
+      expect(find.byTooltip('放大查看'), findsOneWidget);
+
+      await tester.tap(find.byTooltip('放大查看'));
+      await tester.pumpAndSettle();
+      expect(tester.getRect(image), fit);
+      expect(find.byTooltip('放大查看'), findsOneWidget);
+      expect(harness.camera.originalRequests, 0);
+    },
+  );
+
+  test('zoom limit follows decoded pixels and caps at the fixed maximum', () {
+    const viewport = Size(390, 844);
+    expect(
+      photoPreviewZoomLimit(
+        viewport: viewport,
+        imageWidth: 160,
+        imageHeight: 120,
+      ),
+      1.0,
+    );
+    expect(
+      photoPreviewDoubleTapScale(
+        viewport: viewport,
+        imageWidth: 160,
+        imageHeight: 120,
+      ),
+      1.0,
+    );
+    expect(
+      photoPreviewZoomLimit(
+        viewport: viewport,
+        imageWidth: 800,
+        imageHeight: 1700,
+      ),
+      closeTo(800 / 390, 0.001),
+    );
+    expect(
+      photoPreviewDoubleTapScale(
+        viewport: viewport,
+        imageWidth: 800,
+        imageHeight: 1700,
+      ),
+      2.0,
+    );
+    expect(
+      photoPreviewZoomLimit(
+        viewport: viewport,
+        imageWidth: 4000,
+        imageHeight: 3000,
+      ),
+      photoPreviewMaxZoom,
+    );
+    expect(
+      photoPreviewDoubleTapScale(
+        viewport: viewport,
+        imageWidth: 585,
+        imageHeight: 900,
+      ),
+      closeTo(1.5, 0.001),
+    );
+    final zoomed = photoPreviewZoomMatrix(
+      focalPoint: viewport.center(Offset.zero),
+      viewport: viewport,
+      scale: 2,
+      maxScale: 1.5,
+    );
+    expect(zoomed.getMaxScaleOnAxis(), closeTo(1.5, 0.001));
+    final clamped = photoPreviewClampMatrix(
+      Matrix4.diagonal3Values(3, 3, 1),
+      viewport,
+      maxScale: 1.5,
+    );
+    expect(clamped.getMaxScaleOnAxis(), closeTo(1.5, 0.001));
+  });
 }

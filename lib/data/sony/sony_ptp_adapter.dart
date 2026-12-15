@@ -101,6 +101,9 @@ class SonyPtpCameraAdapter
   final Set<int> _operations = {};
   final Map<int, _Storage> _storages = {};
   final Map<String, CameraFile> _metadata = {};
+  final Map<int, Set<int>> _handleSets = {};
+  final Map<String, _DirectoryEntry> _directoryEntries = {};
+  final Map<String, String?> _directoryPaths = {};
   String _previewMode = 'unknown';
   bool _cameraJpegSupported = false;
 
@@ -174,6 +177,9 @@ class SonyPtpCameraAdapter
     _expected.clear();
     _storages.clear();
     _metadata.clear();
+    _handleSets.clear();
+    _directoryEntries.clear();
+    _directoryPaths.clear();
     _orientations.clear();
     _orientationKeys.clear();
     _previewHeads.clear();
@@ -553,6 +559,8 @@ class SonyPtpCameraAdapter
     var index = 0;
     if (cursor == null) {
       _handles = null;
+      _directoryEntries.clear();
+      _directoryPaths.clear();
       var refs = await _readObjectRefs(generation);
       checkScan();
       // Match the gallery sort order: newest-first scans the newest handles
@@ -609,6 +617,8 @@ class SonyPtpCameraAdapter
       final generation = _generation;
       final scan = ++_snapshot;
       _handles = null;
+      _directoryEntries.clear();
+      _directoryPaths.clear();
       void checkScan() {
         _check(generation);
         if (!connected || scan != _snapshot) {
@@ -785,6 +795,64 @@ class SonyPtpCameraAdapter
   }
 
   Future<_ObjectMeta> _describe(_ObjectRef ref, int generation) async {
+    final info = await _readObjectInfo(ref, generation);
+    final association = info.isAssociation;
+    if (association) {
+      _directoryEntries['${ref.storage}:${ref.handle}'] = _DirectoryEntry(
+        info.name,
+        info.parent,
+      );
+    }
+    final directory = association
+        ? null
+        : await _resolveDirectoryPath(ref.storage, info.parent, generation);
+    final revision = _hash([
+      utf8.encode(_profile!.id),
+      _storages[info.storage]!.fingerprint,
+      if (!_verifiedSerial) utf8.encode(_epoch),
+      info.rawBytes,
+      ptpPackUint64(info.size),
+    ]);
+    final dot = info.name.lastIndexOf('.');
+    final file = CameraFile(
+      id: ref.id,
+      name: info.name,
+      extension: dot < 0 ? '' : info.name.substring(dot + 1).toUpperCase(),
+      format: CameraFileFormat.fromFileName(info.name),
+      byteLength: info.size,
+      capturedAt: _date(info.captured),
+      thumbnailKey: 'ptp-v1:$revision',
+      directory:
+          directory ??
+          '${_profile!.id}/${_hex(info.storage)}/${_hex(info.parent)}',
+    );
+    assert(
+      devLog(
+        () => DiagnosticEvent(
+          event: DiagnosticEvents.metadataFileLoaded,
+          context: _diagnostic,
+          fields: {
+            'file_id': ref.id,
+            'file_format': file.format.name,
+            'image_width': info.imageWidth,
+            'image_height': info.imageHeight,
+            'thumbnail_width': info.thumbnailWidth,
+            'thumbnail_height': info.thumbnailHeight,
+            'thumbnail_bytes': info.thumbnailCompressedSize,
+            'bit_depth': info.bitDepth,
+          },
+        ),
+        verboseOnly: true,
+      ),
+    );
+    return _ObjectMeta(file, association);
+  }
+
+  Future<_ObjectInfo> _readObjectInfo(
+    _ObjectRef ref,
+    int generation, {
+    bool resolveSize = true,
+  }) async {
     final bytes = (await _call(
       0x1008,
       generation,
@@ -816,7 +884,7 @@ class SonyPtpCameraAdapter
         name.contains(RegExp(r'[/\\\x00]'))) {
       throw const FormatException('Invalid ObjectInfo');
     }
-    if (size == 0xffffffff) {
+    if (size == 0xffffffff && resolveSize) {
       if (!_operations.contains(0x9803)) {
         throw UnsupportedError('相机没有提供可验证的大文件大小，无法安全导入');
       }
@@ -834,44 +902,73 @@ class SonyPtpCameraAdapter
       }
     }
     _check(generation);
-    final revision = _hash([
-      utf8.encode(_profile!.id),
-      _storages[storage]!.fingerprint,
-      if (!_verifiedSerial) utf8.encode(_epoch),
-      bytes,
-      ptpPackUint64(size),
-    ]);
-    final dot = name.lastIndexOf('.');
-    final file = CameraFile(
-      id: ref.id,
+    return _ObjectInfo(
+      rawBytes: bytes,
+      storage: storage,
+      format: format,
+      size: size,
+      thumbnailCompressedSize: thumbCompressedSize,
+      thumbnailWidth: thumbW,
+      thumbnailHeight: thumbH,
+      imageWidth: imageW,
+      imageHeight: imageH,
+      bitDepth: imageBitDepth,
+      parent: parent,
+      association: association,
       name: name,
-      extension: dot < 0 ? '' : name.substring(dot + 1).toUpperCase(),
-      format: CameraFileFormat.fromFileName(name),
-      byteLength: size,
-      capturedAt: _date(captured),
-      thumbnailKey: 'ptp-v1:$revision',
-      directory: '${_profile!.id}/${_hex(storage)}/${_hex(parent)}',
+      captured: captured,
     );
-    assert(
-      devLog(
-        () => DiagnosticEvent(
-          event: DiagnosticEvents.metadataFileLoaded,
-          context: _diagnostic,
-          fields: {
-            'file_id': ref.id,
-            'file_format': file.format.name,
-            'image_width': imageW,
-            'image_height': imageH,
-            'thumbnail_width': thumbW,
-            'thumbnail_height': thumbH,
-            'thumbnail_bytes': thumbCompressedSize,
-            'bit_depth': imageBitDepth,
-          },
-        ),
-        verboseOnly: true,
-      ),
-    );
-    return _ObjectMeta(file, format == 0x3001 || association != 0);
+  }
+
+  Future<String?> _resolveDirectoryPath(
+    int storage,
+    int parent,
+    int generation,
+  ) async {
+    if (parent == 0) return null;
+    final known = _handleSets[storage];
+    if (known != null && !known.contains(parent)) return null;
+    final key = '$storage:$parent';
+    if (_directoryPaths.containsKey(key)) return _directoryPaths[key];
+    final segments = <String>[];
+    final visited = <int>{};
+    var current = parent;
+    String? resolved;
+    while (current != 0) {
+      if (segments.length >= 32 || !visited.add(current)) break;
+      if (known != null && !known.contains(current)) break;
+      final entry =
+          _directoryEntries['$storage:$current'] ??
+          await _readDirectoryEntry(_ObjectRef(storage, current), generation);
+      if (entry == null || !_validDirectoryName(entry.name)) break;
+      segments.insert(0, entry.name.trim());
+      current = entry.parent;
+      if (current == 0) resolved = segments.join('/');
+    }
+    _directoryPaths[key] = resolved;
+    return resolved;
+  }
+
+  Future<_DirectoryEntry?> _readDirectoryEntry(
+    _ObjectRef ref,
+    int generation,
+  ) async {
+    late final _ObjectInfo info;
+    try {
+      info = await _readObjectInfo(ref, generation, resolveSize: false);
+    } on SonyPtpResponseException {
+      return null;
+    } on FormatException {
+      return null;
+    } on UnsupportedError {
+      return null;
+    } on TimeoutException {
+      return null;
+    }
+    if (!info.isAssociation) return null;
+    final entry = _DirectoryEntry(info.name, info.parent);
+    _directoryEntries['${ref.storage}:${ref.handle}'] = entry;
+    return entry;
   }
 
   bool _needsOrientation(CameraFile file) =>
@@ -1029,6 +1126,7 @@ class SonyPtpCameraAdapter
 
   Future<List<_ObjectRef>> _readObjectRefs(int generation) async {
     final refs = <_ObjectRef>[];
+    _handleSets.clear();
     for (final id in _storages.keys.toList()) {
       final reader = PtpReader(
         (await _call(0x1007, generation, parameters: [id, 0, 0])).data,
@@ -1039,6 +1137,7 @@ class SonyPtpCameraAdapter
       if (reader.remaining != 0 || handles.toSet().length != handles.length) {
         throw const FormatException('Invalid object handle list');
       }
+      _handleSets[id] = handles.toSet();
       for (final handle in handles) {
         if (handle == 0 || handle == 0xffffffff) {
           throw const FormatException('Invalid object handle');
@@ -2239,6 +2338,48 @@ class _ObjectMeta {
   final bool association;
 }
 
+class _DirectoryEntry {
+  _DirectoryEntry(this.name, this.parent);
+  final String name;
+  final int parent;
+}
+
+class _ObjectInfo {
+  _ObjectInfo({
+    required this.rawBytes,
+    required this.storage,
+    required this.format,
+    required this.size,
+    required this.thumbnailCompressedSize,
+    required this.thumbnailWidth,
+    required this.thumbnailHeight,
+    required this.imageWidth,
+    required this.imageHeight,
+    required this.bitDepth,
+    required this.parent,
+    required this.association,
+    required this.name,
+    required this.captured,
+  });
+
+  final Uint8List rawBytes;
+  final int storage;
+  final int format;
+  final int size;
+  final int thumbnailCompressedSize;
+  final int thumbnailWidth;
+  final int thumbnailHeight;
+  final int imageWidth;
+  final int imageHeight;
+  final int bitDepth;
+  final int parent;
+  final int association;
+  final String name;
+  final String captured;
+
+  bool get isAssociation => format == 0x3001 || association != 0;
+}
+
 class _Download {
   _Download(this.generation);
   final int generation;
@@ -2379,6 +2520,14 @@ String? _udn(CameraProfile profile) {
 String _hash(List<List<int>> parts) =>
     sha256.convert(parts.expand((b) => b).toList()).toString();
 String _hex(int value) => value.toRadixString(16).padLeft(8, '0');
+bool _validDirectoryName(String name) {
+  final trimmed = name.trim();
+  return trimmed.isNotEmpty &&
+      trimmed != '.' &&
+      trimmed != '..' &&
+      !trimmed.contains(RegExp(r'[/\\\x00]'));
+}
+
 String _nonce() => List.generate(
   16,
   (_) => math.Random.secure().nextInt(256).toRadixString(16).padLeft(2, '0'),

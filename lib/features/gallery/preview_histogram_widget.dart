@@ -20,7 +20,7 @@ String previewHistogramSourceLabel(PreviewOrigin source) => switch (source) {
   PreviewOrigin.imported => '基于已导入原片预览',
   PreviewOrigin.cameraJpeg => '基于压缩预览',
   PreviewOrigin.largeThumbnail || PreviewOrigin.thumbnail => '基于相机缩略图',
-  PreviewOrigin.embedded => '基于内嵌预览 · 非 RAW 原图',
+  PreviewOrigin.embedded => '基于内嵌预览 · 非原片',
   PreviewOrigin.pairedRaw => '基于同拍 RAW 内嵌预览',
 };
 

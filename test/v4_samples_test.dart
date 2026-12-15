@@ -12,6 +12,9 @@ const _samples = [
   (
     name: 'airplane.jpg',
     tiffOffset: 12412,
+    resolution: '487 × 378',
+    pixelCount: '18.4 万像素',
+    aspectRatio: '487 : 378',
     exposure: ['75 mm', 'ƒ/8', '1/125 s', 'ISO 100'],
     compensation: '0 EV',
     metering: '中央重点测光',
@@ -25,6 +28,9 @@ const _samples = [
   (
     name: 'bay_bridge.jpg',
     tiffOffset: 11404,
+    resolution: '1190 × 767',
+    pixelCount: '91.3 万像素',
+    aspectRatio: '1190 : 767',
     exposure: ['42 mm', 'ƒ/11', '25 s', 'ISO 200'],
     compensation: '+1.0 EV',
     metering: '多重测光',
@@ -38,6 +44,9 @@ const _samples = [
   (
     name: 'boston.jpg',
     tiffOffset: 14100,
+    resolution: '983 × 609',
+    pixelCount: '59.9 万像素',
+    aspectRatio: '983 : 609',
     exposure: ['67 mm', 'ƒ/11', '1/250 s', 'ISO 250'],
     compensation: '0 EV',
     metering: '多重测光',
@@ -67,24 +76,27 @@ void main() {
         bytes = await file!.readAsBytes();
       });
 
-      test('reads shooting fields and leaves absent EXIF tags unset', () {
-        final metadata = readPhotoExifMetadata(bytes);
-        expect(metadata, isNotNull);
-        expect(metadata!.cameraBodyLabel, 'SONY ILCE-7M3');
-        expect(metadata.lensLabel, 'E 28-75mm F2.8-2.8');
-        expect(metadata.capturedAt != null, isTrue);
-        expect(metadata.exposureSummaryLabels, sample.exposure);
-        expect(metadata.exposureModeLabel, '光圈优先');
-        expect(metadata.exposureCompensationLabel, sample.compensation);
-        expect(metadata.meteringModeLabel, sample.metering);
-        expect(metadata.whiteBalanceLabel, sample.whiteBalance);
-        expect(metadata.flashLabel, '关闭闪光');
-        expect(metadata.orientation, isNull);
-        expect(readExifOrientationOrNull(bytes), isNull);
-        expect(metadata.resolutionLabel, isNull);
-        expect(metadata.pixelCountLabel, isNull);
-        expect(metadata.aspectRatioLabel, isNull);
-      });
+      test(
+        'reads shooting fields and frame resolution without EXIF size tags',
+        () {
+          final metadata = readPhotoExifMetadata(bytes);
+          expect(metadata, isNotNull);
+          expect(metadata!.cameraBodyLabel, 'SONY ILCE-7M3');
+          expect(metadata.lensLabel, 'E 28-75mm F2.8-2.8');
+          expect(metadata.capturedAt != null, isTrue);
+          expect(metadata.exposureSummaryLabels, sample.exposure);
+          expect(metadata.exposureModeLabel, '光圈优先');
+          expect(metadata.exposureCompensationLabel, sample.compensation);
+          expect(metadata.meteringModeLabel, sample.metering);
+          expect(metadata.whiteBalanceLabel, sample.whiteBalance);
+          expect(metadata.flashLabel, '关闭闪光');
+          expect(metadata.orientation, isNull);
+          expect(readExifOrientationOrNull(bytes), isNull);
+          expect(metadata.resolutionLabel, sample.resolution);
+          expect(metadata.pixelCountLabel, sample.pixelCount);
+          expect(metadata.aspectRatioLabel, sample.aspectRatio);
+        },
+      );
 
       test('rejects a real JPEG truncated inside the EXIF TIFF header', () {
         final tiffMagic = ByteData.sublistView(bytes)

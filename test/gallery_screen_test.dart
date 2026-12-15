@@ -8,6 +8,7 @@ import 'package:crypto/crypto.dart';
 import 'package:camport/app/app_theme.dart';
 import 'package:camport/data/adapters/fixture_camera_adapter.dart';
 import 'package:camport/data/local/gallery_preferences.dart';
+import 'package:camport/data/local/shared_storage.dart';
 import 'package:camport/domain/ports/camera_metadata_source.dart';
 import 'package:camport/domain/ports/import_destination.dart';
 import 'package:camport/features/gallery/camera_calendar_controller.dart';
@@ -687,9 +688,9 @@ void main() {
         sourceDirectory: source.directory,
         sourceCapturedAt: source.capturedAt?.toUtc(),
         checksum: state == TransferState.completed ? 'a' * 64 : null,
-        destinationPath: '/storage/CamPort/${source.name}',
+        destinationPath: '${Directory.systemTemp.absolute.path}/${source.name}',
         targetKind: 'appPrivate',
-        targetId: '/storage/CamPort',
+        targetId: Directory.systemTemp.absolute.path,
         publishState: state == TransferState.completed
             ? PublishState.published
             : PublishState.pending,
@@ -766,9 +767,9 @@ void main() {
         sourceDirectory: saved.directory,
         sourceCapturedAt: saved.capturedAt?.toUtc(),
         checksum: 'b' * 64,
-        destinationPath: '/storage/CamPort/${saved.name}',
+        destinationPath: '${Directory.systemTemp.absolute.path}/${saved.name}',
         targetKind: 'appPrivate',
-        targetId: '/storage/CamPort',
+        targetId: Directory.systemTemp.absolute.path,
         publishState: PublishState.published,
         state: TransferState.completed,
         bytesTransferred: saved.byteLength,
@@ -800,6 +801,79 @@ void main() {
       expect(imported, 0);
       expect(queueOpened, 1);
       expect(find.text('已选 1 个文件'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'confirmation keeps a file pending for a target without an existing job',
+    (tester) async {
+      final file = CameraFile(
+        id: 'shared-target',
+        name: 'DSC_3001.JPG',
+        extension: 'JPG',
+        format: CameraFileFormat.jpeg,
+        byteLength: 1024 * 1024,
+        capturedAt: DateTime(2026, 11, 12),
+        thumbnailKey: 'shared-target-v1',
+        directory: 'card/DCIM',
+      );
+      final job = TransferJob(
+        id: 'downloads-job',
+        cameraId: 'body',
+        cameraFileId: file.id,
+        sourceVersion: file.thumbnailKey,
+        sourceName: file.name,
+        sourceDirectory: file.directory,
+        sourceCapturedAt: file.capturedAt!.toUtc(),
+        checksum: 'c' * 64,
+        destinationPath: '/storage/Download/CamPort/${file.name}',
+        targetKind: SharedStorageImportDestination.downloads,
+        targetId: '/storage/Download/CamPort',
+        publishState: PublishState.published,
+        state: TransferState.completed,
+        bytesTransferred: file.byteLength,
+        totalBytes: file.byteLength,
+        attemptCount: 1,
+      );
+      final imported = <List<String>>[];
+      final targets = <String>[];
+      await openGallery(
+        tester,
+        adapter: ListingAdapter([file]),
+        cameraName: '相机',
+        cameraId: 'body',
+        hasSharedStorage: true,
+        importedJobs: () => [job],
+        resolveDestination: (kind) =>
+            SharedStorageImportDestination(kind: kind, storageRoot: '/storage'),
+        onImport: (files, target) async {
+          imported.add(files.map((item) => item.id).toList());
+          targets.add(target.kind);
+        },
+      );
+      await tester.tap(find.byKey(const ValueKey('select-shared-target')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('导入'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('导入 1 个原始文件？'), findsOneWidget);
+      expect(find.textContaining('跳过'), findsNothing);
+
+      await tester.tap(find.text('Downloads'));
+      await tester.pumpAndSettle();
+      expect(find.text('导入 0 个原始文件？'), findsOneWidget);
+      expect(find.text('跳过 1 个已保存或已在队列的文件。'), findsOneWidget);
+
+      await tester.tap(find.text('Pictures'));
+      await tester.pumpAndSettle();
+      expect(find.text('导入 1 个原始文件？'), findsOneWidget);
+      await tester.tap(find.text('加入导入队列'));
+      await tester.pumpAndSettle();
+
+      expect(imported, [
+        [file.id],
+      ]);
+      expect(targets, [SharedStorageImportDestination.pictures]);
     },
   );
 
@@ -923,7 +997,7 @@ void main() {
     }
     expect(previewImage, findsOneWidget);
     expect(find.bySemanticsLabel('local.JPG 压缩预览'), findsOneWidget);
-    expect(find.text('压缩预览'), findsOneWidget);
+    expect(find.text('本机原片'), findsOneWidget);
     semantics.dispose();
   });
 

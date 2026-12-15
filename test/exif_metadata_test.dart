@@ -5,6 +5,45 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'exif_metadata_fixtures.dart';
 
+Uint8List _jpegWithFrame(
+  Uint8List jpeg, {
+  required int width,
+  required int height,
+  int marker = 0xc0,
+  bool includeFramePayload = true,
+}) {
+  final body = Uint8List.sublistView(jpeg, 2, jpeg.length - 2);
+  final sofPayload = <int>[
+    8,
+    (height >> 8) & 0xff,
+    height & 0xff,
+    (width >> 8) & 0xff,
+    width & 0xff,
+    3,
+    1,
+    0x22,
+    0,
+    2,
+    0x11,
+    1,
+    3,
+    0x11,
+    1,
+  ];
+  return Uint8List.fromList([
+    0xff,
+    0xd8,
+    ...body,
+    0xff,
+    marker,
+    0x00,
+    0x11,
+    if (includeFramePayload) ...sofPayload,
+    0xff,
+    0xd9,
+  ]);
+}
+
 void main() {
   test('reads trusted shooting and original fields from JPEG EXIF', () {
     final metadata = readPhotoExifMetadata(realisticJpegExif());
@@ -35,6 +74,89 @@ void main() {
     );
     expect(metadata?.focalLengthMm, 35);
     expect(metadata?.iso, 200);
+  });
+
+  test('reads JPEG frame dimensions when EXIF has no size tags', () {
+    final tiff = buildTiff(
+      ifd0: standardIfd0(),
+      exif: standardExif(pixelWidth: null, pixelHeight: null),
+    );
+    final metadata = readPhotoExifMetadata(
+      _jpegWithFrame(wrapJpegExif(tiff), width: 1600, height: 1067),
+    );
+    expect(metadata?.cameraBodyLabel, 'SONY ILCE-6400');
+    expect(metadata?.pixelWidth, 1600);
+    expect(metadata?.pixelHeight, 1067);
+    expect(metadata?.resolutionLabel, '1600 × 1067');
+    expect(metadata?.pixelCountLabel, '171 万像素');
+    expect(metadata?.aspectRatioLabel, '1600 : 1067');
+  });
+
+  test('reads JPEG SOF dimensions without any EXIF segment', () {
+    final jpeg = _jpegWithFrame(
+      Uint8List.fromList([0xff, 0xd8, 0xff, 0xd9]),
+      width: 640,
+      height: 480,
+    );
+    final metadata = readPhotoExifMetadata(jpeg);
+    expect(metadata, isNotNull);
+    expect(metadata!.cameraBodyLabel, isNull);
+    expect(metadata.orientation, isNull);
+    expect(metadata.resolutionLabel, '640 × 480');
+    expect(metadata.pixelCountLabel, '30.7 万像素');
+    expect(metadata.aspectRatioLabel, '4 : 3');
+  });
+
+  test('prefers EXIF dimensions over JPEG frame dimensions', () {
+    final metadata = readPhotoExifMetadata(
+      _jpegWithFrame(realisticJpegExif(), width: 1600, height: 1200),
+    );
+    expect(metadata?.resolutionLabel, '6000 × 4000');
+  });
+
+  test('rejects truncated, invalid and non-SOF frame segments', () {
+    final base = Uint8List.fromList([0xff, 0xd8, 0xff, 0xd9]);
+    final valid = _jpegWithFrame(base, width: 640, height: 480);
+    expect(readPhotoExifMetadata(Uint8List.sublistView(valid, 0, 15)), isNull);
+    expect(
+      readPhotoExifMetadata(
+        _jpegWithFrame(
+          base,
+          width: 640,
+          height: 480,
+          includeFramePayload: false,
+        ),
+      ),
+      isNull,
+    );
+    expect(
+      readPhotoExifMetadata(
+        _jpegWithFrame(base, width: 640, height: 480, marker: 0xc4),
+      ),
+      isNull,
+    );
+    expect(
+      readPhotoExifMetadata(_jpegWithFrame(base, width: 0, height: 480)),
+      isNull,
+    );
+  });
+
+  test('keeps EXIF fields when the frame segment is truncated', () {
+    final exifNoSize = wrapJpegExif(
+      buildTiff(
+        ifd0: standardIfd0(),
+        exif: standardExif(pixelWidth: null, pixelHeight: null),
+      ),
+    );
+    final withFrame = _jpegWithFrame(exifNoSize, width: 1600, height: 1067);
+    final truncated = Uint8List.sublistView(
+      withFrame,
+      0,
+      withFrame.length - 12,
+    );
+    final metadata = readPhotoExifMetadata(truncated);
+    expect(metadata?.cameraBodyLabel, 'SONY ILCE-6400');
+    expect(metadata?.resolutionLabel, isNull);
   });
 
   test('parses big-endian JPEG and TIFF containers', () {

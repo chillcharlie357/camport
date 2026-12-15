@@ -31,6 +31,15 @@ tool/flutterw --no-version-check run -d <android-device-id>
 - `--delay-ms=80` 让每条 PTP 命令延迟 80 毫秒。
 - `--no-partial` 关闭分段读取，测试整文件下载。
 - `--port=15741` 更换监听端口，App 连接时同步修改。
+- `--model=ILCE-7M3` 设置 `GetDeviceInfo` 返回的相机型号，默认 `ZV-E10 Mock`；可用不同值检查已保存相机记录和新会话是否按机型区分。
+- `--serial=CAMPORTMOCK02` 设置 `GetDeviceInfo` 返回的序列号，默认 `CAMPORTMOCK01`；同一主机启动多个模拟服务时用不同序列号避免保存记录混淆。
+
+例如模拟一台自定义机型和序列号的相机：
+
+```bash
+tool/flutterw --dart tool/mock_camera.dart \
+  --host="$ip" --port=15741 --model=ILCE-7M3 --serial=CAMPORTMOCK02
+```
 
 运行 `tool/flutterw --no-version-check test test/mock_camera_test.dart` 可单独验证真实适配器和模拟服务之间的连接。测试自动使用随机本机端口，无需预先启动服务。
 

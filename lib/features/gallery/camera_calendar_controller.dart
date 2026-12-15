@@ -203,7 +203,6 @@ final class CameraCalendarController extends ChangeNotifier {
       _lastSync = null;
       _sourceSignature = null;
       _snapshotRevision++;
-      selection.clear();
     } else if (_identity != null &&
         _hasComplete &&
         _sourceSignature != _identity!.metadataSignature) {

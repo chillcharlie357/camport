@@ -73,7 +73,10 @@ the first release.
   too. Browsing never requests original files.
 - **Single-photo preview** opens from the gallery and prefetches neighboring
   previews. Tap the photo to hide or restore controls. Double-tap to zoom around
-  that point or reset, and pinch to zoom and pan. At fit scale, swipe sideways
+  that point or reset, and pinch to zoom and pan. Zoom is capped at 4× and also
+  limited by the decoded image's own pixels against the fitted viewport, so a
+  low-resolution thumbnail cannot be enlarged meaninglessly and the double-tap
+  target follows the same limit. At fit scale, swipe sideways
   to change photos, down to return to the gallery, or up to open shooting
   details. The gallery returns to the viewed photo, and the filmstrip still
   scrolls independently. The preview uses a fixed black canvas in both light
@@ -97,7 +100,9 @@ the first release.
   panel: portrait expands from the bottom, landscape uses a right-side pane.
   It shows available capture time, camera body, lens, exposure mode and
   compensation, metering, white balance, flash, original format and size,
-  EXIF resolution, pixel count, aspect ratio, trustworthy card directory, save
+  resolution (EXIF dimensions, or a complete JPEG SOF header within the bounded
+  prefix when EXIF dimensions are absent), pixel count, aspect ratio, card
+  directory resolved through the PTP association parent chain, save
   status, and the saved path only after a verified save, plus optional GPS.
   Missing fields and empty groups stay hidden; preview dimensions, paired RAW
   metadata, and another file's GPS are never substituted. Coordinates are not
@@ -125,7 +130,7 @@ the first release.
 - **RGB preview histogram**: shown by default below the format tabs and can be
   hidden from More → 筛选与显示, with the choice persisted in the existing v1
   gallery preferences. The source label always matches the displayed bytes
-  (compressed preview, embedded preview · non-RAW original, paired RAW embedded
+  (compressed preview, embedded preview · not the original, paired RAW embedded
   preview, camera thumbnail, or imported original preview) and never claims a
   RAW sensor histogram. Computation uses only already-obtained preview or
   thumbnail bytes, runs in a background isolate, reuses the preview decode
@@ -145,8 +150,9 @@ the first release.
   never changes physical counts. Calendar, gallery, and viewer share that
   selection. The bottom bar shows exactly “已选 X 个文件” (“X files selected”),
   with no date breakdown. Files removed on the camera are deselected
-  automatically, and selection is cleared only after switching cameras or
-  confirming an import. Empty results, load failures with retry, and filter
+  automatically; reconnecting a saved camera keeps selections whose files still
+  exist, and selection is cleared after switching cameras or confirming an
+  import. Empty results, load failures with retry, and filter
   switches with active selections keep the selection consistent. Gallery
   surfaces follow `ThemeData` / `colorScheme` for light and dark themes (#61
   owns the global dark-theme switch) and adapt to portrait and landscape.
@@ -159,15 +165,21 @@ the first release.
   the preview), preserving exact source bytes (no resize, transcode, or
   re-encode).
 - Batch confirmation summarizes only pending originals by format, count, and
-  total size, and reports already-saved or queued files that were skipped.
+  total size, and reports already-saved or queued files that were skipped for
+  the selected target. Reuse is target-aware, so the same source can still be
+  imported to a different target.
   Cancelling or a failed enqueue keeps the selection; a successful enqueue
   clears it.
 - The Pictures target routes JPEG/PNG to `Pictures/CamPort` and RAW/MP4 to
   `Download/CamPort` according to Android collection support. The Downloads
   target stores all originals together.
 - Verified `.part` writes with rollback; a persistent queue supports per-file
-  progress, pause, resume, cancel, failed retry, and restart recovery. A camera
-  identity mismatch never resumes the queue, and permission loss or an
+  progress, global pause/resume, per-job pause, resume and retry, cancel, and
+  restart recovery without starting unrelated jobs. Shared-storage
+  verification streams the published file for its length and SHA-256 check
+  with bounded memory, and viewing a saved local original verifies the bytes it
+  already read instead of reading the file twice. A camera identity mismatch
+  never resumes the queue, and permission loss or an
   unconfirmed publication is never reported as success.
 - Import detail shows the actual system-returned save location, retry count,
   latest error, publication and verification results, and local SHA-256.
@@ -196,8 +208,9 @@ portrait/landscape; device acceptance for those V4 features is still pending.
 The histogram is computed from the displayed preview image rather than RAW
 sensor data, and is hidden while a saved local original is shown. Shooting
 details currently parse JPEG/TIFF EXIF from the first 64 KiB of the current
-original only; opaque internal camera directory identifiers are hidden rather
-than shown as card paths.
+original only, plus JPEG SOF dimensions when EXIF dimensions are missing;
+card directories are resolved from PTP association parents and hidden rather
+than fabricated when the chain cannot be verified.
 
 V4 calendar offline sync, calibration-failure preservation, rebuild
 confirmation, and offline transfer blocking are covered by snapshot and

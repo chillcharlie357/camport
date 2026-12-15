@@ -13,15 +13,29 @@ import '../domain/models/photo_exif_metadata.dart';
 PhotoExifMetadata? readPhotoExifMetadata(Uint8List bytes) {
   try {
     final location = _locateTiff(bytes);
-    if (location == null) return null;
-    return _TiffMetadataReader(
-      bytes,
-      location.start,
-      location.bigEndian,
-    ).read();
+    final frame = _locateJpegFrame(bytes);
+    if (location != null) {
+      return _TiffMetadataReader(
+        bytes,
+        location.start,
+        location.bigEndian,
+      ).read(fallbackWidth: frame?.width, fallbackHeight: frame?.height);
+    }
+    if (frame == null) return null;
+    return PhotoExifMetadata(
+      pixelWidth: frame.width,
+      pixelHeight: frame.height,
+    );
   } catch (_) {
     return null;
   }
+}
+
+final class _JpegFrame {
+  const _JpegFrame(this.width, this.height);
+
+  final int width;
+  final int height;
 }
 
 final class _TiffLocation {
@@ -89,6 +103,49 @@ _TiffLocation? _locateTiff(Uint8List bytes) {
   return null;
 }
 
+_JpegFrame? _locateJpegFrame(Uint8List bytes) {
+  if (bytes.length < 4 || bytes[0] != 0xff || bytes[1] != 0xd8) return null;
+  var position = 2;
+  for (var segment = 0; segment < 4096; segment++) {
+    if (position >= bytes.length || bytes[position] != 0xff) return null;
+    var markerPosition = position + 1;
+    while (markerPosition < bytes.length && bytes[markerPosition] == 0xff) {
+      markerPosition++;
+    }
+    if (markerPosition >= bytes.length) return null;
+    final marker = bytes[markerPosition];
+    if (marker == 0xda || marker == 0xd9) return null;
+    if (marker == 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
+      position = markerPosition + 1;
+      continue;
+    }
+    if (markerPosition + 3 > bytes.length) return null;
+    final length = bytes[markerPosition + 1] << 8 | bytes[markerPosition + 2];
+    if (length < 2) return null;
+    final payload = markerPosition + 3;
+    final end = markerPosition + 1 + length;
+    if (end > bytes.length || end <= payload) return null;
+    if (_isStartOfFrame(marker)) {
+      if (length < 8 || payload + 5 > end) return null;
+      final height = bytes[payload + 1] << 8 | bytes[payload + 2];
+      final width = bytes[payload + 3] << 8 | bytes[payload + 4];
+      if (width <= 0 || height <= 0 || width > 200000 || height > 200000) {
+        return null;
+      }
+      return _JpegFrame(width, height);
+    }
+    position = end;
+  }
+  return null;
+}
+
+bool _isStartOfFrame(int marker) =>
+    marker >= 0xc0 &&
+    marker <= 0xcf &&
+    marker != 0xc4 &&
+    marker != 0xc8 &&
+    marker != 0xcc;
+
 bool _isTiffHeader(Uint8List bytes, int start) {
   if (start < 0 || start + 8 > bytes.length) return false;
   final little =
@@ -146,7 +203,7 @@ final class _TiffMetadataReader {
   int? _i32(int offset) =>
       _inBounds(offset, 4) ? _view.getInt32(offset, _endian) : null;
 
-  PhotoExifMetadata read() {
+  PhotoExifMetadata read({int? fallbackWidth, int? fallbackHeight}) {
     if (_u16(base + 2) != 42) return const PhotoExifMetadata();
     final ifd0Offset = _u32(base + 4);
     if (ifd0Offset == null || ifd0Offset == 0) {
@@ -171,8 +228,18 @@ final class _TiffMetadataReader {
     final ifdHeight = _dimension(ifd0[0x0101]);
     final exifWidth = _dimension(exif[0xa002]);
     final exifHeight = _dimension(exif[0xa003]);
-    final width = exifWidth ?? ifdWidth;
-    final height = exifHeight ?? ifdHeight;
+    final exifResolution = exifWidth != null && exifHeight != null;
+    final ifdResolution = ifdWidth != null && ifdHeight != null;
+    final width = exifResolution
+        ? exifWidth
+        : ifdResolution
+        ? ifdWidth
+        : fallbackWidth;
+    final height = exifResolution
+        ? exifHeight
+        : ifdResolution
+        ? ifdHeight
+        : fallbackHeight;
     final hasResolution = width != null && height != null;
 
     final dateTime = _parseExifDate(_ascii(ifd0[0x0132]));

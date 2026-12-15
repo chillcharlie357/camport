@@ -133,6 +133,16 @@ class FlowBackground extends TransferBackground {
 class FlowFactory implements CameraSessionFactory {
   String cameraId = camera.id;
   String displayName = 'Sony ZV-E10';
+  List<CameraFile> files = const [
+    CameraFile(
+      id: 'jpeg-1',
+      name: 'DSC_0001.JPG',
+      extension: 'JPG',
+      format: CameraFileFormat.jpeg,
+      byteLength: 4096,
+      thumbnailKey: 'version-1',
+    ),
+  ];
   bool transportLost = false;
   int downloads = 0;
   int searches = 0;
@@ -230,18 +240,7 @@ class FlowSession
   Future<CameraPage<CameraFile>> listFiles({
     String? cursor,
     bool newestFirst = false,
-  }) async => CameraPage(
-    items: const [
-      CameraFile(
-        id: 'jpeg-1',
-        name: 'DSC_0001.JPG',
-        extension: 'JPG',
-        format: CameraFileFormat.jpeg,
-        byteLength: 4096,
-        thumbnailKey: 'version-1',
-      ),
-    ],
-  );
+  }) async => CameraPage(items: factory.files);
 
   @override
   Future<CameraMetadataRefresh> refreshMetadata({
@@ -748,6 +747,67 @@ void main() {
       }
       expect(runtime.connected, isTrue);
       expect(factory.searches, 1);
+    },
+  );
+
+  test(
+    'reconnecting a saved camera keeps selections that still exist',
+    () async {
+      final raw = CameraFile(
+        id: 'raw-2',
+        name: 'DSC_0002.ARW',
+        extension: 'ARW',
+        format: CameraFileFormat.raw,
+        byteLength: 8192,
+        capturedAt: DateTime.utc(2026, 12, 1, 8),
+        thumbnailKey: 'version-2',
+      );
+      factory.files = [...factory.files, raw];
+      await runtime.connectFromQr(credential);
+      final first = runtime.calendarController('camera-1');
+      await first.ready;
+      expect(first.files.map((file) => file.id), ['jpeg-1', 'raw-2']);
+      for (final file in first.files) {
+        first.selection.toggleFile(file);
+      }
+      expect(first.selection.ids, {'jpeg-1', 'raw-2'});
+
+      await runtime.disconnect();
+      expect(runtime.connected, isFalse);
+
+      factory.files = [factory.files.first];
+      await runtime.connectSaved(runtime.lastProfile!);
+      final second = runtime.calendarController('camera-1');
+      expect(second, isNot(same(first)));
+      expect(second.selection, same(first.selection));
+      await second.ready;
+      expect(second.files.map((file) => file.id), ['jpeg-1']);
+      expect(second.selection.ids, {'jpeg-1'});
+    },
+  );
+
+  test(
+    'connecting a different camera clears the previous camera selection',
+    () async {
+      await runtime.connectFromQr(credential);
+      final first = runtime.calendarController('camera-1');
+      await first.ready;
+      first.selection.toggleFile(first.files.single);
+      expect(first.selection.ids, {'jpeg-1'});
+
+      await runtime.disconnect();
+      factory.cameraId = 'camera-2';
+      await runtime.connectFromQr(credential);
+      final second = runtime.calendarController('camera-2');
+      await second.ready;
+      expect(second.selection.isEmpty, isTrue);
+
+      await runtime.disconnect();
+      factory.cameraId = 'camera-1';
+      await runtime.connectFromQr(credential);
+      final third = runtime.calendarController('camera-1');
+      expect(third, isNot(same(first)));
+      expect(third.selection.isEmpty, isTrue);
     },
   );
 

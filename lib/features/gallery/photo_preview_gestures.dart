@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
 
@@ -35,8 +37,10 @@ Matrix4 photoPreviewZoomMatrix({
   required Offset focalPoint,
   required Size viewport,
   double scale = photoPreviewDoubleTapZoom,
+  double maxScale = photoPreviewMaxZoom,
 }) {
-  final clampedScale = scale.clamp(1.0, photoPreviewMaxZoom).toDouble();
+  final upper = maxScale.clamp(1.0, photoPreviewMaxZoom).toDouble();
+  final clampedScale = scale.clamp(1.0, upper).toDouble();
   if (clampedScale <= 1.0001) return Matrix4.identity();
   final minX = viewport.width * (1 - clampedScale);
   final minY = viewport.height * (1 - clampedScale);
@@ -46,19 +50,73 @@ Matrix4 photoPreviewZoomMatrix({
     ..setTranslationRaw(tx, ty, 0);
 }
 
+/// Largest meaningful zoom for an image at its current fit scale.
+///
+/// A decoded thumbnail or preview cannot gain detail beyond its own pixels,
+/// so the fixed 4x cap is reduced when the image has fewer pixels than the
+/// viewport. Unknown dimensions keep the fixed cap while data is loading.
+double photoPreviewZoomLimit({
+  required Size viewport,
+  int? imageWidth,
+  int? imageHeight,
+}) {
+  if (imageWidth == null ||
+      imageHeight == null ||
+      imageWidth <= 0 ||
+      imageHeight <= 0 ||
+      viewport.width <= 0 ||
+      viewport.height <= 0) {
+    return photoPreviewMaxZoom;
+  }
+  final fitScale = math.min(
+    viewport.width / imageWidth,
+    viewport.height / imageHeight,
+  );
+  if (!fitScale.isFinite || fitScale <= 0) return photoPreviewMaxZoom;
+  return (1 / fitScale).clamp(1.0, photoPreviewMaxZoom).toDouble();
+}
+
+double photoPreviewDoubleTapScale({
+  required Size viewport,
+  int? imageWidth,
+  int? imageHeight,
+}) {
+  final limit = photoPreviewZoomLimit(
+    viewport: viewport,
+    imageWidth: imageWidth,
+    imageHeight: imageHeight,
+  );
+  return math.min(photoPreviewDoubleTapZoom, limit);
+}
+
 /// Keeps a zoomed image inside the viewport after rotation.
-Matrix4 photoPreviewClampMatrix(Matrix4 matrix, Size viewport) {
-  final scale = matrix.getMaxScaleOnAxis();
+Matrix4 photoPreviewClampMatrix(
+  Matrix4 matrix,
+  Size viewport, {
+  double maxScale = photoPreviewMaxZoom,
+}) {
+  var scale = matrix.getMaxScaleOnAxis();
   if (scale <= 1.0001) return Matrix4.identity();
-  final translation = matrix.getTranslation();
+  var result = matrix;
+  final upper = maxScale.clamp(1.0, photoPreviewMaxZoom).toDouble();
+  if (scale > upper + 0.0001) {
+    final center = viewport.center(Offset.zero);
+    final adjust = Matrix4.identity()
+      ..translateByDouble(center.dx, center.dy, 0, 1)
+      ..scaleByDouble(upper / scale, upper / scale, 1, 1)
+      ..translateByDouble(-center.dx, -center.dy, 0, 1);
+    result = adjust * matrix;
+    scale = result.getMaxScaleOnAxis();
+  }
+  final translation = result.getTranslation();
   final minX = viewport.width * (1 - scale);
   final minY = viewport.height * (1 - scale);
   final tx = translation.x.clamp(minX, 0.0).toDouble();
   final ty = translation.y.clamp(minY, 0.0).toDouble();
   if ((tx - translation.x).abs() < 0.01 && (ty - translation.y).abs() < 0.01) {
-    return matrix;
+    return result;
   }
-  return matrix.clone()..setTranslationRaw(tx, ty, 0);
+  return result.clone()..setTranslationRaw(tx, ty, 0);
 }
 
 bool photoPreviewMatrixDiffers(Matrix4 a, Matrix4 b, {double epsilon = 0.001}) {

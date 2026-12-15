@@ -134,6 +134,7 @@ class CameraTransport extends PtpIpTransport {
   int _storageReads = 0;
   List<int> handles = [1, 2, 3, 4, 5];
   final names = <int, String>{};
+  final parents = <int, int>{};
   Completer<void>? metadataGate;
   final metadataStarted = Completer<void>();
   Completer<void>? handlesGate;
@@ -261,6 +262,7 @@ class CameraTransport extends PtpIpTransport {
             extension: extension,
             modified: modified,
             name: names[parameters.first],
+            parent: parents[parameters.first] ?? 0,
           ),
         );
       case 0x9803:
@@ -711,6 +713,56 @@ void main() {
         adapter.listFiles(cursor: first.nextCursor),
         throwsA(anything),
       );
+    },
+  );
+  test(
+    'resolves card directories through Sony association parent chains',
+    () async {
+      wire.handles = [1, 2, 3, 4, 5];
+      wire.directories.addAll([1, 2]);
+      wire.names[1] = 'DCIM';
+      wire.names[2] = '100MSDCF';
+      wire.parents[2] = 1;
+      wire.parents[3] = 2;
+      wire.parents[4] = 99;
+      wire.parents[5] = 3;
+      await adapter.connect(candidate());
+      final page = await adapter.listFiles();
+      expect(page.items.map((file) => file.id), [
+        '00010001:00000003',
+        '00010001:00000004',
+        '00010001:00000005',
+      ]);
+      expect(page.items[0].directory, 'DCIM/100MSDCF');
+      expect(page.items[1].directory, contains(adapter.profile!.id));
+      expect(page.items[2].directory, contains(adapter.profile!.id));
+    },
+  );
+  test(
+    'rejects invalid, cyclic and non-directory Sony parent chains',
+    () async {
+      wire.handles = [1, 2, 3, 4, 5, 6, 7];
+      wire.directories.addAll([1, 2, 4, 5]);
+      wire.names[1] = '..';
+      wire.names[2] = '100MSDCF';
+      wire.parents[2] = 1;
+      wire.parents[3] = 2;
+      wire.names[4] = 'DCIM';
+      wire.names[5] = '100MSDCF';
+      wire.parents[4] = 5;
+      wire.parents[5] = 4;
+      wire.parents[6] = 5;
+      wire.parents[7] = 3;
+      await adapter.connect(candidate());
+      final page = await adapter.listFiles();
+      expect(page.items.map((file) => file.id), [
+        '00010001:00000003',
+        '00010001:00000006',
+        '00010001:00000007',
+      ]);
+      for (final file in page.items) {
+        expect(file.directory, contains(adapter.profile!.id));
+      }
     },
   );
   test('stable revision ignores free space and address, changes on metadata or storage', () async {

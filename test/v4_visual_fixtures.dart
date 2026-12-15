@@ -26,7 +26,9 @@ class VisualBackground extends FlowBackground {
 }
 
 class VisualCameraFactory extends FlowFactory {
-  VisualCameraFactory._(this.files, this.photos);
+  VisualCameraFactory._(List<CameraFile> files, this.photos) {
+    this.files = files;
+  }
 
   factory VisualCameraFactory.fromBaseline() {
     final prototype = File(
@@ -50,7 +52,6 @@ class VisualCameraFactory extends FlowFactory {
     return VisualCameraFactory._(files, photos);
   }
 
-  final List<CameraFile> files;
   final List<Uint8List> photos;
 
   static Uint8List _cleanPhoto(String dataUrl) {

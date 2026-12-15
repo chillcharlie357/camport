@@ -24,6 +24,24 @@ enum PublicationStatus {
   unknown,
 }
 
+extension TransferStateStatus on TransferState {
+  /// Work the queue can be executing or about to execute.
+  bool get isInFlight =>
+      this == TransferState.queued ||
+      this == TransferState.connecting ||
+      this == TransferState.copying;
+
+  /// Work that a global or per-job resume may pick up.
+  bool get isRunnable =>
+      this == TransferState.queued || this == TransferState.interrupted;
+
+  /// Work that can be scheduled again after stopping for any reason.
+  bool get isResumableFailure =>
+      this == TransferState.failed ||
+      this == TransferState.cancelled ||
+      this == TransferState.interrupted;
+}
+
 /// Durable identity and local import state. [checksum] is a SHA-256 of the
 /// downloaded local bytes, not a checksum supplied or verified by the camera.
 final class TransferJob {

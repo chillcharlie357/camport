@@ -335,17 +335,15 @@ class _CameraCalendarScreenState extends State<CameraCalendarScreen>
     if (_importing || files.isEmpty) return;
     final selection = calendar.selection;
     final session = calendar.session;
-    final summary = summarizeGalleryImport(
-      files: files,
-      jobs: widget.importedJobs?.call() ?? const [],
-      cameraId: widget.cameraId,
-    );
+    final importedJobs = widget.importedJobs;
     setState(() => _importing = true);
     try {
       final choice = await showGalleryImportDialog(
         context,
-        files: summary.pendingFiles,
-        skippedCount: summary.skippedCount,
+        files: files,
+        jobs: importedJobs?.call() ?? const [],
+        cameraId: widget.cameraId,
+        resolveDestination: widget.resolveDestination,
         hasSharedStorage: widget.hasSharedStorage,
       );
       if (!mounted || choice == null) return;
@@ -353,17 +351,19 @@ class _CameraCalendarScreenState extends State<CameraCalendarScreen>
         widget.onOpenQueue?.call();
         return;
       }
-      if (widget.isConnected?.call() == false) {
-        throw StateError('相机已断开，请重连后重试');
-      }
-      if (session != calendar.session ||
-          selection != calendar.selection ||
-          !files.every(selection.stillSelected)) {
-        throw StateError('所选文件已变化，请重新确认');
-      }
-      final target = widget.resolveDestination?.call(choice.kind);
-      if (target == null) throw StateError('缺少保存目标，无法导入');
-      await action(summary.pendingFiles, target);
+      final confirmation = resolveGalleryImportChoice(
+        choice: choice,
+        files: files,
+        importedJobs: importedJobs,
+        cameraId: widget.cameraId,
+        resolveDestination: widget.resolveDestination,
+        isConnected: () => widget.isConnected?.call() != false,
+        selectionStillSelected: () =>
+            session == calendar.session &&
+            selection == calendar.selection &&
+            files.every(selection.stillSelected),
+      );
+      await action(confirmation.pendingFiles, confirmation.target);
       if (!mounted || session != calendar.session) return;
       selection.removeImported(files);
       widget.onOpenQueue?.call();
