@@ -72,6 +72,17 @@ the first release.
   entries with only some members selected show a partial marker. Markers read
   the existing selection and import records, only visible-neighborhood
   thumbnails are requested, and browsing never downloads originals.
+- **RGB preview histogram**: shown by default below the format tabs and can be
+  hidden from More → 筛选与显示, with the choice persisted in the existing v1
+  gallery preferences. The source label always matches the displayed bytes
+  (compressed preview, embedded preview · non-RAW original, paired RAW embedded
+  preview, camera thumbnail, or imported original preview) and never claims a
+  RAW sensor histogram. Computation uses only already-obtained preview or
+  thumbnail bytes, runs in a background isolate, reuses the preview decode
+  ceiling (12 MiB pixels, 16384 px edge, JPEG 1/2/4/8 DCT downscale toward a
+  1024 px longest edge), and samples at most 65,536 pixels. Disabling stops further computation;
+  corrupt or missing images hide the chart, and generation tokens discard late
+  results after switching image, format, or source. No original is requested.
 - **Compressed preview fallback**: valid local cache or imported original,
   unique paired RAW embedded preview, camera-generated Sony JPEG preview
   (`0x9803` + `0xD8B0` on the verified ZV-E10 path), bounded embedded preview,
@@ -120,9 +131,12 @@ calendar, gallery pagination, thumbnail, orientation, and compressed-preview
 paths have been verified on a real ZV-E10. Full hardware acceptance and
 performance baselines are still in progress, so CamPort does not yet claim
 broad model compatibility or benchmark superiority over other apps.
-The V4 single-photo preview layout, metadata row, format tabs, and configurable
-filmstrip/markers are covered by automated widget tests in light/dark and
-portrait/landscape; device acceptance for those V4 features is still pending.
+The V4 single-photo preview layout, metadata row, format tabs, configurable
+filmstrip/markers, and RGB preview histogram are covered by automated widget
+tests in light/dark and portrait/landscape; device acceptance for those V4
+features is still pending. The histogram is computed from the displayed preview
+image rather than RAW sensor data, and is hidden while a saved local original
+is shown.
 
 V4 calendar offline sync, calibration-failure preservation, rebuild
 confirmation, and offline transfer blocking are covered by snapshot and
