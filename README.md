@@ -49,9 +49,12 @@ the first release.
   follow the active light/dark theme and portrait/landscape layouts.
 - **Full gallery** opens at the selected date and groups entries by capture
   date. It scrolls vertically only and pages in both directions like a database
+  cursor, de-duplicating overlapping pages and stopping cleanly on a repeated
   cursor. Only visible thumbnails and the next row are requested, with a bounded
   scheduler, a 32 MiB memory LRU, and a bounded disk cache; importing drops
-  thumbnail concurrency to one.
+  thumbnail concurrency to one. Rotation and returning from the preview keep
+  the scrolled photo anchored; changing time order, merge, or page size does
+  too. Browsing never requests original files.
 - **Single-photo preview** opens from the gallery, swipes horizontally between
   adjacent files, supports zoom, and prefetches neighboring previews on both
   sides. It uses a fixed black canvas in both light and dark themes, shows the
@@ -62,6 +65,19 @@ the first release.
   format, size, capture time, and preview source. Lightweight format tabs
   appear only for merged multi-member entries; single-format entries have no
   format button. Switching formats never requests full originals.
+- **Shooting details** are read from only the current original's bounded
+  JPEG/TIFF EXIF header (up to 64 KiB through the session's preview range
+  source; never a full original download). The preview shows available focal
+  length, aperture, shutter, and ISO in familiar camera units. The info button,
+  an upward swipe, or tapping the exposure summary opens a scrollable details
+  panel: portrait expands from the bottom, landscape uses a right-side pane.
+  It shows available capture time, camera body, lens, exposure mode and
+  compensation, metering, white balance, flash, original format and size,
+  EXIF resolution, pixel count, aspect ratio, trustworthy card directory, save
+  status, and the saved path only after a verified save, plus optional GPS.
+  Missing fields and empty groups stay hidden; preview dimensions, paired RAW
+  metadata, and another file's GPS are never substituted. Coordinates are not
+  logged, and stale metadata is ignored when switching images or formats.
 - **Configurable filmstrip and markers**: the preview shows a horizontal
   filmstrip below the photo by default at medium size. More → 筛选与显示 lets
   the user hide it or choose small, medium, or large; the preference survives
@@ -82,16 +98,34 @@ the first release.
   completed, published, verified job counts as saved; saved JPEG/PNG files open
   from the local copy while RAW keeps its original format, reusing the existing
   destination routing and length/SHA-256 verification.
+- **RGB preview histogram**: shown by default below the format tabs and can be
+  hidden from More → 筛选与显示, with the choice persisted in the existing v1
+  gallery preferences. The source label always matches the displayed bytes
+  (compressed preview, embedded preview · non-RAW original, paired RAW embedded
+  preview, camera thumbnail, or imported original preview) and never claims a
+  RAW sensor histogram. Computation uses only already-obtained preview or
+  thumbnail bytes, runs in a background isolate, reuses the preview decode
+  ceiling (12 MiB pixels, 16384 px edge, JPEG 1/2/4/8 DCT downscale toward a
+  1024 px longest edge), and samples at most 65,536 pixels. Disabling stops further computation;
+  corrupt or missing images hide the chart, and generation tokens discard late
+  results after switching image, format, or source. No original is requested.
 - **Compressed preview fallback**: valid local cache or imported original,
   unique paired RAW embedded preview, camera-generated Sony JPEG preview
   (`0x9803` + `0xD8B0` on the verified ZV-E10 path), bounded embedded preview,
   then thumbnail fallback. Preview memory is capped at 24 MiB. CamPort never
   downloads a complete RAW or JPEG just to generate a preview.
-- Format filters (RAW, JPEG, PNG, MP4) and same-name RAW/JPG/PNG merge.
-- Calendar, gallery, and viewer share one selection state. The bottom bar shows
-  exactly “已选 X 个文件” (“X files selected”), with no date breakdown. Files
-  removed on the camera are deselected automatically, and selection is cleared
-  only after switching cameras or confirming an import.
+- **Filters, merge, and day selection**: format filters run before same-name
+  RAW/JPG/PNG merge and appear in the order All, JPEG, RAW, PNG, MP4. Day
+  headers offer 全选/取消全选; day select-all, partial entries, cross-date
+  selection, and clear all operate on one physical-file set, and merged display
+  never changes physical counts. Calendar, gallery, and viewer share that
+  selection. The bottom bar shows exactly “已选 X 个文件” (“X files selected”),
+  with no date breakdown. Files removed on the camera are deselected
+  automatically, and selection is cleared only after switching cameras or
+  confirming an import. Empty results, load failures with retry, and filter
+  switches with active selections keep the selection consistent. Gallery
+  surfaces follow `ThemeData` / `colorScheme` for light and dark themes (#61
+  owns the global dark-theme switch) and adapt to portrait and landscape.
 - Thumbnails and previews resolve [orientation](docs/research/sony-ptpip-protocol.md#拍摄方向)
   on demand and apply it once. Original file bytes stay unchanged.
 
@@ -132,9 +166,14 @@ paths have been verified on a real ZV-E10. Full hardware acceptance and
 performance baselines are still in progress, so CamPort does not yet claim
 broad model compatibility or benchmark superiority over other apps.
 The V4 single-photo preview layout, metadata row, format tabs, configurable
-filmstrip/markers, and current-format download are covered by automated widget
-tests in light/dark and portrait/landscape; device acceptance for those V4
-features is still pending.
+filmstrip/markers, current-format download, RGB preview histogram, and EXIF
+shooting details are covered by automated widget tests in light/dark and
+portrait/landscape; device acceptance for those V4 features is still pending.
+The histogram is computed from the displayed preview image rather than RAW
+sensor data, and is hidden while a saved local original is shown. Shooting
+details currently parse JPEG/TIFF EXIF from the first 64 KiB of the current
+original only; opaque internal camera directory identifiers are hidden rather
+than shown as card paths.
 
 V4 calendar offline sync, calibration-failure preservation, rebuild
 confirmation, and offline transfer blocking are covered by snapshot and
@@ -143,6 +182,12 @@ separately verified on a physical device.
 
 Remote capture, live view, camera settings, USB/MTP import, and rating write-back
 are out of scope for the first release.
+
+The V4 gallery filtering, merge, day selection, bidirectional paging,
+anchor-preservation, and light/dark/rotation behavior are covered by automated
+widget and unit tests; device acceptance for those V4 gallery interactions is
+still pending. The global dark-theme switch is tracked in #61, and the V4
+preview redesign is tracked separately.
 
 ## Verified on device
 

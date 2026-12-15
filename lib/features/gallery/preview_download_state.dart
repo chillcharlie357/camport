@@ -189,7 +189,11 @@ PreviewDownloadStatus resolvePreviewDownloadStatus({
       phase: PreviewDownloadPhase.failed,
       connected: connected,
       job: failed,
-      error: failed.lastError ?? '导入失败',
+      error:
+          failed.lastError ??
+          (failed.state == TransferState.completed
+              ? '尚未确认发布成功，未标记为已保存'
+              : '导入失败'),
     );
   }
   if (localSavedPath != null) {

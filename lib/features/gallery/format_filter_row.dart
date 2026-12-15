@@ -183,6 +183,14 @@ class GalleryDisplaySheet extends StatelessWidget {
                     ],
                   ),
                 ),
+                SwitchListTile(
+                  key: const ValueKey('histogram-visible-switch'),
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 8),
+                  title: const Text('显示预览直方图'),
+                  subtitle: const Text('基于当前预览图像，不代表 RAW 传感器数据'),
+                  value: controller.histogramVisible,
+                  onChanged: controller.setHistogramVisible,
+                ),
                 if (controller.persistenceError != null)
                   Padding(
                     padding: const EdgeInsets.only(top: 4),
@@ -192,10 +200,27 @@ class GalleryDisplaySheet extends StatelessWidget {
                       style: TextButton.styleFrom(
                         minimumSize: const Size(48, 48),
                       ),
-                      child: const Text('胶片带设置保存失败，点击重试'),
+                      child: const Text('显示设置保存失败，点击重试'),
                     ),
                   ),
               ],
+              const Divider(),
+              const Text('拍摄时间'),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final order in GalleryTimeOrder.values)
+                    ChoiceChip(
+                      label: Text(
+                        order == GalleryTimeOrder.newestFirst ? '最新优先' : '最早优先',
+                      ),
+                      selected: controller.timeOrder == order,
+                      onSelected: (_) => controller.setTimeOrder(order),
+                    ),
+                ],
+              ),
               const Divider(),
               ListTile(
                 minTileHeight: 48,
