@@ -1,148 +1,266 @@
+import json
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlparse
 
-from tool.release import build_version, eligible_pr, prepare, publish, tag_commit
-import json
+from tool.release import parse_tag, prepare, publish, tag_commit
 
 
 SHA = "a" * 40
+_UNSET = object()
 
 
 class FakeGh:
-    """Stateful GitHub fake modelling the release publish flow.
+    """Stateful GitHub REST fake for the release flow."""
 
-    A draft release has no git tag yet, so `releases/tags/{tag}` is not used;
-    releases are looked up through the list endpoint and their numeric id.
-    """
-
-    def __init__(self, releases=(), tag=None, upload_error=None):
+    def __init__(
+        self,
+        releases=(),
+        tag=_UNSET,
+        upload_error=None,
+        list_hides_created=False,
+    ):
         self.calls = []
-        self.releases = {r["tag_name"]: dict(r) for r in releases}
-        self._next_id = max((r.get("id", 0) for r in releases), default=0)
-        self.tag = tag
+        self.releases = {release["tag_name"]: dict(release) for release in releases}
+        self._next_id = max(
+            (release.get("id", 0) for release in releases),
+            default=0,
+        )
+        self._next_asset_id = 100
+        self.tag = (
+            {"object": {"type": "commit", "sha": SHA}}
+            if tag is _UNSET
+            else tag
+        )
         self.upload_error = upload_error
         self.stale_asset_polls = 0
+        self.list_hides_created = list_hides_created
 
     def __call__(self, *args):
         self.calls.append(args)
-        if args[0] == "api":
-            return self._api(args)
-        if args[:2] == ("release", "create"):
-            return self._create(args)
-        if args[:2] == ("release", "upload"):
-            return self._upload(args)
-        return {}
+        return self._api(args)
+
+    @staticmethod
+    def _flag(args, name):
+        try:
+            return args[args.index(name) + 1]
+        except (ValueError, IndexError):
+            return None
+
+    @staticmethod
+    def _boolean(value):
+        return value == "true"
+
+    @staticmethod
+    def _value_for(args, flag, key):
+        for index, arg in enumerate(args):
+            if arg == flag and args[index + 1].startswith(f"{key}="):
+                return args[index + 1].split("=", 1)[1]
+        return None
+
+    def _release_by_id(self, release_id):
+        return next(
+            (
+                release
+                for release in self.releases.values()
+                if release.get("id") == release_id
+            ),
+            None,
+        )
 
     def _api(self, args):
-        path = args[1]
+        endpoint = next(
+            (arg for arg in args[1:] if str(arg).startswith("repos/")),
+            "",
+        )
+        parsed = urlparse(endpoint)
+        path = parsed.path
+        query = parse_qs(parsed.query)
+        method = (self._flag(args, "--method") or "GET").upper()
+
         if "/git/ref/tags/" in path:
             return self.tag
         if "/releases/tags/" in path:
-            return self.releases.get(path.rsplit("/", 1)[-1])
-        clean = path.split("?")[0]
-        if clean.endswith("/releases"):
+            tag = path.rsplit("/", 1)[-1]
+            release = self.releases.get(tag)
+            if release is None or release.get("draft"):
+                return None
+            return release
+        if path.endswith("/releases") and method == "GET":
+            if self.list_hides_created:
+                return []
             return list(self.releases.values())
-        if "/releases/" in clean:
-            rid = int(clean.rsplit("/", 1)[-1])
-            release = next((r for r in self.releases.values()
-                            if r.get("id") == rid), None)
+        if path.endswith("/releases") and method == "POST":
+            self._next_id += 1
+            release = {
+                "id": self._next_id,
+                "tag_name": self._value_for(args, "-f", "tag_name"),
+                "draft": True,
+                "prerelease": False,
+                "target_commitish": None,
+                "name": None,
+                "body": None,
+                "assets": [],
+            }
+            for key in ("tag_name", "target_commitish", "name", "body"):
+                release[key] = self._value_for(args, "-f", key)
+            for key in ("draft", "prerelease"):
+                value = self._value_for(args, "-F", key)
+                if value is not None:
+                    release[key] = self._boolean(value)
+            if not release["tag_name"]:
+                raise AssertionError(f"tag_name flag missing in {args}")
+            self.releases[release["tag_name"]] = release
+            return dict(release)
+        if "/releases/assets/" in path and method == "DELETE":
+            asset_id = int(path.rsplit("/", 1)[-1])
+            for release in self.releases.values():
+                release["assets"] = [
+                    asset
+                    for asset in release.get("assets", [])
+                    if asset.get("id") != asset_id
+                ]
+            return None
+        if "/assets" in path and method == "POST":
+            if self.upload_error is not None:
+                raise self.upload_error
+            release_id = int(path.split("/releases/", 1)[1].split("/", 1)[0])
+            release = self._release_by_id(release_id)
+            name = query["name"][0]
+            self._next_asset_id += 1
+            asset = {"id": self._next_asset_id, "name": name}
+            release["assets"].append(asset)
+            return asset
+        if "/releases/" in path:
+            release_id = int(path.rsplit("/", 1)[-1])
+            release = self._release_by_id(release_id)
+            if method == "PATCH":
+                for key in ("draft", "prerelease"):
+                    value = self._value_for(args, "-F", key)
+                    if value is not None:
+                        release[key] = self._boolean(value)
+                release["make_latest"] = self._value_for(
+                    args, "-f", "make_latest"
+                )
+                return dict(release)
             if release is not None and self.stale_asset_polls > 0:
                 self.stale_asset_polls -= 1
                 return {**release, "assets": []}
             return release
         return {}
 
-    def _create(self, args):
-        tag = args[2]
-        self._next_id += 1
-        release = {"id": self._next_id, "tag_name": tag, "draft": True,
-                   "target_commitish": None, "assets": []}
-        if "--target" in args:
-            release["target_commitish"] = args[args.index("--target") + 1]
-        self.releases[tag] = release
-        return f"https://github.com/owner/repo/releases/tag/{tag}"
-
-    def _upload(self, args):
-        if self.upload_error is not None:
-            raise self.upload_error
-        tag = args[2]
-        start = args.index("--clobber") + 1
-        names = {a.rsplit("/", 1)[-1] for a in args[start:]}
-        self.releases[tag]["assets"] = [{"name": n} for n in sorted(names)]
-        return ""
-
 
 class ReleaseTests(unittest.TestCase):
-    def test_main_push_waits_for_merged_pr_and_emits_one_version(self):
+    def test_parse_tag_supports_platform_version_and_channel(self):
+        stable = parse_tag("android-v0.1.8")
+        self.assertEqual(
+            stable,
+            {
+                "tag": "android-v0.1.8",
+                "platform": "android",
+                "version": "0.1.8",
+                "channel": "stable",
+                "channel_number": None,
+                "prerelease": False,
+            },
+        )
+        self.assertEqual(parse_tag("android-0.1.8-release")["channel"], "stable")
+        self.assertEqual(parse_tag("android-v0.1.8-stable")["channel"], "stable")
+        for channel in ("test", "beta", "rc", "alpha"):
+            metadata = parse_tag(f"android-v0.1.8-{channel}")
+            self.assertEqual(metadata["channel"], channel)
+            self.assertTrue(metadata["prerelease"])
+        beta = parse_tag("android-v0.1.8-beta.2")
+        self.assertEqual(beta["channel"], "beta")
+        self.assertEqual(beta["channel_number"], "2")
+        ios = parse_tag("ios-v1.2.3")
+        self.assertEqual(ios["platform"], "ios")
+        self.assertFalse(ios["prerelease"])
+
+    def test_parse_tag_rejects_ambiguous_or_unknown_names(self):
+        for tag in (
+            "v0.1.8",
+            "android-v0.1",
+            "android-v0.1.8-prod",
+            "android-v0.1.8-stable.1",
+            "android-v0.1.8.1",
+            "macos-v0.1.8",
+        ):
+            with self.subTest(tag=tag), self.assertRaises(ValueError):
+                parse_tag(tag)
+
+    def test_prepare_reads_android_tag(self):
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)
-            event = directory / 'event.json'
-            output = directory / 'output'
-            pubspec = directory / 'pubspec.yaml'
-            pubspec.write_text('version: 0.1.0+1\n')
-            event.write_text(json.dumps({'ref': 'refs/heads/main'}))
-            pr = {'number': 12, 'merged_at': '2026-11-10T10:00:00Z',
-                  'merge_commit_sha': SHA,
-                  'base': {'ref': 'main', 'repo': {'full_name': 'owner/repo'}}}
-            environment = {'GITHUB_EVENT_PATH': str(event), 'GITHUB_OUTPUT': str(output),
-                           'GITHUB_REPOSITORY': 'owner/repo', 'GITHUB_SHA': SHA,
-                           'GITHUB_RUN_NUMBER': '3'}
-            with patch.dict('os.environ', environment), \
-                    patch('tool.release.gh_command', side_effect=[[], [pr]]), \
-                    patch('tool.release.time.sleep') as sleep:
-                prepare(pubspec)
-            self.assertIn('version=0.1.3\n', output.read_text())
-            self.assertIn(f'sha={SHA}\n', output.read_text())
-            self.assertIn('publish=true\n', output.read_text())
-            sleep.assert_called_once()
-
-    def test_direct_main_push_has_no_release_outputs(self):
-        with tempfile.TemporaryDirectory() as temp:
-            event = Path(temp) / 'event.json'
-            output = Path(temp) / 'output'
-            event.write_text('{"ref":"refs/heads/main"}')
-            with patch.dict('os.environ', {'GITHUB_EVENT_PATH': str(event),
-                            'GITHUB_OUTPUT': str(output), 'GITHUB_REPOSITORY': 'owner/repo',
-                            'GITHUB_SHA': SHA}), \
-                    patch('tool.release.gh_command', return_value=[]), \
-                    patch('tool.release.time.sleep'):
+            event = directory / "event.json"
+            output = directory / "output"
+            event.write_text(
+                json.dumps({"ref": "refs/tags/android-v0.1.8-test"})
+            )
+            environment = {
+                "GITHUB_EVENT_PATH": str(event),
+                "GITHUB_OUTPUT": str(output),
+                "GITHUB_SHA": SHA,
+                "GITHUB_RUN_NUMBER": "42",
+            }
+            with patch.dict("os.environ", environment):
                 prepare()
-            self.assertEqual(output.read_text(), 'publish=false\n')
+            text = output.read_text()
+            self.assertIn("publish=true\n", text)
+            self.assertIn("platform=android\n", text)
+            self.assertIn("version=0.1.8\n", text)
+            self.assertIn("channel=test\n", text)
+            self.assertIn("prerelease=true\n", text)
+            self.assertIn("build_number=42\n", text)
+            self.assertIn(f"sha={SHA}\n", text)
+            self.assertIn("tag=android-v0.1.8-test\n", text)
 
-    def test_non_main_push_cannot_prepare_release(self):
+    def test_prepare_ios_tag_runs_compile_only(self):
         with tempfile.TemporaryDirectory() as temp:
-            event = Path(temp) / 'event.json'
-            event.write_text('{"ref":"refs/heads/develop"}')
-            with patch.dict('os.environ', {'GITHUB_EVENT_PATH': str(event),
-                            'GITHUB_REPOSITORY': 'owner/repo', 'GITHUB_SHA': SHA}):
-                with self.assertRaises(ValueError):
-                    prepare()
+            directory = Path(temp)
+            event = directory / "event.json"
+            output = directory / "output"
+            event.write_text(json.dumps({"ref": "refs/tags/ios-v0.1.8"}))
+            environment = {
+                "GITHUB_EVENT_PATH": str(event),
+                "GITHUB_OUTPUT": str(output),
+                "GITHUB_SHA": SHA,
+                "GITHUB_RUN_NUMBER": "7",
+            }
+            with patch.dict("os.environ", environment):
+                prepare()
+            text = output.read_text()
+            self.assertIn("publish=false\n", text)
+            self.assertIn("platform=ios\n", text)
+            self.assertIn("prerelease=false\n", text)
 
-    def test_only_merged_main_pr_matching_push_is_eligible(self):
-        valid = {"number": 12, "merged_at": "2026-11-10T10:00:00Z",
-                 "base": {"ref": "main"}, "merge_commit_sha": SHA}
-        self.assertEqual(eligible_pr([valid], SHA), 12)
-        for change in ({"merged_at": None}, {"base": {"ref": "develop"}},
-                       {"merge_commit_sha": "b" * 40}):
-            self.assertIsNone(eligible_pr([{**valid, **change}], SHA))
-        self.assertIsNone(eligible_pr([], SHA))
+    def test_prepare_rejects_branch_or_deleted_tag_events(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            event = directory / "event.json"
+            output = directory / "output"
+            environment = {
+                "GITHUB_EVENT_PATH": str(event),
+                "GITHUB_OUTPUT": str(output),
+                "GITHUB_SHA": SHA,
+                "GITHUB_RUN_NUMBER": "1",
+            }
+            for payload in (
+                {"ref": "refs/heads/main"},
+                {"ref": "refs/tags/android-v0.1.8", "deleted": True},
+                {"ref": "refs/tags/android-v0.1.8", "forced": True},
+            ):
+                event.write_text(json.dumps(payload))
+                with self.subTest(payload=payload), patch.dict(
+                    "os.environ", environment
+                ):
+                    with self.assertRaises(ValueError):
+                        prepare()
 
-    def test_versions_are_deterministic_and_accept_gaps(self):
-        self.assertEqual(build_version("version: 0.1.0+1\n", 1), "0.1.1")
-        self.assertEqual(build_version("version: 1.2.3+4\n", 9), "1.2.12")
-        self.assertEqual(build_version("version: 1.2.3+4\n", 9), "1.2.12")
-        for run in (0, -1, 2_100_000_001):
-            with self.assertRaises(ValueError):
-                build_version("version: 0.1.0+1", run)
-        for content in ("", "version: invalid", "version: 1.0.0-dev.1",
-                        "version: 1.2.3\nversion: 1.2.4"):
-            with self.assertRaises(ValueError):
-                build_version(content, 1)
-
-    def assets(self, directory):
-        names = ["camport-0.1.1-android.apk"]
+    def assets(self, directory, version="0.1.8"):
+        names = [f"camport-{version}-android.apk"]
         for name in names:
             (directory / name).write_bytes(name.encode())
         return set(names) | {"SHA256SUMS.txt", "BUILD-INFO.json"}
@@ -151,73 +269,263 @@ class ReleaseTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             calls = []
             with self.assertRaises(ValueError):
-                publish(Path(temp), "0.1.1", SHA, "owner/repo", 12,
-                        gh=lambda *args: calls.append(args))
+                publish(
+                    Path(temp),
+                    "android-v0.1.8",
+                    SHA,
+                    "owner/repo",
+                    42,
+                    gh=lambda *args: calls.append(args),
+                )
             self.assertEqual(calls, [])
 
-    def test_all_assets_upload_to_draft_before_publication(self):
+    def test_ios_tag_does_not_publish_release_assets(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            self.assets(directory)
+            with self.assertRaises(ValueError):
+                publish(
+                    directory,
+                    "ios-v0.1.8",
+                    SHA,
+                    "owner/repo",
+                    42,
+                    gh=FakeGh(),
+                )
+
+    def test_rest_create_uses_returned_id_for_upload_and_publication(self):
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)
             self.assets(directory)
             gh = FakeGh()
-            publish(directory, "0.1.1", SHA, "owner/repo", 12, gh=gh)
-            create = next(c for c in gh.calls if c[:2] == ("release", "create"))
-            self.assertIn("--draft", create)
-            self.assertTrue(any(c[:2] == ("release", "upload") for c in gh.calls))
+            publish(
+                directory,
+                "android-v0.1.8",
+                SHA,
+                "owner/repo",
+                42,
+                gh=gh,
+            )
+            create = next(
+                call
+                for call in gh.calls
+                if "--method" in call
+                and call[call.index("--method") + 1] == "POST"
+                and next(
+                    (arg for arg in call if str(arg).startswith("repos/")),
+                    "",
+                ).endswith("/releases")
+            )
+            self.assertIn("tag_name=android-v0.1.8", create)
+            self.assertIn(f"target_commitish={SHA}", create)
+            self.assertIn("prerelease=false", create)
+            uploads = [
+                call
+                for call in gh.calls
+                if any("/releases/1/assets?name=" in str(arg) for arg in call)
+            ]
+            self.assertEqual(len(uploads), 3)
             patch_call = gh.calls[-1]
-            self.assertIn("--method", patch_call)
+            self.assertIn("repos/owner/repo/releases/1", patch_call)
             self.assertIn("draft=false", patch_call)
+            self.assertIn("prerelease=false", patch_call)
             self.assertIn("make_latest=legacy", patch_call)
+            info = json.loads((directory / "BUILD-INFO.json").read_text())
+            self.assertEqual(info["tag"], "android-v0.1.8")
+            self.assertEqual(info["channel"], "stable")
+            self.assertEqual(info["build_number"], 42)
             self.assertTrue((directory / "SHA256SUMS.txt").is_file())
+
+    def test_created_release_id_does_not_depend_on_list_consistency(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            self.assets(directory)
+            gh = FakeGh(list_hides_created=True)
+            publish(
+                directory,
+                "android-v0.1.8",
+                SHA,
+                "owner/repo",
+                42,
+                gh=gh,
+            )
+            create_index = next(
+                index
+                for index, call in enumerate(gh.calls)
+                if "--method" in call
+                and call[call.index("--method") + 1] == "POST"
+                and next(
+                    (arg for arg in call if str(arg).startswith("repos/")),
+                    "",
+                ).endswith("/releases")
+            )
+            self.assertFalse(
+                any(
+                    any(
+                        str(arg).startswith(
+                            "repos/owner/repo/releases?per_page="
+                        )
+                        for arg in call
+                    )
+                    for call in gh.calls[create_index + 1:]
+                )
+            )
+            self.assertTrue(gh.releases["android-v0.1.8"]["draft"] is False)
+
+    def test_test_channel_marks_release_prerelease_and_not_latest(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            self.assets(directory)
+            gh = FakeGh()
+            publish(
+                directory,
+                "android-v0.1.8-beta.1",
+                SHA,
+                "owner/repo",
+                42,
+                gh=gh,
+            )
+            release = gh.releases["android-v0.1.8-beta.1"]
+            self.assertTrue(release["prerelease"])
+            self.assertEqual(release["make_latest"], "false")
+            self.assertIn("(beta.1)", release["name"])
 
     def test_tag_collision_and_incomplete_published_release_are_rejected(self):
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)
             self.assets(directory)
             with self.assertRaises(ValueError):
-                publish(directory, "0.1.1", SHA, "owner/repo", 12,
-                        gh=FakeGh(tag={"object": {"type": "commit", "sha": "b" * 40}}))
-            published = {"id": 1, "tag_name": "v0.1.1", "draft": False,
-                         "target_commitish": SHA, "assets": []}
+                publish(
+                    directory,
+                    "android-v0.1.8",
+                    SHA,
+                    "owner/repo",
+                    42,
+                    gh=FakeGh(
+                        tag={"object": {"type": "commit", "sha": "b" * 40}}
+                    ),
+                )
+            published = {
+                "id": 1,
+                "tag_name": "android-v0.1.8",
+                "draft": False,
+                "prerelease": False,
+                "target_commitish": SHA,
+                "assets": [],
+            }
             with self.assertRaises(ValueError):
-                publish(directory, "0.1.1", SHA, "owner/repo", 12,
-                        gh=FakeGh(releases=[published],
-                                  tag={"object": {"type": "commit", "sha": SHA}}))
+                publish(
+                    directory,
+                    "android-v0.1.8",
+                    SHA,
+                    "owner/repo",
+                    42,
+                    gh=FakeGh(releases=[published]),
+                )
 
     def test_completed_rerun_is_read_only(self):
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)
             names = self.assets(directory)
-            published = {"id": 1, "tag_name": "v0.1.1", "draft": False,
-                         "target_commitish": SHA,
-                         "assets": [{"name": n} for n in names]}
-            gh = FakeGh(releases=[published],
-                        tag={"object": {"type": "commit", "sha": SHA}})
-            publish(directory, "0.1.1", SHA, "owner/repo", 12, gh=gh)
-            self.assertTrue(all(c[0] == "api" for c in gh.calls))
-            self.assertFalse(any(c[:2] == ("release", "upload") for c in gh.calls))
+            published = {
+                "id": 1,
+                "tag_name": "android-v0.1.8",
+                "draft": False,
+                "prerelease": False,
+                "target_commitish": SHA,
+                "assets": [
+                    {"id": index, "name": name}
+                    for index, name in enumerate(sorted(names), start=1)
+                ],
+            }
+            gh = FakeGh(releases=[published])
+            publish(
+                directory,
+                "android-v0.1.8",
+                SHA,
+                "owner/repo",
+                42,
+                gh=gh,
+            )
+            self.assertTrue(all(call[0] == "api" for call in gh.calls))
+            self.assertFalse(
+                any(
+                    "--method" in call
+                    and call[call.index("--method") + 1] in ("POST", "PATCH")
+                    for call in gh.calls
+                )
+            )
 
     def test_failed_upload_leaves_release_as_draft(self):
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)
             self.assets(directory)
-            gh = FakeGh(upload_error=RuntimeError('network interruption'))
+            gh = FakeGh(upload_error=RuntimeError("network interruption"))
             with self.assertRaises(RuntimeError):
-                publish(directory, '0.1.1', SHA, 'owner/repo', 12, gh=gh)
-            self.assertFalse(any('--method' in c for c in gh.calls))
+                publish(
+                    directory,
+                    "android-v0.1.8",
+                    SHA,
+                    "owner/repo",
+                    42,
+                    gh=gh,
+                )
+            self.assertTrue(gh.releases["android-v0.1.8"]["draft"])
+            self.assertFalse(
+                any(
+                    "draft=false" in str(arg)
+                    for call in gh.calls
+                    for arg in call
+                )
+            )
 
-    def test_draft_rerun_resumes_without_creating_another_release(self):
+    def test_draft_rerun_resumes_and_replaces_existing_assets(self):
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)
             expected = self.assets(directory)
-            draft = {"id": 1, "tag_name": "v0.1.1", "draft": True,
-                     "target_commitish": SHA,
-                     "assets": [{"name": n} for n in expected]}
+            draft = {
+                "id": 1,
+                "tag_name": "android-v0.1.8",
+                "draft": True,
+                "prerelease": False,
+                "target_commitish": SHA,
+                "assets": [
+                    {"id": 9, "name": "camport-0.1.8-android.apk"},
+                ],
+            }
             gh = FakeGh(releases=[draft])
-            publish(directory, '0.1.1', SHA, 'owner/repo', 12, gh=gh)
-            self.assertFalse(any(c[:2] == ('release', 'create') for c in gh.calls))
-            self.assertTrue(any(c[:2] == ('release', 'upload') for c in gh.calls))
-            self.assertIn('draft=false', gh.calls[-1])
+            publish(
+                directory,
+                "android-v0.1.8",
+                SHA,
+                "owner/repo",
+                42,
+                gh=gh,
+            )
+            self.assertFalse(
+                any(
+                    "--method" in call
+                    and call[call.index("--method") + 1] == "POST"
+                    and next(
+                        (arg for arg in call if str(arg).startswith("repos/")),
+                        "",
+                    ).endswith("/releases")
+                    for call in gh.calls
+                )
+            )
+            self.assertTrue(
+                any(
+                    any("releases/assets/9" in str(arg) for arg in call)
+                    for call in gh.calls
+                )
+            )
+            self.assertTrue(
+                all(
+                    asset["name"] in expected
+                    for asset in gh.releases["android-v0.1.8"]["assets"]
+                )
+            )
+            self.assertFalse(gh.releases["android-v0.1.8"]["draft"])
 
     def test_publish_awaits_eventually_consistent_assets(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -225,21 +533,30 @@ class ReleaseTests(unittest.TestCase):
             self.assets(directory)
             gh = FakeGh()
             gh.stale_asset_polls = 2
-            with patch('tool.release.time.sleep') as sleep:
-                publish(directory, '0.1.1', SHA, 'owner/repo', 12, gh=gh)
-            self.assertIn('draft=false', gh.calls[-1])
+            with patch("tool.release.time.sleep") as sleep:
+                publish(
+                    directory,
+                    "android-v0.1.8",
+                    SHA,
+                    "owner/repo",
+                    42,
+                    gh=gh,
+                )
+            self.assertIn("draft=false", gh.calls[-1])
             sleep.assert_called()
 
     def test_annotated_tag_is_peeled_using_tag_namespace(self):
         calls = []
+
         def gh(*args):
             calls.append(args)
-            if '/git/ref/tags/' in args[1]:
-                return {'object': {'type': 'tag', 'sha': 'c' * 40}}
-            return {'object': {'type': 'commit', 'sha': SHA}}
-        self.assertEqual(tag_commit('owner/repo', 'v0.1.1', gh), SHA)
-        self.assertIn('/git/ref/tags/v0.1.1', calls[0][1])
-        self.assertIn('/git/tags/', calls[1][1])
+            if "/git/ref/tags/" in args[1]:
+                return {"object": {"type": "tag", "sha": "c" * 40}}
+            return {"object": {"type": "commit", "sha": SHA}}
+
+        self.assertEqual(tag_commit("owner/repo", "android-v0.1.8", gh), SHA)
+        self.assertIn("/git/ref/tags/android-v0.1.8", calls[0][1])
+        self.assertIn("/git/tags/", calls[1][1])
 
 
 if __name__ == "__main__":

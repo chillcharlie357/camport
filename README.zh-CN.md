@@ -2,9 +2,9 @@
 
 [English](README.md) | **简体中文**
 
-CamPort 是一个本地优先、跨平台的 Sony 相机照片浏览与导入应用，使用 Flutter
-构建。它通过 Wi-Fi 连接相机，按需读取媒体信息，只传输用户选择的原片，不会把
-整张存储卡拷到手机。
+CamPort 是一个面向 Android、本地优先的 Sony 相机照片浏览与导入应用，使用
+Flutter 构建。它通过 Wi-Fi 连接相机，按拍摄日期展示文件数量，按需加载预览，
+只传输用户选择的原片，不会把整张存储卡拷到手机。
 
 ## 为什么做 CamPort
 
@@ -21,19 +21,30 @@ CamPort 聚焦快速连接、按需元信息浏览和可靠的原片导入。遥
 
 ### 连接
 
-- 解析 Sony `W1:` 与标准 `WIFI:` 二维码，通过平台 Wi-Fi API 加入相机热点。
+- 解析 Sony `W1:` 与标准 `WIFI:` 二维码，通过 Android
+  `WifiNetworkSpecifier` 加入相机热点。
 - 只在本地网络内做 SSDP 发现，不扫描任意地址。
 - 从凭证库重连已保存相机，并在复用会话或导入队列前核对相机身份。
 - 建立 PTP/IP 命令/事件通道，兼容 Sony Smartphone Connect 内容传输协商。
 
 ### 图库与预览
 
-- 元信息分页读取：首批 8 条，之后默认每页 20 条；可在图库显示设置中调整。
-- 缩略图按可见区域按需加载，带并发上限、内存预算和磁盘缓存；不会解码原片来生成
-  缩略图。
-- 支持 RAW、JPEG、PNG、MP4 格式筛选，同名 RAW/JPG/PNG 合并，以及按拍摄日期的
-  日历。
-- 深色全屏预览支持左右滑动、缩放、位置计数和逐文件导入状态。
+- **相机日历**是连接后的默认入口，按拍摄日期分组并统计物理文件数量；同拍 RAW
+  与 JPEG 分开计数，格式筛选同步更新数量。重连时先展示上次完整元信息快照，后台
+  核对完整成功后才替换；从图库返回日历会保留完整结果，不再退回首批 8 条。
+- **完整图库**从所选日期打开并按拍摄日期分组，只纵向滚动，像数据库游标一样向
+  上下两个方向分页。只请求可见区域和下一行的缩略图，带并发上限、32 MiB 内存
+  LRU 和有界磁盘缓存；导入时缩略图并发降到 1。
+- **单图预览**从完整图库打开，支持左右滑动相邻文件、缩放和两侧预取；当前图片
+  优先，优先显示压缩预览或同拍 RAW 内嵌预览。
+- **压缩预览降级链**：有效本地缓存或已导入原片、唯一同拍 RAW 内嵌预览、相机
+  生成的 Sony JPEG 压缩预览（ZV-E10 已验证 `0x9803` + `0xD8B0`）、有界内嵌
+  预览、最后回退缩略图。预览内存预算为 24 MiB。CamPort 不会为了生成预览自动
+  下载完整 RAW 或 JPEG。
+- 支持 RAW、JPEG、PNG、MP4 格式筛选和同名 RAW/JPG/PNG 合并。
+- 日历、完整图库和单图预览共享同一选择状态。底部严格显示“已选 X 个文件”，
+  不附日期来源统计；相机上已删除的文件自动取消选择，切换相机或确认导入后才
+  清空。
 - 缩略图与预览按需解析[拍摄方向](docs/research/sony-ptpip-protocol.md#拍摄方向)，
   在转码时只归正一次，原片字节保持不变。
 
@@ -43,14 +54,16 @@ CamPort 聚焦快速连接、按需元信息浏览和可靠的原片导入。遥
 - 使用 `.part` 临时文件并在校验后发布，失败可回滚；持久化队列支持暂停、取消、
   重试和重启恢复。
 - Android 走共享存储并核对实际保存结果。
-- Android / iOS 通过原生通道支持后台传输。
+- Android 通过原生前台服务支持后台传输；iOS 保留原生通道代码用于编译检查，
+  尚未在物理设备验证。
 
 ## 当前状态
 
-CamPort 以 Android 优先，iOS 仅保留编译检查，不再构建或发布 macOS/Windows
-桌面端。第一代 Sony ZV-E10 是参考机型。协议、队列和界面行为
-已有自动化测试覆盖；连接、元信息、缩略图与方向链路已在真实 ZV-E10 上核对。完整
-硬件验收和性能基线仍在进行中，因此暂不宣称广泛机型兼容或比同类应用更快。
+CamPort 以 Android 为主目标，iOS 仅保留编译检查，桌面端不再纳入构建或发布
+流水线。第一代 Sony ZV-E10 是参考机型。协议、队列和界面行为已有自动化测试
+覆盖；连接、元信息、日历、图库分页、缩略图、方向与压缩预览链路已在真实
+ZV-E10 上核对。完整硬件验收和性能基线仍在进行中，因此暂不宣称广泛机型兼容或
+比同类应用更快。
 
 遥控拍摄、实时监看、相机设置修改、USB/MTP 导入和评分写回不在首版范围内。
 
@@ -67,13 +80,25 @@ CamPort 以 Android 优先，iOS 仅保留编译检查，不再构建或发布 m
 
 完整证据与实现说明见 [Sony PTP/IP 协议核对](docs/research/sony-ptpip-protocol.md)。
 
+2026-12-15，同一机型与 Android 设备还确认：
+
+- 对没有同拍 RAW 的 JPEG，`GetObjectPropValue (0x9803)` 配合 Sony 属性
+  `0xD8B0` 在 15/15 样本上返回可解码的 1616×1080 压缩 JPEG；相机命令中位
+  408.5 ms、P95 499 ms。
+- 测试卡 2,679 张 JPEG 中有 2,664 对唯一同拍 RAW；在 JPEG 与 RAW 条目之间切换
+  时会复用同一份 RAW 内嵌预览。
+
+详见 [纯 JPEG 预览调研](docs/research/zve10-jpeg-only.md)。
+
 ## 架构
 
-- Flutter 界面覆盖 Android 与 iOS（Android 为主目标）。
+- Flutter 界面以 Android 为目标；iOS 仅保留编译检查。
 - `CameraSession` / `CameraAdapter` 端口把能力与协议解耦。
 - `PtpIpTransport` 与 `SonyPtpCameraAdapter` 实现 PTP/IP 和 Sony 厂商操作。
-- `ThumbnailRepository` 负责按视口加载和有界缓存。
-- 持久化传输队列协调各平台的后台通道。
+- `ThumbnailRepository` 与预览服务负责按视口加载、多来源压缩预览降级、有界缓存
+  和邻近预取。
+- 元信息快照让日历数量在重连后立即可用。
+- 持久化传输队列协调 Android 后台传输。
 
 ## 项目标识
 
@@ -82,7 +107,8 @@ CamPort 以 Android 优先，iOS 仅保留编译检查，不再构建或发布 m
 | 用户可见名称 | CamPort |
 | 仓库 | `chillcharlie357/camport` |
 | Dart 包名 | `camport` |
-| 当前版本 | `0.1.0+1` |
+| 本地 pubspec 版本 | `0.1.0+1`（本地构建回退值） |
+| 构建版本 | 由推送的 tag 决定，如 `android-v1.2.3` 或 `ios-v1.2.3` |
 | Android applicationId / namespace | `com.example.camport` |
 | iOS bundle identifier | `com.example.camport` |
 | 原生方法通道 | `camport/transfer_background` |
@@ -102,7 +128,6 @@ CamPort 以 Android 优先，iOS 仅保留编译检查，不再构建或发布 m
 source scripts/dev.sh
 tool/flutterw --no-version-check pub get
 scripts/check.sh
-tool/flutterw --no-version-check build apk --debug
 ```
 
 `scripts/dev.sh` 设置 `JAVA_HOME`、共享 Android SDK 和共享缓存；
@@ -110,7 +135,15 @@ tool/flutterw --no-version-check build apk --debug
 `scripts/check.sh` 依次运行 CI 的格式检查、静态分析、Flutter 测试和 Python 测试。
 终端只显示摘要，完整输出保存在 `output/logs/check-*.log`。
 
-Android 调试阶段可开启 verbose 日志并构建 debug 包：
+本机真机调试优先使用 Flutter 热重载，不必每次重新构建和安装 APK：
+
+```sh
+source scripts/dev.sh
+tool/flutterw --no-version-check run -d <device-id> \
+  --dart-define=CAMPORT_VERBOSE_LOG=true
+```
+
+在 Flutter 终端里按 `r` 热重载、按 `R` 热重启。确实需要独立安装包时再构建：
 
 ```sh
 source scripts/dev.sh
@@ -136,9 +169,35 @@ release 构建两者都不显示。
 `GRADLE_USER_HOME` 覆盖。Android SDK 依次读取 `ANDROID_HOME` /
 `ANDROID_SDK_ROOT`，再查找常见的用户目录。
 
+### 通过 tag 发布
+
+GitHub Actions 不再在每次推送到 `main` 时构建或发布。推送明确的平台 tag 后，
+才运行检查、构建目标平台，并对 Android 发布 GitHub Release：
+
+| Tag | 结果 |
+| --- | --- |
+| `android-v1.2.3` | Android 正式版 |
+| `android-v1.2.3-release` / `android-v1.2.3-stable` | 正式版兼容写法 |
+| `android-v1.2.3-test` / `-beta` / `-rc` / `-alpha`（可加 `.N`） | Android 测试版；标记为 pre-release，不设为 Latest |
+| `ios-v1.2.3` | 仅 iOS 编译检查，不发布 Release 附件 |
+
+没有 `android-` 或 `ios-` 平台前缀的 tag 会被拒绝。版本和通道来自 tag，Android
+build number 来自工作流运行编号。重跑会复用同一草稿，已发布版本保持只读幂等；
+同名 tag 指向其他提交时会失败，不会强行覆盖。
+
+```sh
+git tag android-v0.1.8
+git push origin android-v0.1.8
+
+# 测试版示例
+git tag android-v0.1.8-beta.1
+git push origin android-v0.1.8-beta.1
+```
+
 ## 文档
 
 - [文档索引](docs/README.md)
+- [发布流水线设计](docs/superpowers/specs/2026-11-10-cicd-release-design.md)
 - [需求与验收标准](docs/requirements/sony-camera-requirements-and-acceptance.md)
 - [重连、图库与导入规格](docs/requirements/android-reconnect-gallery-import-spec.md)
 - [架构决策记录](docs/adr/)
@@ -153,11 +212,10 @@ lib/        Flutter 应用、领域模型、端口与协议适配器
 test/       单元测试与组件测试
 docs/       需求、ADR、调研与 Wiki 源文件
 android/    Android 平台壳与后台传输
-ios/        iOS 平台壳与后台传输
-macos/      macOS 平台壳
-windows/    Windows 平台壳
-tool/       Flutter SDK 包装脚本
+ios/        iOS 平台壳（仅编译检查）
+tool/       Flutter SDK 包装、发布脚本与诊断工具
 scripts/    共享开发环境
+.github/    PR 检查与 tag 触发的发布工作流
 ```
 
 ## 参与贡献
@@ -173,7 +231,9 @@ scripts/    共享开发环境
 - 本地优先，浏览和导入不依赖云账号。
 - Wi-Fi 密码只向平台传递一次，不落盘、不写日志。
 - 应用只读：不删除文件、不触发拍摄、不修改相机设置。
-- 只有 `GetThumb` 数据进入图像解码器；缩略图生成不解析 RAW。
+- 图像解码器只接收明确允许的预览来源：有界 `GetThumb` 缩略图、相机生成的压缩
+  预览、读取预算内的同拍 RAW 或文件内嵌预览、以及身份匹配的已导入本地原片。
+  不为预览解码完整 RAW，也不为预览自动下载完整原片。
 - 诊断日志不会进入 release 包，并由 CI 校验。
 
 ## 诊断与可观测性
@@ -193,9 +253,10 @@ python3 tool/summarize_logs.py --json output/logs/camport-*.log
 `device-status.sh` 加上 `--screenshot output/screen.png`。
 
 异常 message 与 stack 需要 `--dart-define=CAMPORT_VERBOSE_LOG=true`，输出前会先
-脱敏。仓库中的 [schema 与字段目录](docs/observability/log-schema.json) 由自动
-测试和 Dart 源码保持一致。release 构建会移除所有 `assert(devLog(...))`，CI
-还会拒绝包含诊断前缀的 APK。
+脱敏；本机用 `flutter run` 热重载调试时也可以直接带上该参数。仓库中的
+[schema 与字段目录](docs/observability/log-schema.json) 由自动测试和 Dart 源码
+保持一致。release 构建会移除所有 `assert(devLog(...))`，CI 还会拒绝包含诊断
+前缀的 APK。
 
 ## 许可
 

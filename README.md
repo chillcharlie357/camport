@@ -2,9 +2,10 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-CamPort is a local-first, cross-platform photo browser and importer for Sony
-cameras, built with Flutter. It connects over Wi-Fi, lists media on demand, and
-transfers only the originals you select — never the whole memory card.
+CamPort is a local-first Sony camera photo browser and importer for Android,
+built with Flutter. It connects over Wi-Fi, shows capture-date counts, loads
+previews on demand, and transfers only the originals you select — never the
+whole memory card.
 
 ## Motivation
 
@@ -25,7 +26,7 @@ the first release.
 ### Connection
 
 - QR-code Wi-Fi provisioning for Sony `W1:` and standard `WIFI:` codes, joining
-  the camera access point through the platform Wi-Fi API.
+  the camera access point through Android's `WifiNetworkSpecifier`.
 - SSDP discovery limited to the local network; arbitrary address scanning is not
   performed.
 - Saved-camera reconnect from a credential store, with camera identity
@@ -35,14 +36,31 @@ the first release.
 
 ### Gallery and preview
 
-- Paged metadata listing: 8 items first, then 20 per page by default. Page size
-  is adjustable in the gallery display settings.
-- On-demand thumbnails with a bounded scheduler, memory budget, and disk cache.
-  Originals are never decoded to produce thumbnails.
-- Format filters (RAW, JPEG, PNG, MP4), same-name RAW/JPG/PNG merge, and a
-  capture-date calendar.
-- Full-screen swipe preview with zoom, position counter, and per-file import
-  state.
+- **Camera calendar** is the default entry after connecting. It groups files by
+  capture date and counts physical files; paired RAW and JPEG files count
+  separately, and format filters update the counts. A cached metadata snapshot
+  appears immediately on reconnect and is replaced only after a full
+  verification succeeds. Returning from the gallery keeps the complete result
+  instead of falling back to the first batch.
+- **Full gallery** opens at the selected date and groups entries by capture
+  date. It scrolls vertically only and pages in both directions like a database
+  cursor. Only visible thumbnails and the next row are requested, with a bounded
+  scheduler, a 32 MiB memory LRU, and a bounded disk cache; importing drops
+  thumbnail concurrency to one.
+- **Single-photo preview** opens from the gallery, swipes horizontally between
+  adjacent files, supports zoom, and prefetches neighboring previews on both
+  sides. The current image takes priority and uses a compressed preview or a
+  paired RAW embedded preview where available.
+- **Compressed preview fallback**: valid local cache or imported original,
+  unique paired RAW embedded preview, camera-generated Sony JPEG preview
+  (`0x9803` + `0xD8B0` on the verified ZV-E10 path), bounded embedded preview,
+  then thumbnail fallback. Preview memory is capped at 24 MiB. CamPort never
+  downloads a complete RAW or JPEG just to generate a preview.
+- Format filters (RAW, JPEG, PNG, MP4) and same-name RAW/JPG/PNG merge.
+- Calendar, gallery, and viewer share one selection state. The bottom bar shows
+  exactly “已选 X 个文件” (“X files selected”), with no date breakdown. Files
+  removed on the camera are deselected automatically, and selection is cleared
+  only after switching cameras or confirming an import.
 - Thumbnails and previews resolve [orientation](docs/research/sony-ptpip-protocol.md#拍摄方向)
   on demand and apply it once. Original file bytes stay unchanged.
 
@@ -53,18 +71,20 @@ the first release.
 - Verified `.part` writes with rollback; a persistent queue supports pause,
   cancel, retry, and restart recovery.
 - Shared-storage verification on Android.
-- Android and iOS background transfer through native channels.
+- Android background transfer through a native foreground service; the iOS
+  method-channel path is kept for compile checks and has not been verified on a
+  physical device.
 
 ## Status
 
-CamPort is Android-first and keeps iOS as a compile check only. Desktop builds
-(macOS and Windows) are no longer part of the build or release pipeline. The
-first-generation Sony ZV-E10 is the reference
-device. Protocol, queue, and UI behavior are covered by automated tests, and the
-connection, metadata, thumbnail, and orientation paths have been verified on a
-real ZV-E10. Full hardware acceptance and performance baselines are still in
-progress, so CamPort does not yet claim broad model compatibility or benchmark
-superiority over other apps.
+CamPort is Android-first and keeps iOS as a compile check only. Desktop
+platforms are no longer part of the build or release pipeline. The
+first-generation Sony ZV-E10 is the reference device. Protocol, queue, and UI
+behavior are covered by automated tests, and the connection, metadata,
+calendar, gallery pagination, thumbnail, orientation, and compressed-preview
+paths have been verified on a real ZV-E10. Full hardware acceptance and
+performance baselines are still in progress, so CamPort does not yet claim
+broad model compatibility or benchmark superiority over other apps.
 
 Remote capture, live view, camera settings, USB/MTP import, and rating write-back
 are out of scope for the first release.
@@ -83,14 +103,28 @@ On 2026-12-13, a first-generation ZV-E10 and an Android device confirmed:
 See [Sony PTP/IP protocol notes](docs/research/sony-ptpip-protocol.md) for the
 full evidence and implementation notes.
 
+On 2026-12-15, the same device pair also confirmed:
+
+- `GetObjectPropValue (0x9803)` with Sony property `0xD8B0` returns a decodable
+  1616×1080 compressed JPEG for 15/15 JPEGs without a paired RAW; the camera
+  command median was 408.5 ms and P95 was 499 ms.
+- The test card contained 2,664 unique RAW/JPEG pairs among 2,679 JPEGs, and a
+  paired RAW embedded preview was reused when switching between the JPEG and
+  RAW entries.
+
+See [pure-JPEG preview research](docs/research/zve10-jpeg-only.md) for details.
+
 ## Architecture
 
-- Flutter UI for Android and iOS (Android is the primary target).
+- Flutter UI targeting Android; iOS is kept as a compile check only.
 - `CameraSession` / `CameraAdapter` ports decouple capabilities from protocol.
 - `PtpIpTransport` and `SonyPtpCameraAdapter` implement PTP/IP and Sony vendor
   operations.
-- `ThumbnailRepository` provides viewport-driven loading and bounded caching.
-- A persistent transfer queue coordinates platform background channels.
+- `ThumbnailRepository` and the preview service provide viewport-driven loading,
+  multi-source compressed-preview fallback, bounded caches, and neighbor
+  prefetching.
+- Metadata snapshots keep calendar counts available across reconnects.
+- A persistent transfer queue coordinates Android background transfer.
 
 ## Project metadata
 
@@ -99,7 +133,8 @@ full evidence and implementation notes.
 | User-facing name | CamPort |
 | Repository | `chillcharlie357/camport` |
 | Dart package | `camport` |
-| Current version | `0.1.0+1` |
+| Local pubspec version | `0.1.0+1` (`pubspec.yaml` fallback for local builds) |
+| Build version | From the pushed tag, for example `android-v1.2.3` or `ios-v1.2.3` |
 | Android applicationId / namespace | `com.example.camport` |
 | iOS bundle identifier | `com.example.camport` |
 | Native method channel | `camport/transfer_background` |
@@ -120,7 +155,6 @@ not use Sony or Imaging Edge trademarks.
 source scripts/dev.sh
 tool/flutterw --no-version-check pub get
 scripts/check.sh
-tool/flutterw --no-version-check build apk --debug
 ```
 
 `scripts/dev.sh` sets `JAVA_HOME`, the shared Android SDK, and shared caches.
@@ -128,7 +162,17 @@ tool/flutterw --no-version-check build apk --debug
 `scripts/check.sh` runs the CI format check, analysis, Flutter tests and Python
 tests. It prints a short summary and saves full output to `output/logs/check-*.log`.
 
-For a verbose debug build on Android:
+For local device testing, prefer Flutter hot reload instead of rebuilding and
+reinstalling an APK after every change:
+
+```sh
+source scripts/dev.sh
+tool/flutterw --no-version-check run -d <device-id> \
+  --dart-define=CAMPORT_VERBOSE_LOG=true
+```
+
+Use `r` to hot reload and `R` to hot restart in the Flutter terminal. Build a
+standalone APK only when needed:
 
 ```sh
 source scripts/dev.sh
@@ -155,9 +199,37 @@ The shared toolchain uses `~/.pub-cache` and `~/.gradle` by default; override
 them with `PUB_CACHE` and `GRADLE_USER_HOME`. Android SDK resolution follows
 `ANDROID_HOME` / `ANDROID_SDK_ROOT`, then the standard user locations.
 
+### Releases from tags
+
+GitHub Actions no longer builds or publishes on every push to `main`. Push an
+explicit platform tag to run checks, build the target platform, and (for
+Android) publish a GitHub Release:
+
+| Tag | Result |
+| --- | --- |
+| `android-v1.2.3` | Stable Android release |
+| `android-v1.2.3-release` / `android-v1.2.3-stable` | Stable-channel aliases |
+| `android-v1.2.3-test` / `-beta` / `-rc` / `-alpha` (optional `.N`) | Pre-release Android build; marked pre-release and not Latest |
+| `ios-v1.2.3` | iOS compile check only; no Release assets |
+
+Tags without an `android-` or `ios-` platform prefix are rejected. The version
+and channel come from the tag; the Android build number comes from the workflow
+run number. A rerun reuses the same draft and is idempotent once published. An
+existing tag pointing at a different commit fails instead of overwriting.
+
+```sh
+git tag android-v0.1.8
+git push origin android-v0.1.8
+
+# Example pre-release
+git tag android-v0.1.8-beta.1
+git push origin android-v0.1.8-beta.1
+```
+
 ## Documentation
 
 - [Documentation index](docs/README.md)
+- [Release pipeline design](docs/superpowers/specs/2026-11-10-cicd-release-design.md)
 - [Requirements and acceptance criteria](docs/requirements/sony-camera-requirements-and-acceptance.md)
 - [Reconnect, gallery, and import specification](docs/requirements/android-reconnect-gallery-import-spec.md)
 - [Architecture decision records](docs/adr/)
@@ -172,11 +244,10 @@ lib/        Flutter app, domain models, ports, and protocol adapters
 test/       Unit and widget tests
 docs/       Requirements, ADRs, research, and wiki sources
 android/    Android platform shell and background transfer
-ios/        iOS platform shell and background transfer
-macos/      macOS platform shell
-windows/    Windows platform shell
-tool/       Flutter SDK wrapper
+ios/        iOS platform shell (compile-check only)
+tool/       Flutter SDK wrapper, release helper, and diagnostic tools
 scripts/    Shared development environment
+.github/    PR checks and tag-triggered release workflows
 ```
 
 ## Contributing
@@ -194,8 +265,11 @@ scripts/    Shared development environment
   logged.
 - The app only reads. It does not delete files, trigger capture, or change camera
   settings.
-- Only `GetThumb` bytes reach image decoders; RAW data is never decoded for
-  thumbnails.
+- Image decoders only receive explicitly allowed preview sources: bounded
+  `GetThumb` thumbnails, camera-generated compressed previews, paired RAW or
+  file-embedded previews within the read budget, and identity-matched imported
+  local originals. Full RAW files are never decoded for previews, and previews
+  never trigger a full-original download.
 - Diagnostic logging is compiled out of release builds and checked in CI.
 
 ## Diagnostics and observability
@@ -218,7 +292,8 @@ to `device-status.sh` only when you want to save the current device screen.
 
 Exception messages and stacks require
 `--dart-define=CAMPORT_VERBOSE_LOG=true` and are redacted before output. The
-checked-in [schema and field catalog](docs/observability/log-schema.json) are
+same flag works with interactive `flutter run` hot reload for local testing. The
+checked-in [schema and field catalog](docs/observability/log-schema.json) is
 validated against the Dart source by automated tests. Release builds remove all
 `assert(devLog(...))` calls, and CI rejects APKs that still contain diagnostic
 prefixes.

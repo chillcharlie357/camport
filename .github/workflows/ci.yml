@@ -41,6 +41,7 @@ jobs:
     uses: ./.github/workflows/build.yml
     with:
       ref: ${{ github.sha }}
+      platform: android
       version: '0.0.0'
       build_number: ${{ format('{0}', github.run_number) }}
       signed: false

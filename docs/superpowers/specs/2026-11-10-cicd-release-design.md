@@ -1,47 +1,95 @@
-# CI/CD 与自动 Release
+# CI/CD 与 Tag Release
 
-日期：2026-11-10。用户确认：发布 Android APK、macOS/Windows 压缩包；iOS 先做无签名编译检查。
+日期：2026-11-10；2026-12-15 更新为按平台 tag 发布。当前交付范围：Android 为唯一发布目标；iOS 只做无签名编译检查；桌面端不再支持或构建。
 
-## 触发与交付
+## 触发与职责
 
-PR 指向 main 时执行格式、分析、Flutter 测试、发布逻辑测试及原生构建检查。PR 阶段不读取项目发布签名、不创建 tag/Release。Android 使用一次性 CI 验证密钥检验真实 release 构建和签名路径，产物标记 `android-validation.apk`，不得作为正式版本发布；macOS/Windows 使用 release 构建，iOS 使用 `--no-codesign`，不把无签名 iOS 产物宣传为可安装 IPA。
+- **PR 到 main**：执行格式、分析、Flutter 测试、Python 发布逻辑测试，以及 Android 原生 release-mode 构建检查。PR 阶段不读取项目发布签名、不创建 tag/Release。Android 使用一次性 CI 验证密钥检验真实 release 构建和签名路径，产物标记 `android-validation.apk`，不得作为正式版本发布。
+- **推送 tag**：只有 `android-*` 和 `ios-*` tag 触发 `.github/workflows/release.yml`。流程依次为 `prepare` → `checks`（复用 `ci.yml` 的格式/分析/测试）→ `packages`（复用 `build.yml` 的目标平台构建）→ Android 的 `publish`。普通提交和 push main 不再触发发布。
+- **删除或强制更新 tag**：`prepare` 直接跳过，不构建也不发布。
+- **单次构建绑定 SHA**：`prepare` 从 `GITHUB_EVENT_PATH` / `GITHUB_REF` 解析 tag，`checks`、`packages` 和 `publish` 都使用该 tag 指向的提交，不在运行中切换分支。
 
-发布入口监听 main 的 push，再查询该提交关联的 PR，要求其已经合并、目标为 main、合并提交匹配本次 SHA；直接 push 不发布。这样构建可信 main 提交，也覆盖来自 fork 的合并。API 状态传播允许短暂重试。所有构建及 tag 都绑定该 SHA，不在运行中换成更新后的 main。
+## Tag 规则
 
-发布前重新执行检查，三平台包和 iOS 编译必须全部成功，再汇总产物与 SHA-256 清单。先上传至草稿 Release，附件齐全才公开；重跑同一流水线使用同一 tag。已发布版本不覆盖附件；同名 tag 或 Release 指向其他提交时失败。
+由 `tool/release.py` 解析，不合法 tag 直接失败：
 
-## 版本
+| Tag 示例 | 平台 | 版本 | 通道 | 流水线结果 |
+| --- | --- | --- | --- | --- |
+| `android-v1.2.3` | Android | 1.2.3 | 正式版 | 检查、构建并发布稳定 Release |
+| `android-v1.2.3-release` / `android-v1.2.3-stable` | Android | 1.2.3 | 正式版兼容写法 | 同上 |
+| `android-v1.2.3-test` / `-beta` / `-rc` / `-alpha`（可加 `.N`） | Android | 1.2.3 | 测试版 | 检查、构建并发布 pre-release，不设为 Latest |
+| `ios-v1.2.3` | iOS | 1.2.3 | 正式版 | 只做 `flutter build ios --no-codesign` 编译检查，不发布 Release |
 
-`pubspec.yaml` 的主、次版本及补丁基数决定版本范围；本发布工作流的 `run_number` 加到补丁基数，形成 `v主.次.补丁`。例如基数 0.1.0、运行编号 1 得到 v0.1.1。未发布的运行也会消耗编号，允许跳号；重跑编号不变。不为修改版本再提交代码，避免递归构建。
+补充约定：
 
-应用的 build-name 使用上述版本，build-number 使用发布流水线 run_number。单次 workflow 中只分配一次，所有平台共用。后续调整主/次版本时，保持此工作流身份与编号连续。每个提交独立运行，不使用会丢弃旧 pending 任务的全局发布并发组。
+- 平台前缀必须是 `android-` 或 `ios-`；`v0.1.8` 这类无平台 tag 会被拒绝。
+- 版本接受可选 `v` 前缀，例如 `android-1.2.3`。
+- 正式版通道可省略后缀，也可写 `-release` / `-stable`，但不接受通道编号；测试版通道为 `-test` / `-beta` / `-rc` / `-alpha`，可带 `.1` 这类编号。
+- 版本和通道完全来自 tag，不再从 `pubspec.yaml` 推算或自动递增；应用 `build-name` 使用 tag 版本，`build-number` 使用 `GITHUB_RUN_NUMBER`。
+- 流水线不自动创建 tag。由维护者明确推送目标 tag；推送前应确认 tag 指向预期提交。
+
+## 构建与发布流程
+
+1. `prepare` 解析 tag、校验 SHA、生成 `publish`、`platform`、`version`、`channel`、`prerelease`、`build_number`、`sha` 和 `tag` 输出。
+2. `checks` 调用 `ci.yml`，对 tag 指向的提交运行完整格式、分析、Flutter 测试和 Python 测试。
+3. `packages` 调用 `build.yml` 并传入 `platform`。Android 在需要发布的 tag 上使用项目发布密钥签名，并运行 `tool/check_release_apk.py` 和 `apksigner verify`；iOS 仅无签名编译。
+4. 只有 Android 且 `prepare` 判定需要发布时运行 `publish`。它下载 `package-android`，生成 `BUILD-INFO.json` 与 `SHA256SUMS.txt`，确认附件齐全后才公开 Release。
+
+Release 附件固定为：
+
+- `camport-<version>-android.apk`
+- `BUILD-INFO.json`
+- `SHA256SUMS.txt`
+
+### 为什么使用 REST Release ID
+
+首次创建草稿时直接 `POST /repos/{repo}/releases` 并使用响应里的 `id` 上传附件，不再创建后扫描列表反查。此前 GitHub 列表/按 tag 查询存在短暂可见性延迟，导致刚创建的草稿被误判为不存在。草稿重跑时先按 tag 查询，再分页扫描 Release 列表作为恢复路径。
+
+上传使用 `POST /repos/{repo}/releases/{id}/assets?name=...` 和 `Content-Type: application/octet-stream`。附件上传后轮询 release id，确认所有预期文件名可见，再 `PATCH` 发布。正式版设置 `prerelease=false`、`make_latest=legacy`；测试版设置 `prerelease=true`、`make_latest=false`。
+
+## 幂等与失败恢复
+
+- 同一 tag 的草稿重跑会删除同名旧附件并重新上传，避免重复附件；仍复用已有草稿 Release。
+- 已公开版本重跑只校验附件集合，不做覆盖；若已公开 Release 附件不完整则失败，要求人工核查。
+- 同名 tag 或 Release 指向其他提交时失败，不强行覆盖。
+- 任一检查或构建失败都不会公开缺附件 Release。
+- 已发布失败后修复代码时，应创建新版本 tag；仅对原草稿运行重跑失败任务时可保留原 tag 和 run number。
 
 ## 签名与权限
 
-Android 使用固定项目发布密钥，通过 GitHub Actions secrets 注入；不得使用每台 runner 临时生成的 debug 签名发布正式 APK。仓库没有现有签名 secrets 时，生成项目专用密钥，在本机忽略目录保存私密备份，再配置 secrets；不纳入 Git、不输出密码。发布构建缺少签名时明确失败。
-
-Secrets：`ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD`。临时密钥只供签名 job 使用，任务结束清理；上传目录只含分发包。
-
-macOS 暂无 Developer ID/公证证书，产物标明 ad-hoc 签名；Windows 暂无 Authenticode 签名。它们是直接分发压缩包，不是商店上架包。Apple 签名准备好后再接入可安装 iOS 包与 macOS 公证。
+Android 使用固定项目发布密钥，通过 GitHub Actions secrets 注入；不得使用每台 runner 临时生成的 debug 签名发布正式 APK。发布构建缺少签名时明确失败。Secrets 为：`ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD`。临时密钥只供签名 job 使用，任务结束清理；上传目录只含分发包。
 
 当前项目签名备份位于实施 worktree 的 `.tools/release-signing/`（不入 Git），其中 `camport-release.p12` 与 `keystore-password.txt` 必须一并保留，移除 worktree 前先另行备份。公开证书 SHA-256 为 `a1353154ca70fa3e9ca0acfe7a5f0cb96ef55c31d758bbfd0d06cada178a8938`。已配置四项仓库 Secrets。首次从 release 构建后，可对 APK 的签名证书指纹进行核对。
 
 默认 token 只读；仅发布 job 有 `contents: write`。PR job 不继承签名 secrets。外部 Actions 固定提交 SHA，Flutter 固定为当前工程的 3.47.5，依赖按 lockfile 安装。
 
+## 本地开发与热重载
+
+本机真机调试优先使用 Flutter 热重载，不为每次改动构建和安装 APK：
+
+```sh
+source scripts/dev.sh
+tool/flutterw --no-version-check run -d <device-id> \
+  --dart-define=CAMPORT_VERBOSE_LOG=true
+```
+
+需要独立安装包时再构建 `flutter build apk --debug`。本地构建 release APK 时，设置 `ANDROID_KEYSTORE_PATH` 及上述三个密码/别名环境变量，再执行 `flutter build apk --release`；缺失配置时明确失败。日常 `flutter run` 和 debug 构建不需要发布私钥。
+
 ## 验收
 
-- 普通 PR 更新只检查，不发布；关闭未合并的 PR 不发布；直接 push main 不发布。
-- 合并到 main 的 PR 触发发布，版本唯一且四平台构建使用同一 SHA 和版本参数。
+- 普通 PR 更新只检查，不创建 tag/Release；push main 不发布。
+- 推送合法 Android tag 时，检查、构建和发布使用同一 SHA 与 tag 版本；正式版和测试版的 `prerelease` / `make_latest` 正确。
+- 推送 iOS tag 只执行编译检查，不创建 Release 附件。
+- 非法 tag、无平台前缀 tag、删除/强制更新事件不发布。
 - 任一检查/构建失败不产生公开的缺附件 Release。
-- 同次重跑不重复创建版本，不覆盖已公开资产，不接受 tag 指向其他提交。
-- Android APK 签名可校验，Windows zip 包含运行依赖，macOS zip 保留 app bundle，附校验和。
-- 必须区分本地静态/逻辑校验与 GitHub runner 的实际构建结果；合并前不伪称自动 Release 已端到端通过。
+- 草稿重跑可恢复并替换同名附件；已发布版本只读幂等；不接受 tag 指向其他提交。
+- 必须区分本地静态/逻辑校验与 GitHub runner 的实际结果；`tool/tests/test_release.py` 覆盖 tag 解析、REST 草稿 ID、上传、预发布、幂等重跑和草稿恢复，但首次真实 tag 发布仍需在 GitHub Actions 运行后核对。
 
 参考：[GitHub PR/工作流事件](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows)、[Flutter Android 发布签名](https://docs.flutter.dev/deployment/android)、[Release API](https://docs.github.com/en/rest/releases/releases)。
 
 ## 操作与恢复
 
-1. PR 阶段的 APK 使用一次性验证签名，文件名含 `android-validation`；带项目固定签名的正式 APK 仅在 main 合并后生成。发布附件位于 GitHub Releases，CI 临时构建包保留 7 天。
-2. 发布失败时，在 Actions 中对原 Release 运行选择重新运行失败任务，保留同一 run_number。检查失败要修复代码后通过新 PR 合并，不从旧失败提交造成功版本。
-3. 如果公开前上传中断，重跑会补齐同一草稿 Release；检查附件齐全后才公开。已经公开的版本不会重新上传或修改附件。同名 tag/Release 指向其他提交时，需要人工核查，流水线不会强行覆盖。
-4. 本地构建 release APK 时，设置 `ANDROID_KEYSTORE_PATH` 及上述三个密码/别名环境变量，再执行 `flutter build apk --release`。缺失配置时明确失败；日常 `flutter run` / debug 构建不需要发布私钥。
+1. 确认提交与检查通过后，推送目标 tag，例如 `git tag android-v0.1.8 && git push origin android-v0.1.8`；测试版使用 `android-v0.1.8-beta.1`。
+2. 发布失败时，在 Actions 中对原工作流运行选择重新运行失败任务。草稿阶段会补齐或替换附件；已发布阶段不会覆盖公开版本。
+3. 已公开版本附件不完整或同名 Release 指向其他提交时，需要人工核查，流水线不会强行修复。
+4. 发布附件位于 GitHub Releases，CI 临时构建包保留 7 天。Android APK 发布前应校验签名证书指纹，并确认 `BUILD-INFO.json`、`SHA256SUMS.txt` 与实际文件一致。
