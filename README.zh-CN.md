@@ -42,12 +42,13 @@ CamPort 聚焦快速连接、按需元信息浏览和可靠的原片导入。遥
 - 只下载用户选择的原片，保持源字节，不缩放、不转码、不重编码。
 - 使用 `.part` 临时文件并在校验后发布，失败可回滚；持久化队列支持暂停、取消、
   重试和重启恢复。
-- Android 走共享存储并核对实际保存结果，桌面端保存到文件夹。
+- Android 走共享存储并核对实际保存结果。
 - Android / iOS 通过原生通道支持后台传输。
 
 ## 当前状态
 
-CamPort 以 Android 优先，第一代 Sony ZV-E10 是参考机型。协议、队列和界面行为
+CamPort 以 Android 优先，iOS 仅保留编译检查，不再构建或发布 macOS/Windows
+桌面端。第一代 Sony ZV-E10 是参考机型。协议、队列和界面行为
 已有自动化测试覆盖；连接、元信息、缩略图与方向链路已在真实 ZV-E10 上核对。完整
 硬件验收和性能基线仍在进行中，因此暂不宣称广泛机型兼容或比同类应用更快。
 
@@ -68,7 +69,7 @@ CamPort 以 Android 优先，第一代 Sony ZV-E10 是参考机型。协议、�
 
 ## 架构
 
-- Flutter 界面覆盖 Android、iOS、macOS 和 Windows。
+- Flutter 界面覆盖 Android 与 iOS（Android 为主目标）。
 - `CameraSession` / `CameraAdapter` 端口把能力与协议解耦。
 - `PtpIpTransport` 与 `SonyPtpCameraAdapter` 实现 PTP/IP 和 Sony 厂商操作。
 - `ThumbnailRepository` 负责按视口加载和有界缓存。
@@ -83,7 +84,7 @@ CamPort 以 Android 优先，第一代 Sony ZV-E10 是参考机型。协议、�
 | Dart 包名 | `camport` |
 | 当前版本 | `0.1.0+1` |
 | Android applicationId / namespace | `com.example.camport` |
-| iOS / macOS bundle identifier | `com.example.camport` |
+| iOS bundle identifier | `com.example.camport` |
 | 原生方法通道 | `camport/transfer_background` |
 
 包名与应用 ID 统一使用 `camport`；CamPort 不使用 Sony 或 Imaging Edge 商标。

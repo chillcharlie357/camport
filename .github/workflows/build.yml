@@ -109,8 +109,8 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  apple:
-    name: macOS package and iOS compile check
+  ios:
+    name: iOS compile check
     runs-on: macos-15
     timeout-minutes: 40
     steps:
@@ -119,51 +119,5 @@ jobs:
           ref: ${{ inputs.ref }}
           persist-credentials: false
       - uses: ./.github/actions/setup-flutter
-      - name: Build macOS and package app bundle
-        run: |
-          flutter build macos --release --build-name "$BUILD_NAME" --build-number "$BUILD_NUMBER"
-          app=build/macos/Build/Products/Release/CamPort.app
-          lipo -archs "$app/Contents/MacOS/CamPort"
-          codesign --force --sign - --preserve-metadata=entitlements "$app"
-          codesign --verify --deep --strict "$app"
-          mkdir -p dist
-          ditto -c -k --sequesterRsrc --keepParent "$app" "dist/camport-$BUILD_NAME-macos.zip"
       - name: Compile iOS without distribution signing
         run: flutter build ios --release --no-codesign --build-name "$BUILD_NAME" --build-number "$BUILD_NUMBER"
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
-        with:
-          name: package-macos
-          path: dist/*.zip
-          if-no-files-found: error
-          retention-days: 7
-
-  windows:
-    name: Windows x64
-    runs-on: windows-2022
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          ref: ${{ inputs.ref }}
-          persist-credentials: false
-      - uses: ./.github/actions/setup-flutter
-      - name: Build and archive complete Windows bundle
-        shell: pwsh
-        run: |
-          flutter build windows --release --build-name $env:BUILD_NAME --build-number $env:BUILD_NUMBER
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $bundle = 'build/windows/x64/runner/Release'
-          $vswhere = "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe"
-          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-          if (-not $vs) { throw 'Visual C++ build tools not found' }
-          $crt = Get-ChildItem "$vs/VC/Redist/MSVC/*/x64/Microsoft.VC*.CRT" -Directory | Sort-Object FullName | Select-Object -Last 1
-          if (-not $crt) { throw 'Redistributable Visual C++ runtime not found' }
-          Copy-Item "$($crt.FullName)/*.dll" $bundle
-          New-Item -ItemType Directory -Force dist | Out-Null
-          Compress-Archive -Path "$bundle/*" -DestinationPath "dist/camport-$env:BUILD_NAME-windows-x64.zip"
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
-        with:
-          name: package-windows
-          path: dist/*.zip
-          if-no-files-found: error
-          retention-days: 7

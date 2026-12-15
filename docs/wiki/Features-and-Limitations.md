@@ -35,7 +35,7 @@
 
 ### 平台后台
 
-- Android/iOS 通过原生 MethodChannel 接入前台服务或后台会话；桌面端持久化队列状态。
+- Android/iOS 通过原生 MethodChannel 接入前台服务或后台会话。
 - 断线后恢复未完成项，不重复下载已完成项。
 
 ### 诊断

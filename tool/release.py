@@ -103,12 +103,11 @@ def await_assets(repo, release_id, expected, gh=gh_command, attempts=12, delay=5
 def publish(directory, version, sha, repo, pr_number, gh=gh_command):
     if not re.fullmatch(r"\d+\.\d+\.\d+", version) or not re.fullmatch(r"[0-9a-f]{40}", sha):
         raise ValueError("Invalid version or commit SHA")
-    package_names = {f"camport-{version}-{platform}" for platform in
-                     ("android.apk", "macos.zip", "windows-x64.zip")}
+    package_names = {f"camport-{version}-android.apk"}
     generated = {"SHA256SUMS.txt", "BUILD-INFO.json"}
     found = {p.name for p in directory.iterdir()}
     if not package_names <= found or found - package_names - generated:
-        raise ValueError("Release requires exactly the Android, macOS and Windows packages")
+        raise ValueError("Release requires exactly the Android package")
     if any(p.is_symlink() or not p.is_file() or p.stat().st_size == 0
            for p in directory.iterdir()):
         raise ValueError("Release assets must be nonempty regular files")
@@ -128,8 +127,7 @@ def publish(directory, version, sha, repo, pr_number, gh=gh_command):
             return
     (directory / "BUILD-INFO.json").write_text(json.dumps({
         "version": version, "commit": sha, "pull_request": pr_number,
-        "android": "release signed", "macos": "ad-hoc signed; not notarized",
-        "windows": "unsigned x64 bundle", "ios": "compile check only",
+        "android": "release signed", "ios": "compile check only",
     }, indent=2) + "\n", encoding="utf-8")
     checksummed = sorted(package_names | {"BUILD-INFO.json"})
     (directory / "SHA256SUMS.txt").write_text("".join(
@@ -138,8 +136,7 @@ def publish(directory, version, sha, repo, pr_number, gh=gh_command):
         gh("release", "create", tag, "--repo", repo, "--target", sha,
            "--title", tag, "--draft", "--generate-notes", "--notes",
            f"PR #{pr_number} · commit `{sha}`\n\n"
-           "Android 为固定签名 APK；macOS 为 ad-hoc 签名压缩包（未公证）；"
-           "Windows 为未签名 x64 完整运行包。iOS 仅编译检查，无可安装 IPA。\n\n"
+           "Android 为固定签名 APK。iOS 仅编译检查，无可安装 IPA。\n\n"
            "当前功能与已验证范围请参阅此提交的 README；自动构建不代表相机兼容性验收。")
         release = find_release(repo, tag, gh)
         if release is None:

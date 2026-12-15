@@ -142,8 +142,7 @@ class ReleaseTests(unittest.TestCase):
                 build_version(content, 1)
 
     def assets(self, directory):
-        names = [f"camport-0.1.1-{platform}" for platform in
-                 ("android.apk", "macos.zip", "windows-x64.zip")]
+        names = ["camport-0.1.1-android.apk"]
         for name in names:
             (directory / name).write_bytes(name.encode())
         return set(names) | {"SHA256SUMS.txt", "BUILD-INFO.json"}

@@ -52,12 +52,14 @@ the first release.
   (no resize, transcode, or re-encode).
 - Verified `.part` writes with rollback; a persistent queue supports pause,
   cancel, retry, and restart recovery.
-- Shared-storage verification on Android and folder-based saving on desktop.
+- Shared-storage verification on Android.
 - Android and iOS background transfer through native channels.
 
 ## Status
 
-CamPort is Android-first. The first-generation Sony ZV-E10 is the reference
+CamPort is Android-first and keeps iOS as a compile check only. Desktop builds
+(macOS and Windows) are no longer part of the build or release pipeline. The
+first-generation Sony ZV-E10 is the reference
 device. Protocol, queue, and UI behavior are covered by automated tests, and the
 connection, metadata, thumbnail, and orientation paths have been verified on a
 real ZV-E10. Full hardware acceptance and performance baselines are still in
@@ -83,7 +85,7 @@ full evidence and implementation notes.
 
 ## Architecture
 
-- Flutter UI for Android, iOS, macOS, and Windows.
+- Flutter UI for Android and iOS (Android is the primary target).
 - `CameraSession` / `CameraAdapter` ports decouple capabilities from protocol.
 - `PtpIpTransport` and `SonyPtpCameraAdapter` implement PTP/IP and Sony vendor
   operations.
@@ -99,7 +101,7 @@ full evidence and implementation notes.
 | Dart package | `camport` |
 | Current version | `0.1.0+1` |
 | Android applicationId / namespace | `com.example.camport` |
-| iOS / macOS bundle identifier | `com.example.camport` |
+| iOS bundle identifier | `com.example.camport` |
 | Native method channel | `camport/transfer_background` |
 
 The package and application identifiers are unified under `camport`; CamPort does
