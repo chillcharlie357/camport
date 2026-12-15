@@ -62,6 +62,19 @@ the first release.
   format, size, capture time, and preview source. Lightweight format tabs
   appear only for merged multi-member entries; single-format entries have no
   format button. Switching formats never requests full originals.
+- **Shooting details** are read from only the current original's bounded
+  JPEG/TIFF EXIF header (up to 64 KiB through the session's preview range
+  source; never a full original download). The preview shows available focal
+  length, aperture, shutter, and ISO in familiar camera units. The info button,
+  an upward swipe, or tapping the exposure summary opens a scrollable details
+  panel: portrait expands from the bottom, landscape uses a right-side pane.
+  It shows available capture time, camera body, lens, exposure mode and
+  compensation, metering, white balance, flash, original format and size,
+  EXIF resolution, pixel count, aspect ratio, trustworthy card directory, save
+  status, and the saved path only after a verified save, plus optional GPS.
+  Missing fields and empty groups stay hidden; preview dimensions, paired RAW
+  metadata, and another file's GPS are never substituted. Coordinates are not
+  logged, and stale metadata is ignored when switching images or formats.
 - **Compressed preview fallback**: valid local cache or imported original,
   unique paired RAW embedded preview, camera-generated Sony JPEG preview
   (`0x9803` + `0xD8B0` on the verified ZV-E10 path), bounded embedded preview,
@@ -96,9 +109,12 @@ calendar, gallery pagination, thumbnail, orientation, and compressed-preview
 paths have been verified on a real ZV-E10. Full hardware acceptance and
 performance baselines are still in progress, so CamPort does not yet claim
 broad model compatibility or benchmark superiority over other apps.
-The V4 single-photo preview layout, metadata row, and format tabs are covered
-by automated widget tests in light/dark and portrait/landscape; device
-acceptance for that V4 layout is still pending.
+The V4 single-photo preview layout, metadata row, format tabs, and EXIF
+shooting details are covered by automated widget tests in light/dark and
+portrait/landscape; device acceptance for those V4 interactions is still
+pending. Shooting details currently parse JPEG/TIFF EXIF from the first 64 KiB
+of the current original only; opaque internal camera directory identifiers are
+hidden rather than shown as card paths.
 
 V4 calendar offline sync, calibration-failure preservation, rebuild
 confirmation, and offline transfer blocking are covered by snapshot and
