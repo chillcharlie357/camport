@@ -1,6 +1,6 @@
 # CamPort V4 验收（#71）
 
-基于集成提交 `162a954`，按 2026-12-15 冻结的设计核对。本页记录 Flutter 自动化和 Android 真机验收路径。亮暗主题 × 横竖屏的 13 个原型场景、应用截图与设计差异见视觉验收。
+基于集成提交 `528c3fd`（含审查修复），按 2026-12-15 冻结的设计核对。本页记录 Flutter 自动化和 Android 真机验收路径。亮暗主题 × 横竖屏的 13 个原型场景、应用截图与设计差异见视觉验收。
 
 - [V4 设计基线](../design/baselines/camport-v4/README.md)
 - [13 个场景的视觉核对与截图](V4-Visuals.md)
@@ -17,7 +17,7 @@ tool/flutterw --no-version-check test --no-pub --reporter expanded test/v4_flow_
 scripts/check.sh
 ```
 
-2026-12-16 本轮本地验证：新增 Flutter 全流程测试通过；Flutter analyze 无问题；Flutter 测试 706 通过、4 跳过；Python 测试 35 通过。改动测试的 Dart 格式检查通过。
+2026-12-16 本轮本地验证：`scripts/check.sh` 全部通过（Dart 格式无变更、Flutter analyze 无问题、Flutter 测试 731 通过、4 跳过、Python 测试 35 通过）。
 
 | 验证路径 | 自动化观察点 |
 | --- | --- |
@@ -38,7 +38,7 @@ scripts/check.sh
 
 ## Android + 第一代 ZV-E10
 
-2026-12-16 的设备验收状态为 **待实测**。协调者已从 `162a954` 构建 debug APK，应用 ID 为 `com.example.camport`，版本为 `0.1.0+1`，APK v2 签名已验证，安装待进行。Android 17 手机仍装旧版 CamPort `0.1.0`，状态记录显示设备锁定且 Wi-Fi 关闭。第一代 ZV-E10 当前不可用，本轮网络与固件待核实。
+2026-12-16 的设备验收状态为 **待实测**。协调者已从 `528c3fd` 构建 debug APK，应用 ID 为 `com.example.camport`，版本为 `0.1.0+1`，APK v2 签名已验证，安装待进行。Android 17 手机仍装旧版 CamPort `0.1.0`，状态记录显示设备锁定且 Wi-Fi 关闭。第一代 ZV-E10 当前不可用，本轮网络与固件待核实。
 
 | 步骤 | 通过条件 | 本轮证据 |
 | --- | --- | --- |
