@@ -34,4 +34,7 @@ tool/flutterw --no-version-check run -d <android-device-id>
 
 运行 `tool/flutterw --no-version-check test test/mock_camera_test.dart` 可单独验证真实适配器和模拟服务之间的连接。测试自动使用随机本机端口，无需预先启动服务。
 
+[V4 验收](../docs/wiki/V4-Acceptance.md)列出了扫码与重连的 PTP/IP 回归命令，
+以及带 RAW/JPEG 跨日样本和共享存储模拟的 Flutter 全流程测试。
+
 此服务只实现 CamPort 使用的 PTP/IP 子集，不模拟 Wi-Fi 配对、自动发现、RAW 文件或真实相机的传输性能。
