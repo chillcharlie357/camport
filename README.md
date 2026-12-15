@@ -38,10 +38,15 @@ the first release.
 
 - **Camera calendar** is the default entry after connecting. It groups files by
   capture date and counts physical files; paired RAW and JPEG files count
-  separately, and format filters update the counts. A cached metadata snapshot
-  appears immediately on reconnect and is replaced only after a full
-  verification succeeds. Returning from the gallery keeps the complete result
-  instead of falling back to the first batch.
+  separately, and format filters update the counts. Unknown-date and all-file
+  shortcuts stay reachable. Selecting a date opens the full gallery anchored on
+  that date, and returning keeps the visible month and results; month/year
+  switching includes empty months. The screen shows the last sync time,
+  partial-scan progress, stale-cache warnings, and retry. A failed incremental
+  calibration keeps the last complete snapshot, and full rebuild asks for
+  confirmation first. Cached dates stay browsable offline while new imports
+  and preview saves are disabled until reconnection. The calendar and gallery
+  follow the active light/dark theme and portrait/landscape layouts.
 - **Full gallery** opens at the selected date and groups entries by capture
   date. It scrolls vertically only and pages in both directions like a database
   cursor. Only visible thumbnails and the next row are requested, with a bounded
@@ -94,6 +99,11 @@ broad model compatibility or benchmark superiority over other apps.
 The V4 single-photo preview layout, metadata row, and format tabs are covered
 by automated widget tests in light/dark and portrait/landscape; device
 acceptance for that V4 layout is still pending.
+
+V4 calendar offline sync, calibration-failure preservation, rebuild
+confirmation, and offline transfer blocking are covered by snapshot and
+mock-camera automated tests. Those V4 interactions have not yet been
+separately verified on a physical device.
 
 Remote capture, live view, camera settings, USB/MTP import, and rating write-back
 are out of scope for the first release.

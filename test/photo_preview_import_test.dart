@@ -88,6 +88,7 @@ void main() {
     await openGallery(
       tester,
       adapter: camera,
+      cameraName: '相机',
       onImportForView: (_) => gate.future,
     );
     await tester.tap(find.byKey(const ValueKey('select-b')));

@@ -387,9 +387,12 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('select-jpeg-6')));
       await tester.pumpAndSettle();
       expect(find.text('已选 1 个文件'), findsOneWidget);
-      await tester.tap(find.text('导入'));
-      await tester.pumpAndSettle();
-      expect(find.textContaining('无法导入'), findsOneWidget);
+      final importButton = find.ancestor(
+        of: find.text('导入'),
+        matching: find.byType(FilledButton),
+      );
+      expect(find.byTooltip('相机未连接，恢复连接后才能导入'), findsOneWidget);
+      expect(tester.widget<FilledButton>(importButton).onPressed, isNull);
     },
   );
 
