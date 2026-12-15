@@ -241,8 +241,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('同拍 RAW 内嵌预览'), findsOneWidget);
     expect(imports, isEmpty);
-    await tester.ensureVisible(find.text('查看并保存原图'));
-    await tester.tap(find.text('查看并保存原图'));
+    await tester.tap(find.byKey(photoPreviewDownloadKey));
     await tester.pumpAndSettle();
     expect(imports, [jpeg]);
     controller.replaceFiles([jpeg]);

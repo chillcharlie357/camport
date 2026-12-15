@@ -88,6 +88,16 @@ the first release.
   entries with only some members selected show a partial marker. Markers read
   the existing selection and import records, only visible-neighborhood
   thumbnails are requested, and browsing never downloads originals.
+- **Current-format preview download**: the compact download icon in the preview
+  app bar submits only the currently shown file — never the whole RAW/JPEG
+  group — and leaves batch selection unchanged. Per-file status distinguishes
+  idle, queued, transferring, saved, and failed/retry (including unverified
+  shared publication and re-verification). Duplicate taps do not enqueue twice,
+  offline disables new transfers, and status stays isolated by camera/file
+  identity across swiping, rotation, format switching, and reopening. Only a
+  completed, published, verified job counts as saved; saved JPEG/PNG files open
+  from the local copy while RAW keeps its original format, reusing the existing
+  destination routing and length/SHA-256 verification.
 - **RGB preview histogram**: shown by default below the format tabs and can be
   hidden from More → 筛选与显示, with the choice persisted in the existing v1
   gallery preferences. The source label always matches the displayed bytes
@@ -121,8 +131,9 @@ the first release.
 
 ### Import
 
-- Downloads only the originals the user selects, preserving exact source bytes
-  (no resize, transcode, or re-encode).
+- Downloads only the originals the user selects (or the single file shown in
+  the preview), preserving exact source bytes (no resize, transcode, or
+  re-encode).
 - Batch confirmation summarizes only pending originals by format, count, and
   total size, and reports already-saved or queued files that were skipped.
   Cancelling or a failed enqueue keeps the selection; a successful enqueue
@@ -155,14 +166,14 @@ paths have been verified on a real ZV-E10. Full hardware acceptance and
 performance baselines are still in progress, so CamPort does not yet claim
 broad model compatibility or benchmark superiority over other apps.
 The V4 single-photo preview layout, metadata row, format tabs, configurable
-filmstrip/markers, RGB preview histogram, and EXIF shooting details are covered
-by automated widget tests in light/dark and portrait/landscape; device
-acceptance for those V4 features is still pending. The histogram is computed
-from the displayed preview image rather than RAW sensor data, and is hidden
-while a saved local original is shown. Shooting details currently parse
-JPEG/TIFF EXIF from the first 64 KiB of the current original only; opaque
-internal camera directory identifiers are hidden rather than shown as card
-paths.
+filmstrip/markers, current-format download, RGB preview histogram, and EXIF
+shooting details are covered by automated widget tests in light/dark and
+portrait/landscape; device acceptance for those V4 features is still pending.
+The histogram is computed from the displayed preview image rather than RAW
+sensor data, and is hidden while a saved local original is shown. Shooting
+details currently parse JPEG/TIFF EXIF from the first 64 KiB of the current
+original only; opaque internal camera directory identifiers are hidden rather
+than shown as card paths.
 
 V4 calendar offline sync, calibration-failure preservation, rebuild
 confirmation, and offline transfer blocking are covered by snapshot and

@@ -82,6 +82,31 @@ CameraFile _file(
   directory: directory,
 );
 
+TransferJob _queueJob(
+  CameraFile file, {
+  required TransferState state,
+  required String destinationPath,
+  PublishState publishState = PublishState.pending,
+  PublicationStatus? verification,
+  String? lastError,
+}) => TransferJob(
+  id: 'job-${file.id}',
+  cameraId: '',
+  cameraFileId: file.id,
+  sourceVersion: file.thumbnailKey,
+  sourceName: file.name,
+  sourceDirectory: file.directory,
+  sourceCapturedAt: file.capturedAt?.toUtc(),
+  destinationPath: destinationPath,
+  state: state,
+  publishState: publishState,
+  verification: verification,
+  bytesTransferred: state == TransferState.completed ? file.byteLength : 0,
+  totalBytes: file.byteLength,
+  attemptCount: 1,
+  lastError: lastError,
+);
+
 final class _Harness {
   _Harness(this.controller, this.thumbnails, this.adapter);
 
@@ -126,6 +151,10 @@ Future<void> _showPreview(
   Future<PreviewImportResult> Function(List<CameraFile>)? onImport,
   Future<Uint8List> Function(String path)? readSavedPhoto,
   Iterable<TransferJob> Function()? importedJobs,
+  Listenable? activity,
+  Future<PreviewImportResult> Function(CameraFile, TransferJob)?
+  onRetryDownload,
+  bool Function()? isConnected,
 }) async {
   tester.view.physicalSize = size;
   final theme = brightness == Brightness.dark
@@ -155,6 +184,9 @@ Future<void> _showPreview(
         onImport: onImport,
         readSavedPhoto: readSavedPhoto,
         importedJobs: importedJobs,
+        activity: activity,
+        onRetryDownload: onRetryDownload,
+        isConnected: isConnected,
       ),
     ),
   );
@@ -499,81 +531,90 @@ void main() {
       );
       final harness = await _createHarness(tester, [jpeg]);
       harness.adapter.heads['jpeg'] = realisticJpegExif();
-      final gates = <Completer<PreviewImportResult>>[
-        Completer<PreviewImportResult>(),
-        Completer<PreviewImportResult>(),
-        Completer<PreviewImportResult>(),
-      ];
+      final gate = Completer<PreviewImportResult>();
       final imported = <List<String>>[];
+      final jobs = <TransferJob>[];
+      final activity = ValueNotifier(0);
+      addTearDown(activity.dispose);
+      TransferJob? retriedJob;
       await _showPreview(
         tester,
         harness,
+        activity: activity,
+        importedJobs: () => jobs,
         onImport: (files) {
           imported.add([for (final file in files) file.id]);
-          return gates[imported.length - 1].future;
+          return gate.future;
+        },
+        onRetryDownload: (file, job) async {
+          retriedJob = job;
+          jobs
+            ..clear()
+            ..add(
+              _queueJob(
+                file,
+                state: TransferState.completed,
+                publishState: PublishState.published,
+                verification: PublicationStatus.matched,
+                destinationPath: savedPath,
+              ),
+            );
+          activity.value++;
+          return PreviewImportResult(
+            completed: {file.id: savedPath},
+            queued: const [],
+            failed: const {},
+          );
         },
         readSavedPhoto: (_) async => _previewBytes,
       );
-      Future<void> tapSave() async {
-        await tester.ensureVisible(find.text('查看并保存原图'));
-        await tester.tap(find.text('查看并保存原图'));
-        await tester.pump();
-      }
 
-      await tapSave();
-      expect(find.text('正在传输原片…'), findsWidgets);
+      await tester.tap(find.byKey(photoPreviewDownloadKey));
+      await tester.pump();
+      expect(imported, [
+        ['jpeg'],
+      ]);
+      expect(find.text('正在传输当前原片…'), findsOneWidget);
       await _openDetails(tester, settle: false);
       expect(_detailRow('原片状态', '正在传输原片…'), findsOneWidget);
       expect(_anyDetailRow('保存位置'), findsNothing);
       await _closeDetails(tester, settle: false);
       expect(find.textContaining('保存位置：'), findsNothing);
 
-      gates[0].complete(
+      gate.complete(
         const PreviewImportResult(completed: {}, queued: ['jpeg'], failed: {}),
       );
       await tester.pumpAndSettle();
-      expect(imported, [
-        ['jpeg'],
-      ]);
+      expect(find.text('排队中'), findsOneWidget);
       await _openDetails(tester);
       expect(_detailRow('原片状态', '已加入导入队列 · 继续传输中'), findsOneWidget);
       expect(_anyDetailRow('保存位置'), findsNothing);
       await _closeDetails(tester);
       expect(find.textContaining('保存位置：'), findsNothing);
 
-      await tapSave();
-      expect(imported, [
-        ['jpeg'],
-        ['jpeg'],
-      ]);
-      gates[1].complete(
-        const PreviewImportResult(
-          completed: {},
-          queued: [],
-          failed: {'jpeg': '空间不足'},
+      jobs.add(
+        _queueJob(
+          jpeg,
+          state: TransferState.failed,
+          destinationPath: savedPath,
+          lastError: '空间不足',
         ),
       );
+      activity.value++;
       await tester.pumpAndSettle();
+      expect(find.text('下载失败：空间不足'), findsOneWidget);
       await _openDetails(tester);
       expect(_detailRow('原片状态', '导入失败：空间不足'), findsOneWidget);
       expect(_anyDetailRow('保存位置'), findsNothing);
       await _closeDetails(tester);
       expect(find.textContaining('保存位置：'), findsNothing);
 
-      await tapSave();
+      await tester.tap(find.byKey(photoPreviewRetryKey));
+      await tester.pumpAndSettle();
+      expect(retriedJob?.id, 'job-jpeg');
       expect(imported, [
         ['jpeg'],
-        ['jpeg'],
-        ['jpeg'],
       ]);
-      gates[2].complete(
-        const PreviewImportResult(
-          completed: {'jpeg': savedPath},
-          queued: [],
-          failed: {},
-        ),
-      );
-      await tester.pumpAndSettle();
       expect(find.text('保存位置：$savedPath'), findsOneWidget);
       await _openDetails(tester);
       expect(_detailRow('原片状态', '已保存原片'), findsOneWidget);
@@ -795,8 +836,9 @@ void main() {
         readSavedPhoto: (_) async => _previewBytes,
       );
       expect(find.textContaining('保存位置：'), findsNothing);
+      expect(find.byKey(const ValueKey('saved-original-image')), findsNothing);
       await _openDetails(tester);
-      expect(_detailRow('原片状态', '未下载'), findsOneWidget);
+      expect(_detailRow('原片状态', '导入失败：尚未确认发布成功，未标记为已保存'), findsOneWidget);
       expect(_anyDetailRow('保存位置'), findsNothing);
       _expectBoundedHeaderReads(harness, [jpeg]);
     },

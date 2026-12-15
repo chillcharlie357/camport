@@ -318,7 +318,8 @@ void main() {
 
       expect(find.text('缩略图预览 · 画质有限'), findsOneWidget);
       expect(find.bySemanticsLabel('DSC_1.ARW 缩略图'), findsOneWidget);
-      expect(find.text('导入此 RAW 文件'), findsOneWidget);
+      expect(find.byKey(photoPreviewDownloadKey), findsOneWidget);
+      expect(find.byTooltip('下载当前格式'), findsOneWidget);
       expect(adapter.originalRequests, 0);
     },
   );
@@ -358,14 +359,14 @@ void main() {
       expect(find.text('相机未提供可用预览 · 可手动导入 RAW 原片'), findsOneWidget);
       expect(adapter.originalRequests, 0);
 
-      await tester.tap(find.text('导入此 RAW 文件'));
+      await tester.tap(find.byKey(photoPreviewDownloadKey));
       await tester.pumpAndSettle();
       expect(imports, ['raw']);
     },
   );
 
   testWidgets(
-    'merged card view-and-save imports the group and shows the saved JPEG',
+    'merged card download imports only the shown JPEG and opens it locally',
     (tester) async {
       final adapter = RawPreviewAdapter(paired: true);
       final imported = <String>[];
@@ -388,10 +389,10 @@ void main() {
       );
       await tester.tap(find.byKey(const ValueKey('preview-raw')));
       await tester.pumpAndSettle();
-      expect(find.text('查看并保存原图'), findsOneWidget);
-      await tester.tap(find.text('查看并保存原图'));
+      expect(find.byTooltip('下载当前格式'), findsOneWidget);
+      await tester.tap(find.byKey(photoPreviewDownloadKey));
       await tester.pumpAndSettle();
-      expect(imported, containsAll(['raw', 'jpeg']));
+      expect(imported, ['jpeg']);
       expect(
         find.byKey(const ValueKey('saved-original-image')),
         findsOneWidget,

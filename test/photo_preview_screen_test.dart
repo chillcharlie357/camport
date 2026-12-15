@@ -1,5 +1,6 @@
 import 'package:camport/data/local/gallery_preferences.dart';
 import 'package:camport/domain/models/camera_file.dart';
+import 'package:camport/features/gallery/photo_preview_layout.dart';
 import 'package:camport/features/gallery/preview_import_result.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -67,9 +68,7 @@ void main() {
     final photo = find.bySemanticsLabel('PAIR.JPG 缩略图');
     expect(tester.getRect(photo).height, greaterThan(160));
     expect(find.byTooltip('放大查看').hitTestable(), findsOneWidget);
-    await tester.ensureVisible(find.text('查看并保存原图'));
-    await tester.pumpAndSettle();
-    expect(find.text('查看并保存原图').hitTestable(), findsOneWidget);
+    expect(find.byKey(photoPreviewDownloadKey).hitTestable(), findsOneWidget);
     expect(camera.originalRequests, 0);
   });
 

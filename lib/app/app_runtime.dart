@@ -30,6 +30,7 @@ import '../domain/ports/preview_range_source.dart';
 import '../domain/ports/raw_preview_source.dart';
 import '../domain/ports/versioned_thumbnail_source.dart';
 import '../features/import_queue/transfer_queue.dart';
+import '../features/gallery/preview_download_state.dart';
 import '../features/gallery/preview_import_result.dart';
 import '../features/gallery/camera_calendar_controller.dart';
 import '../platform/camera_credential_store.dart';
@@ -1489,7 +1490,8 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
   static bool _isTerminal(TransferState state) =>
       state == TransferState.completed ||
       state == TransferState.failed ||
-      state == TransferState.cancelled;
+      state == TransferState.cancelled ||
+      state == TransferState.interrupted;
 
   TransferJob? _jobById(String id) {
     for (final job in queue.jobs) {
@@ -1597,11 +1599,21 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
     final completed = <String, String>{};
     final queued = <String>[];
     final failed = <String, String>{};
+    final unverified = <String>{};
     for (final item in requested) {
       final job = _jobById(item.job.id) ?? item.job;
+      if (isVerifiedPublishedJob(job)) {
+        completed[item.file.id] = job.destinationPath;
+        continue;
+      }
       switch (job.state) {
         case TransferState.completed:
-          completed[item.file.id] = job.destinationPath;
+          if (job.isSharedStorage) {
+            unverified.add(item.file.id);
+            failed[item.file.id] = job.lastError ?? '暂时无法核实共享存储中的原片';
+          } else {
+            failed[item.file.id] = job.lastError ?? '尚未确认发布成功，未标记为已保存';
+          }
         case TransferState.failed:
         case TransferState.cancelled:
           failed[item.file.id] = job.lastError ?? '导入失败';
@@ -1616,7 +1628,56 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
       completed: Map.unmodifiable(completed),
       queued: List.unmodifiable(queued),
       failed: Map.unmodifiable(failed),
+      unverified: Set.unmodifiable(unverified),
     );
+  }
+
+  /// Retries or re-verifies one preview download without resubmitting the
+  /// whole RAW/JPEG group. A shared job in `completed` state is reconciled
+  /// locally (no retransmission) so an unverified publication never becomes
+  /// "saved" until the target confirms its publication and content.
+  Future<PreviewImportResult> retryPreviewDownload(
+    String cameraId,
+    CameraFile file,
+    TransferJob job,
+  ) async {
+    if (!jobMatchesPreviewFile(job, cameraId: cameraId, file: file)) {
+      return PreviewImportResult(
+        completed: const {},
+        queued: const [],
+        failed: {file.id: '下载任务与当前文件不匹配'},
+        unverified: const {},
+      );
+    }
+    var current = _jobById(job.id);
+    if (current == null) return importForPreview(cameraId, [file]);
+    if (isVerifiedPublishedJob(current)) {
+      return _previewResult([(file: file, job: current)]);
+    }
+    if (current.state == TransferState.completed) {
+      if (current.isSharedStorage) {
+        await queue.reverify(current.id);
+      }
+      return _previewResult([(file: file, job: current)]);
+    }
+    if (current.state == TransferState.failed ||
+        current.state == TransferState.cancelled ||
+        current.state == TransferState.interrupted) {
+      await queue.retry(current.id);
+    }
+    current = _jobById(current.id) ?? current;
+    if (current.state == TransferState.queued ||
+        current.state == TransferState.interrupted) {
+      try {
+        await resumeTransfers();
+      } catch (failure) {
+        error = failure;
+        _notify();
+      }
+    }
+    current = _jobById(current.id) ?? current;
+    if (!_isTerminal(current.state)) await _awaitJob(current.id);
+    return _previewResult([(file: file, job: job)]);
   }
 
   /// Android MediaStore forbids non-image files (RAW, MP4, …) in the
