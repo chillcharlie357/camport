@@ -33,6 +33,7 @@ class CameraCalendarScreen extends StatefulWidget {
     this.resolveDestination,
     this.hasSharedStorage = false,
     this.onImportForView,
+    this.onRetryDownload,
     this.onReadSavedPhoto,
     this.importedJobs,
     this.readImportedPhoto,
@@ -51,6 +52,8 @@ class CameraCalendarScreen extends StatefulWidget {
   final ImportDestination Function(String kind)? resolveDestination;
   final bool hasSharedStorage;
   final Future<PreviewImportResult> Function(List<CameraFile>)? onImportForView;
+  final Future<PreviewImportResult> Function(CameraFile file, TransferJob job)?
+  onRetryDownload;
   final Future<Uint8List> Function(String path)? onReadSavedPhoto;
   final Iterable<TransferJob> Function()? importedJobs;
   final Future<Uint8List> Function(TransferJob job)? readImportedPhoto;
@@ -289,6 +292,7 @@ class _CameraCalendarScreenState extends State<CameraCalendarScreen>
             resolveDestination: widget.resolveDestination,
             hasSharedStorage: widget.hasSharedStorage,
             onImportForView: widget.onImportForView,
+            onRetryDownload: widget.onRetryDownload,
             onReadSavedPhoto: widget.onReadSavedPhoto,
             importedJobs: widget.importedJobs,
             readImportedPhoto: widget.readImportedPhoto,

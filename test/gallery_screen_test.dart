@@ -36,11 +36,15 @@ Future<GalleryPreferences> openGallery(
   Future<void> Function(List<CameraFile>, ImportDestination)? onImport,
   VoidCallback? onOpenQueue,
   Future<PreviewImportResult> Function(List<CameraFile>)? onImportForView,
+  Future<PreviewImportResult> Function(CameraFile file, TransferJob job)?
+  onRetryDownload,
   Future<Uint8List> Function(String path)? onReadSavedPhoto,
   Iterable<TransferJob> Function()? importedJobs,
   Future<Uint8List> Function(TransferJob job)? readImportedPhoto,
   ImportDestination Function(String kind)? resolveDestination,
   bool hasSharedStorage = false,
+  bool Function()? isConnected,
+  Listenable? activity,
 }) async {
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1;
@@ -66,9 +70,12 @@ Future<GalleryPreferences> openGallery(
         onImport: onImport,
         onOpenQueue: onOpenQueue,
         onImportForView: onImportForView,
+        onRetryDownload: onRetryDownload,
         onReadSavedPhoto: onReadSavedPhoto,
         importedJobs: importedJobs,
         readImportedPhoto: readImportedPhoto,
+        isConnected: isConnected,
+        activity: activity,
         resolveDestination:
             resolveDestination ??
             (_) => PrivateImportDestination(Directory.systemTemp),

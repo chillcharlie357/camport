@@ -72,6 +72,16 @@ the first release.
   entries with only some members selected show a partial marker. Markers read
   the existing selection and import records, only visible-neighborhood
   thumbnails are requested, and browsing never downloads originals.
+- **Current-format preview download**: the compact download icon in the preview
+  app bar submits only the currently shown file — never the whole RAW/JPEG
+  group — and leaves batch selection unchanged. Per-file status distinguishes
+  idle, queued, transferring, saved, and failed/retry (including unverified
+  shared publication and re-verification). Duplicate taps do not enqueue twice,
+  offline disables new transfers, and status stays isolated by camera/file
+  identity across swiping, rotation, format switching, and reopening. Only a
+  completed, published, verified job counts as saved; saved JPEG/PNG files open
+  from the local copy while RAW keeps its original format, reusing the existing
+  destination routing and length/SHA-256 verification.
 - **Compressed preview fallback**: valid local cache or imported original,
   unique paired RAW embedded preview, camera-generated Sony JPEG preview
   (`0x9803` + `0xD8B0` on the verified ZV-E10 path), bounded embedded preview,
@@ -87,8 +97,9 @@ the first release.
 
 ### Import
 
-- Downloads only the originals the user selects, preserving exact source bytes
-  (no resize, transcode, or re-encode).
+- Downloads only the originals the user selects (or the single file shown in
+  the preview), preserving exact source bytes (no resize, transcode, or
+  re-encode).
 - Batch confirmation summarizes only pending originals by format, count, and
   total size, and reports already-saved or queued files that were skipped.
   Cancelling or a failed enqueue keeps the selection; a successful enqueue
@@ -120,9 +131,10 @@ calendar, gallery pagination, thumbnail, orientation, and compressed-preview
 paths have been verified on a real ZV-E10. Full hardware acceptance and
 performance baselines are still in progress, so CamPort does not yet claim
 broad model compatibility or benchmark superiority over other apps.
-The V4 single-photo preview layout, metadata row, format tabs, and configurable
-filmstrip/markers are covered by automated widget tests in light/dark and
-portrait/landscape; device acceptance for those V4 features is still pending.
+The V4 single-photo preview layout, metadata row, format tabs, configurable
+filmstrip/markers, and current-format download are covered by automated widget
+tests in light/dark and portrait/landscape; device acceptance for those V4
+features is still pending.
 
 V4 calendar offline sync, calibration-failure preservation, rebuild
 confirmation, and offline transfer blocking are covered by snapshot and

@@ -42,6 +42,7 @@ class GalleryScreen extends StatefulWidget {
     this.resolveDestination,
     this.hasSharedStorage = false,
     this.onImportForView,
+    this.onRetryDownload,
     this.onReadSavedPhoto,
     this.importedJobs,
     this.readImportedPhoto,
@@ -65,6 +66,8 @@ class GalleryScreen extends StatefulWidget {
   final ImportDestination Function(String kind)? resolveDestination;
   final bool hasSharedStorage;
   final Future<PreviewImportResult> Function(List<CameraFile>)? onImportForView;
+  final Future<PreviewImportResult> Function(CameraFile file, TransferJob job)?
+  onRetryDownload;
   final Future<Uint8List> Function(String path)? onReadSavedPhoto;
   final Iterable<TransferJob> Function()? importedJobs;
   final Future<Uint8List> Function(TransferJob job)? readImportedPhoto;
@@ -447,8 +450,10 @@ class _GalleryScreenState extends State<GalleryScreen> {
           importedJobs: widget.importedJobs,
           activity: widget.activity,
           onCurrentChanged: (file) => current = file,
-          isDemo: !_connected || widget.cameraName == null,
-          onImport: _connected ? widget.onImportForView : null,
+          isDemo: !_isConnected() || widget.cameraName == null,
+          onImport: widget.onImportForView,
+          onRetryDownload: widget.onRetryDownload,
+          isConnected: _isConnected,
           readSavedPhoto: widget.onReadSavedPhoto,
         ),
       ),

@@ -562,7 +562,7 @@ void main() {
     );
 
     expect(find.byKey(photoPreviewFilmstripSavedKey('c')), findsNothing);
-    await tester.tap(find.text('查看并保存原图'));
+    await tester.tap(find.byKey(photoPreviewDownloadKey));
     await tester.pumpAndSettle();
     expect(find.byKey(photoPreviewFilmstripSavedKey('c')), findsOneWidget);
     expect(find.byKey(photoPreviewFilmstripSavedKey('b')), findsNothing);

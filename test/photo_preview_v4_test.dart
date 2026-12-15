@@ -586,9 +586,8 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byType(PhotoPreviewFormatTab), findsNothing);
       expect(_sourceLabel(tester), '同拍 RAW 内嵌预览');
-      expect(find.text('将保存 1 个文件 · 合计 5.0 MB'), findsOneWidget);
-      await tester.ensureVisible(find.text('查看并保存原图'));
-      await tester.tap(find.text('查看并保存原图'));
+      expect(find.text('待下载'), findsOneWidget);
+      await tester.tap(find.byKey(photoPreviewDownloadKey));
       await tester.pumpAndSettle();
       expect(imports, ['jpeg']);
       expect(harness.adapter.originalRequests, 0);
@@ -921,68 +920,62 @@ void main() {
     expect(harness.adapter.originalRequests, 0);
   });
 
-  testWidgets(
-    'selection survives format switches and import stays functional',
-    (tester) async {
-      final time = DateTime(2026, 11, 12, 16, 32);
-      final jpeg = _file(
-        'jpeg',
-        'PAIR.JPG',
-        capturedAt: time,
-        directory: 'card/DCIM',
-        megabytes: 5,
-      );
-      final raw = _file(
-        'raw',
-        'PAIR.ARW',
-        capturedAt: time,
-        directory: 'card/DCIM',
-        megabytes: 24,
-      );
-      final harness = await _createHarness(tester, [jpeg, raw]);
-      final imports = <String>[];
-      final gate = Completer<PreviewImportResult>();
-      await _showPreview(
-        tester,
-        harness,
-        onImport: (files) {
-          imports.addAll(files.map((file) => file.id));
-          return gate.future;
-        },
-      );
-      final checkbox = find.byKey(const ValueKey('preview-selection'));
-      expect(tester.widget<Checkbox>(checkbox).value, isFalse);
+  testWidgets('selection survives format switches and a single-file download', (
+    tester,
+  ) async {
+    final time = DateTime(2026, 11, 12, 16, 32);
+    final jpeg = _file(
+      'jpeg',
+      'PAIR.JPG',
+      capturedAt: time,
+      directory: 'card/DCIM',
+      megabytes: 5,
+    );
+    final raw = _file(
+      'raw',
+      'PAIR.ARW',
+      capturedAt: time,
+      directory: 'card/DCIM',
+      megabytes: 24,
+    );
+    final harness = await _createHarness(tester, [jpeg, raw]);
+    final imports = <String>[];
+    final gate = Completer<PreviewImportResult>();
+    await _showPreview(
+      tester,
+      harness,
+      onImport: (files) {
+        imports.addAll(files.map((file) => file.id));
+        return gate.future;
+      },
+    );
+    final checkbox = find.byKey(const ValueKey('preview-selection'));
+    expect(tester.widget<Checkbox>(checkbox).value, isFalse);
 
-      await tester.tap(checkbox);
-      await tester.pump();
-      expect(tester.widget<Checkbox>(checkbox).value, isTrue);
-      expect(find.text('已选 2 个文件'), findsOneWidget);
+    await tester.tap(checkbox);
+    await tester.pump();
+    expect(tester.widget<Checkbox>(checkbox).value, isTrue);
+    expect(find.text('已选 2 个文件'), findsOneWidget);
 
-      await tester.tap(find.byKey(photoPreviewFormatTabKey('raw')));
-      await tester.pumpAndSettle();
-      expect(find.text('PAIR.ARW'), findsOneWidget);
-      expect(tester.widget<Checkbox>(checkbox).value, isTrue);
-      expect(find.text('已选 2 个文件'), findsOneWidget);
-      expect(find.text('将保存 2 个文件 · 合计 29.0 MB'), findsOneWidget);
+    await tester.tap(find.byKey(photoPreviewFormatTabKey('raw')));
+    await tester.pumpAndSettle();
+    expect(find.text('PAIR.ARW'), findsOneWidget);
+    expect(tester.widget<Checkbox>(checkbox).value, isTrue);
+    expect(find.text('已选 2 个文件'), findsOneWidget);
+    expect(find.text('待下载'), findsOneWidget);
 
-      await tester.ensureVisible(find.text('查看并保存原图'));
-      await tester.tap(find.text('查看并保存原图'));
-      await tester.pump();
-      expect(imports, ['jpeg', 'raw']);
-      expect(find.text('正在传输原片…'), findsWidgets);
+    await tester.tap(find.byKey(photoPreviewDownloadKey));
+    await tester.pump();
+    expect(imports, ['raw']);
+    expect(find.text('正在传输当前原片…'), findsOneWidget);
 
-      gate.complete(
-        const PreviewImportResult(
-          completed: {},
-          queued: ['jpeg', 'raw'],
-          failed: {},
-        ),
-      );
-      await tester.pumpAndSettle();
-      expect(find.text('已加入导入队列 · 继续传输中'), findsOneWidget);
-      expect(find.text('已选 0 个文件'), findsOneWidget);
-      expect(tester.widget<Checkbox>(checkbox).value, isFalse);
-      expect(harness.adapter.originalRequests, 0);
-    },
-  );
+    gate.complete(
+      const PreviewImportResult(completed: {}, queued: ['raw'], failed: {}),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('排队中'), findsOneWidget);
+    expect(find.text('已选 2 个文件'), findsOneWidget);
+    expect(tester.widget<Checkbox>(checkbox).value, isTrue);
+    expect(harness.adapter.originalRequests, 0);
+  });
 }
