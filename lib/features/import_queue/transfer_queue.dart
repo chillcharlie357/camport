@@ -920,7 +920,9 @@ final class TransferQueue extends ChangeNotifier {
       final target = _target(job);
       if (job.state == TransferState.completed || job.commitPending) {
         if (target is SharedImportDestination) {
-          final check = await target.verifyPublication(job);
+          final check = job.checksum != null
+              ? await target.verifyContent(job)
+              : await target.verifyPublication(job);
           job = job.copyWith(verification: check.status);
           if (check.status == PublicationStatus.matched) {
             return await _published(

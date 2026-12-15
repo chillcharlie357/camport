@@ -336,4 +336,87 @@ void main() {
     expect(prefs.error, isNull);
     expect(store.value, contains('"a":5'));
   });
+
+  test(
+    'filmstrip defaults to visible medium and persists changes across restart',
+    () async {
+      final store = MemoryStore();
+      final prefs = GalleryPreferences(store: store);
+      addTearDown(prefs.dispose);
+      await prefs.ready;
+      expect(prefs.filmstripVisible, isTrue);
+      expect(prefs.filmstripSize, FilmstripSize.medium);
+
+      prefs.setFilmstripVisible(false);
+      prefs.setFilmstripSize(FilmstripSize.large);
+      await prefs.flush();
+
+      final restored = GalleryPreferences(store: store);
+      addTearDown(restored.dispose);
+      await restored.ready;
+      expect(restored.filmstripVisible, isFalse);
+      expect(restored.filmstripSize, FilmstripSize.large);
+    },
+  );
+
+  test(
+    'legacy v1 preferences without filmstrip fields keep defaults and data',
+    () async {
+      final store = MemoryStore()
+        ..value =
+            '{"version":1,"mergeRawJpeg":true,"selectedDate":"2026-11-12",'
+            '"timeOrder":"oldestFirst","pageSize":40,"ratings":{"a":4}}';
+      final prefs = GalleryPreferences(store: store);
+      addTearDown(prefs.dispose);
+      await prefs.ready;
+
+      expect(prefs.error, isNull);
+      expect(prefs.filmstripVisible, isTrue);
+      expect(prefs.filmstripSize, FilmstripSize.medium);
+      expect(prefs.mergeRawJpeg, isTrue);
+      expect(prefs.selectedDate, '2026-11-12');
+      expect(prefs.timeOrder, GalleryTimeOrder.oldestFirst);
+      expect(prefs.pageSize, 40);
+      expect(prefs.rating('a'), 4);
+    },
+  );
+
+  test(
+    'invalid filmstrip values fall back without discarding valid data',
+    () async {
+      final store = MemoryStore()
+        ..value =
+            '{"version":1,"mergeRawJpeg":true,"filmstripVisible":"no",'
+            '"filmstripSize":"huge","ratings":{"valid":3}}';
+      final prefs = GalleryPreferences(store: store);
+      addTearDown(prefs.dispose);
+      await prefs.ready;
+
+      expect(prefs.filmstripVisible, isTrue);
+      expect(prefs.filmstripSize, FilmstripSize.medium);
+      expect(prefs.mergeRawJpeg, isTrue);
+      expect(prefs.rating('valid'), 3);
+    },
+  );
+
+  test('failed filmstrip persistence is visible and retry saves it', () async {
+    final store = MemoryStore()..failWrite = true;
+    final prefs = GalleryPreferences(store: store);
+    addTearDown(prefs.dispose);
+    await prefs.ready;
+    prefs.setFilmstripVisible(false);
+    prefs.setFilmstripSize(FilmstripSize.small);
+    await prefs.flush();
+    expect(prefs.error, isNotNull);
+
+    store.failWrite = false;
+    await prefs.retry();
+    expect(prefs.error, isNull);
+
+    final restored = GalleryPreferences(store: store);
+    addTearDown(restored.dispose);
+    await restored.ready;
+    expect(restored.filmstripVisible, isFalse);
+    expect(restored.filmstripSize, FilmstripSize.small);
+  });
 }

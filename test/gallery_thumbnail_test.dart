@@ -228,7 +228,11 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('preview-1')));
     await tester.pumpAndSettle();
     expect(find.text('缩略图预览 · 画质有限'), findsOneWidget);
-    expect(adapter.requests.length, before);
+    expect(adapter.requests.where((id) => id == '1'), hasLength(1));
+    expect(
+      adapter.requests.skip(before).every((id) => int.parse(id).isOdd),
+      isTrue,
+    );
     expect(adapter.originalRequests, 0);
     expect(tester.takeException(), isNull);
   });
@@ -241,7 +245,8 @@ void main() {
     final before = adapter.requests.length;
     await tester.tap(find.byKey(const ValueKey('preview-0')));
     await tester.pumpAndSettle();
-    expect(adapter.requests.length, before);
+    expect(adapter.requests.where((id) => id == '0'), hasLength(1));
+    expect(adapter.requests.skip(before).any((id) => id == '0'), isFalse);
     expect(find.text('缩略图预览'), findsOneWidget);
     expect(adapter.originalRequests, 0);
     expect(tester.takeException(), isNull);
@@ -391,7 +396,10 @@ void main() {
         find.byKey(const ValueKey('saved-original-image')),
         findsOneWidget,
       );
-      await expectPortrait(tester);
+      await expectPortrait(
+        tester,
+        within: find.byKey(const ValueKey('saved-original-image')),
+      );
     },
   );
 }

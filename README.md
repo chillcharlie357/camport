@@ -62,6 +62,16 @@ the first release.
   format, size, capture time, and preview source. Lightweight format tabs
   appear only for merged multi-member entries; single-format entries have no
   format button. Switching formats never requests full originals.
+- **Configurable filmstrip and markers**: the preview shows a horizontal
+  filmstrip below the photo by default at medium size. More → 筛选与显示 lets
+  the user hide it or choose small, medium, or large; the preference survives
+  restart and failed saves can be retried. The strip follows the active filter,
+  sort, and merge results. Tapping a tile switches photos and the current tile
+  scrolls into view on page changes. Long lists keep fixed tile sizes and
+  scroll horizontally, current/selected/saved markers are distinct, and merged
+  entries with only some members selected show a partial marker. Markers read
+  the existing selection and import records, only visible-neighborhood
+  thumbnails are requested, and browsing never downloads originals.
 - **Compressed preview fallback**: valid local cache or imported original,
   unique paired RAW embedded preview, camera-generated Sony JPEG preview
   (`0x9803` + `0xD8B0` on the verified ZV-E10 path), bounded embedded preview,
@@ -79,9 +89,21 @@ the first release.
 
 - Downloads only the originals the user selects, preserving exact source bytes
   (no resize, transcode, or re-encode).
-- Verified `.part` writes with rollback; a persistent queue supports pause,
-  cancel, retry, and restart recovery.
-- Shared-storage verification on Android.
+- Batch confirmation summarizes only pending originals by format, count, and
+  total size, and reports already-saved or queued files that were skipped.
+  Cancelling or a failed enqueue keeps the selection; a successful enqueue
+  clears it.
+- The Pictures target routes JPEG/PNG to `Pictures/CamPort` and RAW/MP4 to
+  `Download/CamPort` according to Android collection support. The Downloads
+  target stores all originals together.
+- Verified `.part` writes with rollback; a persistent queue supports per-file
+  progress, pause, resume, cancel, failed retry, and restart recovery. A camera
+  identity mismatch never resumes the queue, and permission loss or an
+  unconfirmed publication is never reported as success.
+- Import detail shows the actual system-returned save location, retry count,
+  latest error, publication and verification results, and local SHA-256.
+  Shared-storage jobs can be re-verified, and completed decodable JPEG/PNG
+  originals can be opened locally without changing their bytes.
 - Android background transfer through a native foreground service; the iOS
   method-channel path is kept for compile checks and has not been verified on a
   physical device.
@@ -91,14 +113,16 @@ the first release.
 CamPort is Android-first and keeps iOS as a compile check only. Desktop
 platforms are no longer part of the build or release pipeline. The
 first-generation Sony ZV-E10 is the reference device. Protocol, queue, and UI
-behavior are covered by automated tests, and the connection, metadata,
+behavior are covered by automated tests, including import confirmation,
+destination routing, queue recovery, verification, and detail views against
+simulated shared storage. The connection, metadata,
 calendar, gallery pagination, thumbnail, orientation, and compressed-preview
 paths have been verified on a real ZV-E10. Full hardware acceptance and
 performance baselines are still in progress, so CamPort does not yet claim
 broad model compatibility or benchmark superiority over other apps.
-The V4 single-photo preview layout, metadata row, and format tabs are covered
-by automated widget tests in light/dark and portrait/landscape; device
-acceptance for that V4 layout is still pending.
+The V4 single-photo preview layout, metadata row, format tabs, and configurable
+filmstrip/markers are covered by automated widget tests in light/dark and
+portrait/landscape; device acceptance for those V4 features is still pending.
 
 V4 calendar offline sync, calibration-failure preservation, rebuild
 confirmation, and offline transfer blocking are covered by snapshot and
