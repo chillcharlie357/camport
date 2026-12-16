@@ -196,7 +196,7 @@ def replace_assets(repo, release, directory, names, gh=gh_command):
             "Content-Type: application/octet-stream",
             "--input",
             str(directory / name),
-            f"repos/{repo}/releases/{release['id']}/assets?name={quote(name)}",
+            f"https://uploads.github.com/repos/{repo}/releases/{release['id']}/assets?name={quote(name)}",
         )
 
 

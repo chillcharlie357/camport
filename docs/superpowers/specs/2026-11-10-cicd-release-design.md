@@ -45,7 +45,7 @@ Release 附件固定为：
 
 首次创建草稿时直接 `POST /repos/{repo}/releases` 并使用响应里的 `id` 上传附件，不再创建后扫描列表反查。此前 GitHub 列表/按 tag 查询存在短暂可见性延迟，导致刚创建的草稿被误判为不存在。草稿重跑时先按 tag 查询，再分页扫描 Release 列表作为恢复路径。
 
-上传使用 `POST /repos/{repo}/releases/{id}/assets?name=...` 和 `Content-Type: application/octet-stream`。附件上传后轮询 release id，确认所有预期文件名可见，再 `PATCH` 发布。正式版设置 `prerelease=false`、`make_latest=legacy`；测试版设置 `prerelease=true`、`make_latest=false`。
+上传使用 GitHub 专用上传主机 `POST https://uploads.github.com/repos/{repo}/releases/{id}/assets?name=...` 和 `Content-Type: application/octet-stream`；不能走 `api.github.com`，否则会返回 404。附件上传后轮询 release id，确认所有预期文件名可见，再 `PATCH` 发布。正式版设置 `prerelease=false`、`make_latest=legacy`；测试版设置 `prerelease=true`、`make_latest=false`。
 
 ## 幂等与失败恢复
 

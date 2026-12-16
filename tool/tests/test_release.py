@@ -72,7 +72,12 @@ class FakeGh:
 
     def _api(self, args):
         endpoint = next(
-            (arg for arg in args[1:] if str(arg).startswith("repos/")),
+            (
+                str(arg)
+                for arg in args[1:]
+                if str(arg).startswith("repos/")
+                or str(arg).startswith("https://uploads.github.com/repos/")
+            ),
             "",
         )
         parsed = urlparse(endpoint)
@@ -325,6 +330,18 @@ class ReleaseTests(unittest.TestCase):
                 if any("/releases/1/assets?name=" in str(arg) for arg in call)
             ]
             self.assertEqual(len(uploads), 3)
+            for upload in uploads:
+                endpoint = next(
+                    arg
+                    for arg in upload
+                    if "/releases/1/assets?name=" in str(arg)
+                )
+                self.assertTrue(
+                    endpoint.startswith(
+                        "https://uploads.github.com/repos/owner/repo/"
+                        "releases/1/assets?name="
+                    )
+                )
             patch_call = gh.calls[-1]
             self.assertIn("repos/owner/repo/releases/1", patch_call)
             self.assertIn("draft=false", patch_call)
