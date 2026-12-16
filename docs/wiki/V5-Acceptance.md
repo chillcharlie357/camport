@@ -84,10 +84,42 @@ Android + 第一代 ZV-E10 真机验证的矩阵。**模拟测试、本地构建
 
 ## GitHub Actions 与发布
 
+### Android v0.1.11 · 首页版本号
+
+2026-12-16，[Release #13](https://github.com/chillcharlie357/camport/actions/runs/49818999691)
+从 `a90a4ea487558d3cac7ec2875ba5fdaa29ecdb0d` 构建并发布
+[android-v0.1.11](https://github.com/chillcharlie357/camport/releases/tag/android-v0.1.11)。
+已将 GitHub Latest 从 `android-v0.1.9` 切换到此正式版，并复核 `draft=false`、
+`prerelease=false` 和六个附件。首页底部版本号的真机视觉效果待复测。
+
+| 附件 | 大小 | SHA-256 |
+| --- | ---: | --- |
+| `camport-0.1.11-android.apk` | 76,675,801 B | `967ee3be0caced48fd2d7f0a5be3117d8e97155579e8b75b282a12027703bb88` |
+| `camport-0.1.11-arm64-v8a.apk` | 28,423,804 B | `e537209beaf21813a3f6a9063278bfe1a2a0cdb08df269504141e30453d657db` |
+| `camport-0.1.11-armeabi-v7a.apk` | 24,391,918 B | `f75036ca91591b171493e96a99d0bb24c16e8f1b9af3483c64cbef0a0165779e` |
+| `camport-0.1.11-x86_64.apk` | 30,963,319 B | `3b75d5130d73f3cf3dd0d13c03441110776e79c9a8ab1a410569422037382891` |
+| `BUILD-INFO.json` | 542 B | `d7d2ef72d129d89b54a9ee9c9293b3c8917066a4cef383a1fbc5103c9fafd9b6` |
+| `SHA256SUMS.txt` | 459 B | `8c10466e184a5ad744767a0266a6476bf30455480f199f937daba6cddfd14bfd` |
+
+- `android-v0.1.10` 在导入流程测试中超时，未发布。`v4_flow_test.dart` 改为按
+  实际耗时等待，最多 10 秒，保留三条已完成记录及原片字节校验。
+  `scripts/check.sh` 通过，Flutter 768 项通过、4 项跳过，Python 71 项通过，
+  日志见 `output/logs/check-20261216-222212-55183.log`。
+- `v0.1.11` 首次构建下载 Kotlin 依赖时收到 HTTP 429，同一标签重跑失败任务后
+  通过。
+- 重新下载六个附件，核对 `BUILD-INFO.json` 的版本 `0.1.11`、构建号 `13` 和
+  提交。四个 APK 及构建信息均通过 `SHA256SUMS.txt` 校验，清单自身的 SHA-256
+  与 GitHub 一致。`tool/check_release_apk.py --abi-layout` 与
+  `tool/verify_release_apks.py` 验证了四包的 ABI、版本、诊断前缀和项目签名；
+  四包签名证书 SHA-256 均为
+  `a1353154ca70fa3e9ca0acfe7a5f0cb96ef55c31d758bbfd0d06cada178a8938`。
+
+### Android v0.1.9 · V5 基线
+
 发布状态：**已发布并核对完成。** `android-v0.1.9` 指向 commit
 `7929a103f7a6768220e31787b67cc3447359c469`，GitHub Actions Release 运行
 #11 成功（commit `7929a10`，build number `11`，stable、非 draft、非
-pre-release、Latest）：
+pre-release、发布时为 Latest）：
 
 - [Release 运行 #11](https://github.com/chillcharlie357/camport/actions/runs/49810963190)
 - [android-v0.1.9 Release](https://github.com/chillcharlie357/camport/releases/tag/android-v0.1.9)
