@@ -2,13 +2,17 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:camport/app/app_runtime.dart';
+import 'package:camport/app/camera_transfer_app.dart';
 import 'package:camport/data/adapters/camera_session_factory.dart';
 import 'package:camport/data/local/gallery_preferences.dart';
+import 'package:camport/data/sony/sony_discovery.dart';
 import 'package:camport/data/sony/sony_qr.dart';
 import 'package:camport/domain/models/camera_profile.dart';
 import 'package:camport/domain/models/camera_capabilities.dart';
 import 'package:camport/domain/models/camera_file.dart';
 import 'package:camport/domain/models/camera_page.dart';
+import 'package:camport/domain/models/transfer_job.dart';
+import 'package:camport/domain/models/transfer_progress.dart';
 import 'package:camport/domain/ports/camera_credential_store.dart';
 import 'package:camport/domain/ports/camera_metadata_source.dart';
 import 'package:camport/domain/ports/camera_session.dart';
@@ -79,6 +83,7 @@ class FlowBackground extends TransferBackground {
   Completer<Map<String, Object?>>? joining;
   Completer<Map<String, Object?>>? preparing;
   int joins = 0;
+  int preparations = 0;
   int releases = 0;
   final interruptions = StreamController<BackgroundTransferEvent>.broadcast();
 
@@ -102,12 +107,20 @@ class FlowBackground extends TransferBackground {
   }
 
   @override
-  Future<Map<String, Object?>> prepareNetwork() async =>
-      preparing?.future ??
-      {'connected': true, 'message': '已绑定相机 Wi-Fi', 'host': '192.168.122.1'};
+  Future<Map<String, Object?>> prepareNetwork() {
+    preparations++;
+    return preparing?.future ??
+        Future.value({
+          'connected': true,
+          'message': '已绑定相机 Wi-Fi',
+          'host': '192.168.122.1',
+        });
+  }
 
   @override
   Future<void> releaseNetwork() async => releases++;
+  @override
+  Future<void> start({required int pendingFiles}) async {}
   @override
   Future<void> stop() async {}
   @override
@@ -119,11 +132,26 @@ class FlowBackground extends TransferBackground {
 
 class FlowFactory implements CameraSessionFactory {
   String cameraId = camera.id;
+  String displayName = 'Sony ZV-E10';
+  List<CameraFile> files = const [
+    CameraFile(
+      id: 'jpeg-1',
+      name: 'DSC_0001.JPG',
+      extension: 'JPG',
+      format: CameraFileFormat.jpeg,
+      byteLength: 4096,
+      thumbnailKey: 'version-1',
+    ),
+  ];
   bool transportLost = false;
+  int downloads = 0;
   int searches = 0;
   int failuresBeforeFound = 0;
   int failuresBeforeHandshake = 0;
+  final connects = <CameraProfile>[];
   Completer<void>? handshake;
+  Completer<void>? discovery;
+  Object? connectError;
   @override
   String get id => 'fake';
   @override
@@ -131,12 +159,37 @@ class FlowFactory implements CameraSessionFactory {
   @override
   Future<List<CameraProfile>> discover() async {
     searches++;
+    await discovery?.future;
     if (searches <= failuresBeforeFound) return [];
     return [camera];
   }
 
   @override
   CameraSession create({required Uint8List guid}) => FlowSession(this);
+}
+
+class FlowManualFactory implements CameraSessionFactory {
+  FlowManualFactory(this.inner);
+  final FlowFactory inner;
+
+  @override
+  String get id => 'sony-ptp';
+
+  @override
+  void validateSavedProfile(CameraProfile profile) {
+    final host = profile.connectionConfiguration['host'] ?? '';
+    final port = int.tryParse(
+      profile.connectionConfiguration['port'] ?? '15740',
+    );
+    if (port == null) throw const FormatException('Invalid Sony camera port');
+    SonyCameraEndpoint.manual(host, port: port);
+  }
+
+  @override
+  Future<List<CameraProfile>> discover() async => const [];
+
+  @override
+  CameraSession create({required Uint8List guid}) => FlowSession(inner);
 }
 
 class FlowSession
@@ -152,14 +205,16 @@ class FlowSession
   String? get cacheNamespace => null;
   @override
   Future<CameraProfile> connect(CameraProfile target) async {
+    factory.connects.add(target);
     await factory.handshake?.future;
+    if (factory.connectError case final error?) throw error;
     if (factory.failuresBeforeHandshake-- > 0) {
       throw const SocketException('temporary handshake failure');
     }
     factory.transportLost = false;
     _profile = CameraProfile(
       id: factory.cameraId,
-      displayName: 'Sony ZV-E10',
+      displayName: factory.displayName,
       model: 'ZV-E10',
       connectionKind: target.connectionKind,
       connectionConfiguration: {
@@ -185,18 +240,7 @@ class FlowSession
   Future<CameraPage<CameraFile>> listFiles({
     String? cursor,
     bool newestFirst = false,
-  }) async => CameraPage(
-    items: const [
-      CameraFile(
-        id: 'jpeg-1',
-        name: 'DSC_0001.JPG',
-        extension: 'JPG',
-        format: CameraFileFormat.jpeg,
-        byteLength: 4096,
-        thumbnailKey: 'version-1',
-      ),
-    ],
-  );
+  }) async => CameraPage(items: factory.files);
 
   @override
   Future<CameraMetadataRefresh> refreshMetadata({
@@ -217,6 +261,19 @@ class FlowSession
 
   @override
   Future<Uint8List?> loadThumbnail(String fileId) async => null;
+  @override
+  void expectFile(String fileId, {String? sourceVersion, int? byteLength}) {}
+  @override
+  Stream<TransferProgress> downloadOriginal(
+    String fileId,
+    String destinationPath,
+  ) async* {
+    factory.downloads++;
+    await File(destinationPath)
+        .writeAsBytes(List<int>.filled(4096, 7), flush: true);
+    yield const TransferProgress(bytesTransferred: 4096, totalBytes: 4096);
+  }
+
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
@@ -240,7 +297,10 @@ void main() {
       importDirectory: Directory('${root.path}/imports'),
       background: background,
       credentialStore: usePlatformStore ? null : credentials,
-      sessionRegistry: CameraSessionRegistry([factory]),
+      sessionRegistry: CameraSessionRegistry([
+        factory,
+        FlowManualFactory(factory),
+      ]),
       connectionRetryDelay: Duration.zero,
     );
     await runtime.ready;
@@ -530,7 +590,7 @@ void main() {
         );
         await tester.pump();
       }
-      final allFiles = find.text('全部文件 · 1');
+      final allFiles = find.text('全部文件');
       final verticalScrollable = find
           .byWidgetPredicate(
             (widget) =>
@@ -560,7 +620,7 @@ void main() {
       await tester.pump();
       await tester.pumpAndSettle();
       expect(runtime.error, isA<CameraWifiUnavailableException>());
-      expect(find.textContaining('连接中断'), findsOneWidget);
+      expect(find.textContaining('离线缓存'), findsWidgets);
     },
   );
 
@@ -690,6 +750,67 @@ void main() {
     },
   );
 
+  test(
+    'reconnecting a saved camera keeps selections that still exist',
+    () async {
+      final raw = CameraFile(
+        id: 'raw-2',
+        name: 'DSC_0002.ARW',
+        extension: 'ARW',
+        format: CameraFileFormat.raw,
+        byteLength: 8192,
+        capturedAt: DateTime.utc(2026, 12, 1, 8),
+        thumbnailKey: 'version-2',
+      );
+      factory.files = [...factory.files, raw];
+      await runtime.connectFromQr(credential);
+      final first = runtime.calendarController('camera-1');
+      await first.ready;
+      expect(first.files.map((file) => file.id), ['jpeg-1', 'raw-2']);
+      for (final file in first.files) {
+        first.selection.toggleFile(file);
+      }
+      expect(first.selection.ids, {'jpeg-1', 'raw-2'});
+
+      await runtime.disconnect();
+      expect(runtime.connected, isFalse);
+
+      factory.files = [factory.files.first];
+      await runtime.connectSaved(runtime.lastProfile!);
+      final second = runtime.calendarController('camera-1');
+      expect(second, isNot(same(first)));
+      expect(second.selection, same(first.selection));
+      await second.ready;
+      expect(second.files.map((file) => file.id), ['jpeg-1']);
+      expect(second.selection.ids, {'jpeg-1'});
+    },
+  );
+
+  test(
+    'connecting a different camera clears the previous camera selection',
+    () async {
+      await runtime.connectFromQr(credential);
+      final first = runtime.calendarController('camera-1');
+      await first.ready;
+      first.selection.toggleFile(first.files.single);
+      expect(first.selection.ids, {'jpeg-1'});
+
+      await runtime.disconnect();
+      factory.cameraId = 'camera-2';
+      await runtime.connectFromQr(credential);
+      final second = runtime.calendarController('camera-2');
+      await second.ready;
+      expect(second.selection.isEmpty, isTrue);
+
+      await runtime.disconnect();
+      factory.cameraId = 'camera-1';
+      await runtime.connectFromQr(credential);
+      final third = runtime.calendarController('camera-1');
+      expect(third, isNot(same(first)));
+      expect(third.selection.isEmpty, isTrue);
+    },
+  );
+
   testWidgets(
     'failed idle reconnect shows the reason and stops until user retry',
     (tester) async {
@@ -806,6 +927,60 @@ void main() {
     },
   );
 
+  testWidgets('home exposes search, manual, and saved-camera entries', (
+    tester,
+  ) async {
+    GalleryPreferences.resetShared();
+    await tester.pumpWidget(
+      CameraTransferApp(runtimeFactory: () async => runtime),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('已连接相机 Wi-Fi？搜索相机'), findsOneWidget);
+    expect(find.text('其他连接方式'), findsOneWidget);
+
+    await tester.tap(find.text('其他连接方式'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('camera-host')), findsOneWidget);
+    expect(find.byKey(const Key('camera-port')), findsOneWidget);
+    await tester.tap(find.byTooltip('关闭'));
+    await tester.pumpAndSettle();
+
+    await tester.runAsync(() async {
+      await runtime.connectFromQr(credential);
+      await runtime.disconnect();
+    });
+    await tester.pumpWidget(
+      CameraTransferApp(runtimeFactory: () async => runtime),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('已保存的相机'), findsOneWidget);
+    expect(find.text('Sony ZV-E10'), findsOneWidget);
+    expect(find.textContaining('上次连接于今天'), findsOneWidget);
+    expect(find.text('浏览本机缓存'), findsOneWidget);
+    await tester.tap(find.text('管理连接'));
+    await tester.pumpAndSettle();
+    expect(find.text('重新连接'), findsOneWidget);
+    await tester.tap(find.byTooltip('关闭'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Sony ZV-E10'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.byType(ConnectScreen), findsOneWidget);
+    expect(find.textContaining('正在'), findsWidgets);
+    for (var i = 0; i < 200 && !runtime.connected; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 2)),
+      );
+      await tester.pump(const Duration(milliseconds: 2));
+    }
+    expect(runtime.connected, isTrue);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.byType(CameraCalendarScreen), findsOneWidget);
+    expect(runtime.profile?.id, camera.id);
+  });
+
   test('saved reconnect rejects a different body of the same model', () async {
     factory.cameraId = 'body-1';
     await runtime.connectFromQr(credential);
@@ -900,6 +1075,508 @@ void main() {
       });
       await first;
       expect(runtime.connected, isTrue);
+    },
+  );
+
+  bool connectionFinished() =>
+      runtime.connected &&
+      !runtime.connecting &&
+      runtime.connectionStage == null;
+
+  Future<void> waitFor(bool Function() ready, {String? reason}) async {
+    for (var i = 0; i < 400 && !ready(); i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 2));
+    }
+    expect(ready(), isTrue, reason: reason);
+  }
+
+  Future<void> waitForConnectionAndRoute() async {
+    await waitFor(connectionFinished, reason: 'expected connection to finish');
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+  }
+
+  testWidgets(
+    'manual errors clear per field and retry uses the corrected address and port',
+    (tester) async {
+      GalleryPreferences.resetShared();
+      await tester.pumpWidget(
+        MaterialApp(home: ConnectScreen(runtime: runtime, manualOnOpen: true)),
+      );
+      await tester.pumpAndSettle();
+      final hostField = find.byKey(const Key('camera-host'));
+      final portField = find.byKey(const Key('camera-port'));
+      final submit = find.byKey(const Key('manual-connect'));
+
+      await tester.enterText(hostField, '8.8.8.8');
+      await tester.enterText(portField, '70000');
+      await tester.ensureVisible(submit);
+      await tester.tap(submit);
+      await tester.pump();
+      expect(find.text('请输入相机的局域网 IPv4 地址'), findsOneWidget);
+      expect(find.text('端口需在 1–65535 之间'), findsOneWidget);
+      expect(background.preparations, 0);
+
+      await tester.enterText(hostField, '192.168.122.1');
+      await tester.pump();
+      expect(find.text('请输入相机的局域网 IPv4 地址'), findsNothing);
+      expect(find.text('端口需在 1–65535 之间'), findsOneWidget);
+
+      await tester.enterText(portField, '15741');
+      await tester.pump();
+      expect(find.text('端口需在 1–65535 之间'), findsNothing);
+
+      late Completer<Map<String, Object?>> failing;
+      await tester.ensureVisible(submit);
+      await tester.runAsync(() async {
+        failing = background.preparing = Completer<Map<String, Object?>>();
+        await tester.tap(submit);
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+        failing.complete({'connected': false, 'message': '相机 Wi-Fi 尚未就绪'});
+        await waitFor(
+          () => !runtime.connecting && runtime.connectionStage == null,
+          reason: 'expected the failed manual attempt to settle',
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      });
+      await tester.pumpAndSettle();
+      expect(find.textContaining('相机 Wi-Fi 尚未就绪'), findsOneWidget);
+      expect(find.text('重试连接'), findsOneWidget);
+      expect(factory.connects, isEmpty);
+
+      background.preparing = null;
+      await tester.runAsync(() async {
+        await tester.tap(find.text('重试连接'));
+        await waitForConnectionAndRoute();
+      });
+      await tester.pumpAndSettle();
+      expect(find.byType(CameraCalendarScreen), findsOneWidget);
+      final target = factory.connects.single;
+      expect(target.connectionConfiguration['host'], '192.168.122.1');
+      expect(target.connectionConfiguration['port'], '15741');
+    },
+  );
+
+  testWidgets(
+    'manual connection shows waiting-network and camera-info stages',
+    (tester) async {
+      GalleryPreferences.resetShared();
+      late Completer<Map<String, Object?>> preparing;
+      await tester.pumpWidget(
+        MaterialApp(home: ConnectScreen(runtime: runtime, manualOnOpen: true)),
+      );
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const Key('camera-host')),
+        '192.168.122.1',
+      );
+      final submit = find.byKey(const Key('manual-connect'));
+      await tester.ensureVisible(submit);
+      await tester.runAsync(() async {
+        preparing = background.preparing = Completer<Map<String, Object?>>();
+        await tester.tap(submit);
+        await waitFor(() => runtime.connecting);
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      });
+      await tester.pump();
+      expect(find.text('等待相机网络'), findsOneWidget);
+      expect(find.text('读取相机信息'), findsOneWidget);
+      expect(find.text('正在连接相机 Wi-Fi'), findsOneWidget);
+
+      late Completer<void> handshake;
+      await tester.runAsync(() async {
+        handshake = factory.handshake = Completer<void>();
+        background.preparing = null;
+        preparing.complete({
+          'connected': true,
+          'message': '已绑定相机 Wi-Fi',
+          'host': '192.168.122.1',
+        });
+        await waitFor(
+          () => factory.connects.isNotEmpty,
+          reason: 'expected network preparation to reach the handshake',
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      });
+      await tester.pump();
+      expect(find.text('正在读取相机信息'), findsOneWidget);
+      expect(find.text('等待相机网络'), findsOneWidget);
+
+      await tester.runAsync(() async {
+        factory.handshake = null;
+        handshake.complete();
+        await waitForConnectionAndRoute();
+      });
+      await tester.pumpAndSettle();
+      expect(find.byType(CameraCalendarScreen), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'QR connection shows Wi-Fi join, discovery, and camera-info stages',
+    (tester) async {
+      GalleryPreferences.resetShared();
+      late Completer<Map<String, Object?>> joining;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ConnectScreen(
+            runtime: runtime,
+            scanQr: (_) async => credential,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.runAsync(() async {
+        joining = background.joining = Completer<Map<String, Object?>>();
+        await tester.tap(find.byKey(const Key('scan-connect')));
+        await waitFor(() => runtime.joiningWifi);
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      });
+      await tester.pump();
+      expect(find.text('正在连接相机 Wi-Fi'), findsOneWidget);
+      for (final step in ['读取二维码', '连接相机 Wi-Fi', '查找附近的相机', '读取相机信息']) {
+        expect(find.text(step), findsOneWidget);
+      }
+
+      late Completer<void> discovery;
+      await tester.runAsync(() async {
+        discovery = factory.discovery = Completer<void>();
+        background.joining = null;
+        joining.complete({
+          'connected': true,
+          'message': '已连接相机 Wi-Fi',
+          'host': '192.168.122.1',
+        });
+        await waitFor(
+          () => runtime.connectionStage == CameraConnectionStage.searching,
+          reason: 'expected discovery stage',
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      });
+      await tester.pump();
+      expect(find.text('正在发现相机'), findsOneWidget);
+
+      late Completer<void> handshake;
+      await tester.runAsync(() async {
+        handshake = factory.handshake = Completer<void>();
+        factory.discovery = null;
+        discovery.complete();
+        await waitFor(
+          () =>
+              runtime.connectionStage == CameraConnectionStage.connecting &&
+              runtime.connecting,
+          reason: 'expected camera-info stage',
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      });
+      await tester.pump();
+      expect(find.text('正在读取相机信息'), findsOneWidget);
+
+      await tester.runAsync(() async {
+        factory.handshake = null;
+        handshake.complete();
+        await waitForConnectionAndRoute();
+      });
+      await tester.pumpAndSettle();
+      expect(find.byType(CameraCalendarScreen), findsOneWidget);
+    },
+  );
+
+  testWidgets('Wi-Fi search shows Wi-Fi, discovery, and camera-info stages', (
+    tester,
+  ) async {
+    GalleryPreferences.resetShared();
+    late Completer<Map<String, Object?>> preparing;
+    await tester.pumpWidget(MaterialApp(home: ConnectScreen(runtime: runtime)));
+    await tester.pumpAndSettle();
+    await tester.runAsync(() async {
+      preparing = background.preparing = Completer<Map<String, Object?>>();
+      await tester.tap(find.text('已经连接相机 Wi-Fi？  搜索相机'));
+      await waitFor(() => runtime.discovering);
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    });
+    await tester.pump();
+    expect(find.text('正在连接相机 Wi-Fi'), findsOneWidget);
+    expect(find.text('查找附近的相机'), findsOneWidget);
+    expect(find.text('读取相机信息'), findsOneWidget);
+
+    late Completer<void> discovery;
+    await tester.runAsync(() async {
+      discovery = factory.discovery = Completer<void>();
+      background.preparing = null;
+      preparing.complete({
+        'connected': true,
+        'message': '已绑定相机 Wi-Fi',
+        'host': '192.168.122.1',
+      });
+      await waitFor(
+        () => factory.searches > 0,
+        reason: 'expected discovery to start',
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    });
+    await tester.pump();
+    expect(find.text('正在发现相机'), findsOneWidget);
+
+    late Completer<void> handshake;
+    await tester.runAsync(() async {
+      handshake = factory.handshake = Completer<void>();
+      factory.discovery = null;
+      discovery.complete();
+      await waitFor(
+        () => factory.connects.isNotEmpty,
+        reason: 'expected discovery to start the handshake',
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    });
+    await tester.pump();
+    expect(find.text('正在读取相机信息'), findsOneWidget);
+
+    await tester.runAsync(() async {
+      factory.handshake = null;
+      handshake.complete();
+      await waitForConnectionAndRoute();
+    });
+    await tester.pumpAndSettle();
+    expect(find.byType(CameraCalendarScreen), findsOneWidget);
+  });
+
+  testWidgets(
+    'cancel during handshake ignores a late success and rescan opens the gallery',
+    (tester) async {
+      GalleryPreferences.resetShared();
+      late Completer<void> handshake;
+      factory.handshake = handshake = Completer<void>();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ConnectScreen(
+            runtime: runtime,
+            scanQr: (_) async => credential,
+          ),
+        ),
+      );
+      await tester.runAsync(() async {
+        await tester.tap(find.byKey(const Key('scan-connect')));
+        await waitFor(
+          () =>
+              runtime.connectionStage == CameraConnectionStage.connecting &&
+              runtime.connecting,
+          reason: 'expected the QR handshake stage',
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      });
+      await tester.pump();
+      expect(find.text('正在读取相机信息'), findsOneWidget);
+
+      await tester.tap(find.text('取消连接'));
+      await tester.pumpAndSettle();
+      expect(runtime.connected, isFalse);
+      expect(find.byKey(const Key('scan-connect')), findsOneWidget);
+      expect(find.text('正在读取相机信息'), findsNothing);
+
+      await tester.runAsync(() async {
+        factory.handshake = null;
+        handshake.complete();
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      });
+      await tester.pumpAndSettle();
+      expect(find.byType(CameraCalendarScreen), findsNothing);
+      expect(runtime.connected, isFalse);
+      expect(runtime.error, isNull);
+
+      await tester.runAsync(() async {
+        await tester.tap(find.byKey(const Key('scan-connect')));
+        await waitForConnectionAndRoute();
+      });
+      await tester.pumpAndSettle();
+      expect(find.byType(CameraCalendarScreen), findsOneWidget);
+      expect(runtime.connected, isTrue);
+    },
+  );
+
+  testWidgets(
+    'Wi-Fi search failure offers retry and rescan, and retry recovers',
+    (tester) async {
+      GalleryPreferences.resetShared();
+      background.preparing = Completer<Map<String, Object?>>()
+        ..complete({'connected': false, 'message': '用户未授权相机 Wi-Fi'});
+      await tester.pumpWidget(
+        MaterialApp(home: ConnectScreen(runtime: runtime)),
+      );
+      await tester.pumpAndSettle();
+      await tester.runAsync(() async {
+        await tester.tap(find.text('已经连接相机 Wi-Fi？  搜索相机'));
+        await waitFor(
+          () => !runtime.discovering && runtime.error != null,
+          reason: 'expected the Wi-Fi search failure',
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      });
+      await tester.pumpAndSettle();
+      expect(find.text('无法连接相机 Wi-Fi'), findsOneWidget);
+      expect(find.textContaining('用户未授权相机 Wi-Fi'), findsOneWidget);
+      expect(find.text('重新搜索'), findsOneWidget);
+      expect(find.text('重新扫码'), findsOneWidget);
+      expect(find.text('手动输入地址'), findsOneWidget);
+
+      background.preparing = null;
+      await tester.runAsync(() async {
+        await tester.tap(find.text('重新搜索'));
+        await waitForConnectionAndRoute();
+      });
+      await tester.pumpAndSettle();
+      expect(find.byType(CameraCalendarScreen), findsOneWidget);
+      expect(runtime.connected, isTrue);
+    },
+  );
+
+  testWidgets(
+    'empty discovery can retry and open the gallery once the camera responds',
+    (tester) async {
+      GalleryPreferences.resetShared();
+      factory.failuresBeforeFound = 1;
+      await tester.pumpWidget(
+        MaterialApp(home: ConnectScreen(runtime: runtime)),
+      );
+      await tester.pumpAndSettle();
+      await tester.runAsync(() async {
+        await tester.tap(find.text('已经连接相机 Wi-Fi？  搜索相机'));
+        await waitFor(
+          () => !runtime.discovering && runtime.error != null,
+          reason: 'expected empty discovery to fail',
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      });
+      await tester.pumpAndSettle();
+      expect(find.text('还没有找到相机'), findsOneWidget);
+      expect(find.text('重新搜索'), findsOneWidget);
+      expect(find.text('重新扫码'), findsOneWidget);
+      expect(find.byType(CameraCalendarScreen), findsNothing);
+
+      await tester.runAsync(() async {
+        await tester.tap(find.text('重新搜索'));
+        await waitForConnectionAndRoute();
+      });
+      await tester.pumpAndSettle();
+      expect(factory.searches, 2);
+      expect(find.byType(CameraCalendarScreen), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'saved camera with a changed identity blocks the gallery and offers rescan',
+    (tester) async {
+      GalleryPreferences.resetShared();
+      factory.cameraId = 'body-1';
+      await tester.runAsync(() async {
+        await runtime.connectFromQr(credential);
+        await runtime.disconnect();
+      });
+      factory.cameraId = 'body-2';
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ConnectScreen(
+            runtime: runtime,
+            scanQr: (_) async => credential,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.runAsync(() async {
+        await tester.tap(find.text('Sony ZV-E10'));
+        await waitFor(
+          () => !runtime.connecting && runtime.error != null,
+          reason: 'expected the identity mismatch to surface',
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      });
+      await tester.pumpAndSettle();
+      expect(find.text('相机身份不匹配'), findsOneWidget);
+      expect(find.text('重新扫码'), findsOneWidget);
+      expect(find.byType(CameraCalendarScreen), findsNothing);
+      expect(runtime.connected, isFalse);
+      expect(runtime.savedProfiles.map((profile) => profile.id), ['body-1']);
+
+      await tester.runAsync(() async {
+        await tester.tap(find.text('重新扫码'));
+        await waitForConnectionAndRoute();
+      });
+      await tester.pumpAndSettle();
+      expect(find.byType(CameraCalendarScreen), findsOneWidget);
+      expect(runtime.profile?.id, 'body-2');
+    },
+  );
+
+  testWidgets(
+    'saved camera with a missing credential shows the Wi-Fi failure and rescan entry',
+    (tester) async {
+      GalleryPreferences.resetShared();
+      await tester.runAsync(() async {
+        await runtime.connectFromQr(credential);
+        await runtime.disconnect();
+        final saved = runtime.savedProfiles.single;
+        await credentials.deleteSecret(saved.id);
+      });
+      await tester.pumpWidget(
+        MaterialApp(home: ConnectScreen(runtime: runtime)),
+      );
+      await tester.pumpAndSettle();
+      await tester.runAsync(() async {
+        await tester.tap(find.text('Sony ZV-E10'));
+        await waitFor(
+          () => !runtime.connecting && runtime.error != null,
+          reason: 'expected the missing credential to surface',
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      });
+      await tester.pumpAndSettle();
+      expect(find.text('无法连接相机 Wi-Fi'), findsOneWidget);
+      expect(find.text('重新扫码'), findsOneWidget);
+      expect(find.text('手动输入地址'), findsOneWidget);
+      expect(find.byType(CameraCalendarScreen), findsNothing);
+      expect(runtime.savedProfiles, hasLength(1));
+    },
+  );
+
+  test(
+    'queue restart never resumes when the saved camera identity changes',
+    () async {
+      await runtime.connectFromQr(credential);
+      const jpeg = CameraFile(
+        id: 'jpeg-1',
+        name: 'DSC_0001.JPG',
+        extension: 'JPG',
+        format: CameraFileFormat.jpeg,
+        byteLength: 4096,
+        thumbnailKey: 'version-1',
+      );
+      await runtime.queue.add(
+        cameraId: camera.id,
+        files: [jpeg],
+        destination: runtime.importDirectory,
+      );
+      await runtime.close();
+      await openRuntime();
+      factory.cameraId = 'other-camera';
+
+      await runtime.queue.start();
+      for (
+        var i = 0;
+        i < 500 &&
+            (runtime.queue.isRunning ||
+                runtime.queue.jobs.single.state == TransferState.queued);
+        i++
+      ) {
+        await Future<void>.delayed(const Duration(milliseconds: 2));
+      }
+
+      final job = runtime.queue.jobs.single;
+      expect(job.state, isNot(TransferState.completed));
+      expect(job.lastError, contains('不一致'));
+      expect(factory.downloads, 0);
+      expect(runtime.connected, isFalse);
+      expect(runtime.profile, isNull);
+      expect(runtime.savedProfiles.map((profile) => profile.id), [camera.id]);
+      expect(await File(job.destinationPath).exists(), isFalse);
     },
   );
 }

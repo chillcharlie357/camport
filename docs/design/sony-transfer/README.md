@@ -1,7 +1,10 @@
 # Sony 相机导入 · 完整设计稿
 
-基于已批准的 B 布局。Android 为唯一发布目标；iOS 仅保留工程编译检查，桌面端不再支持或构建。
+当前设计见 [CamPort v4 冻结基线](../baselines/camport-v4/README.md)。下文记录早期 B 布局与历史方案。Android 为唯一发布目标；iOS 仅保留工程编译检查，桌面端不再支持或构建。
 
+- `CamPort-prototype.html`：当前全流程工作原型。
+- `photo-preview-prototype.html`：当前单图预览工作原型。
+- HTML 原型直接在各自文件上原地迭代，不再用 v1/v2/v3 后缀另存副本；需要冻结的版本另存到 `../baselines/` 并附 SHA-256 清单。
 - `index.html`：可离线浏览的完整画板，包含 12 个移动页面、2 个桌面页面；点击按钮进入流程演示。
 - `connection-flow-v2.html`：新版连接页交互稿，突出扫码主流程、已连 Wi-Fi 搜索、连接进度与失败恢复。
 - `gallery-v3.html`：Android 图库新稿，增加拍摄日期选择、时间排序和按需原图查看。

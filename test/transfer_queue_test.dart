@@ -340,6 +340,69 @@ void main() {
     expect(reopened.jobs.single.state, TransferState.completed);
   });
 
+  test('per-job pause and resume do not start unrelated queued jobs', () async {
+    adapter.finish = false;
+    adapter.limit = 2;
+    final q = queue();
+    await q.add(
+      cameraId: 'camera',
+      files: [
+        source(id: 'one'),
+        source(id: 'two'),
+      ],
+      destination: destination,
+    );
+    final run = q.start();
+    await until(() => q.jobs.first.bytesTransferred == 2);
+    final first = q.jobs.first;
+    final second = q.jobs.last;
+    await q.pauseJob(first.id);
+    await run;
+    expect(q.jobs.first.state, TransferState.interrupted);
+    expect(q.jobs.last.state, TransferState.queued);
+    expect(adapter.calls, 1);
+    expect(q.isRunning, false);
+
+    adapter.finish = true;
+    adapter.limit = null;
+    await q.resumeJob(first.id);
+    expect(q.jobs.first.state, TransferState.completed);
+    expect(q.jobs.last.state, TransferState.queued);
+    expect(q.jobs.last.id, second.id);
+    expect(adapter.calls, 2);
+  });
+
+  test('per-job retry starts only the target job', () async {
+    final q = queue();
+    adapter.failure = const FileSystemException(
+      'No space left on device',
+      '',
+      OSError('full', 28),
+    );
+    await q.add(
+      cameraId: 'camera',
+      files: [source(id: 'one')],
+      destination: destination,
+    );
+    await q.start();
+    final target = q.jobs.single;
+    expect(target.state, TransferState.failed);
+    expect(adapter.calls, 1);
+
+    await q.add(
+      cameraId: 'camera',
+      files: [source(id: 'two')],
+      destination: destination,
+    );
+    final other = q.jobs.last;
+    adapter.failure = null;
+    await q.retryJob(target.id);
+    expect(q.jobs.first.state, TransferState.completed);
+    expect(q.jobs.last.state, TransferState.queued);
+    expect(q.jobs.last.id, other.id);
+    expect(adapter.calls, 2);
+  });
+
   test('cancel aborts await and stale events cannot complete; explicit retry works', () async {
     adapter.finish = false;
     adapter.limit = 2;
@@ -910,6 +973,48 @@ void main() {
       expect(second.jobs.single.destinationPath, original.destinationPath);
       expect(q.jobs, hasLength(1));
       expect(adapter.calls, 1);
+    },
+  );
+
+  test(
+    'same source imported into two different targets creates two jobs',
+    () async {
+      final q = queue();
+      final other = Directory('${root.path}/originals-other');
+      final first = await q.addOrReuse(
+        cameraId: 'camera',
+        files: [source()],
+        destination: destination,
+      );
+      final second = await q.addOrReuse(
+        cameraId: 'camera',
+        files: [source()],
+        destination: other,
+      );
+      expect(first.added, hasLength(1));
+      expect(second.reused, isEmpty);
+      expect(second.added, hasLength(1));
+      expect(q.jobs, hasLength(2));
+      expect(second.jobs.single.id, isNot(first.jobs.single.id));
+      expect(
+        second.jobs.single.destinationPath,
+        startsWith(other.absolute.path),
+      );
+
+      await q.start();
+      expect(adapter.calls, 2);
+      expect(
+        q.jobs.every((job) => job.state == TransferState.completed),
+        isTrue,
+      );
+      expect(
+        await File(first.jobs.single.destinationPath).readAsBytes(),
+        adapter.bytes,
+      );
+      expect(
+        await File(second.jobs.single.destinationPath).readAsBytes(),
+        adapter.bytes,
+      );
     },
   );
 

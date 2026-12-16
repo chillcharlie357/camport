@@ -47,6 +47,69 @@ final class TransferQueueAddResult {
   bool get isEmpty => jobs.isEmpty;
 }
 
+bool transferJobIsActive(TransferJob job) =>
+    job.state.isInFlight || job.state == TransferState.interrupted;
+
+/// Whether [job] belongs to the same physical source file and import target.
+///
+/// Reuse stays target-aware: the same camera file imported into another target
+/// is a distinct import. Completed jobs match by durable source identity even
+/// when the camera assigns a new handle after reconnecting.
+bool transferJobMatchesSource(
+  TransferJob job, {
+  required String? cameraId,
+  required CameraFile file,
+  required Directory destination,
+  required String targetKind,
+  required String targetId,
+}) {
+  if ((cameraId != null && job.cameraId != cameraId) ||
+      job.targetKind != targetKind ||
+      job.targetId != targetId ||
+      job.sourceVersion != file.thumbnailKey ||
+      job.totalBytes != file.byteLength ||
+      job.sourceCapturedAt?.toUtc() != file.capturedAt?.toUtc() ||
+      File(job.destinationPath).parent.absolute.path !=
+          destination.absolute.path) {
+    return false;
+  }
+  if (job.state != TransferState.completed) {
+    return transferJobIsActive(job) &&
+        job.cameraFileId == file.id &&
+        (job.sourceName == null || job.sourceName == file.name) &&
+        (job.sourceDirectory == null || job.sourceDirectory == file.directory);
+  }
+  // A completed job is only reused when every source identity field matches
+  // and the camera supplied a non-empty source version. Local checksums can
+  // only prove local bytes, not that the camera file was not rewritten.
+  return job.sourceVersion != null &&
+      job.sourceVersion!.isNotEmpty &&
+      job.sourceName == file.name &&
+      job.sourceDirectory == file.directory;
+}
+
+/// Synchronous summary predicate matching the queue's reuse decision. The
+/// queue still re-verifies published bytes before actually reusing a completed
+/// job.
+bool transferJobCoversSource(
+  TransferJob job, {
+  required String? cameraId,
+  required CameraFile file,
+  required Directory destination,
+  required String targetKind,
+  required String targetId,
+}) =>
+    transferJobMatchesSource(
+      job,
+      cameraId: cameraId,
+      file: file,
+      destination: destination,
+      targetKind: targetKind,
+      targetId: targetId,
+    ) &&
+    (job.state != TransferState.completed ||
+        job.verification != PublicationStatus.unknown);
+
 /// A single-owner durable queue. Use one instance per dedicated state directory.
 ///
 /// [add] and [retry] only save intent. [start]/[resume] run serially until idle.
@@ -76,6 +139,8 @@ final class TransferQueue extends ChangeNotifier {
   Future<void>? _runner;
   Future<void>? _closing;
   _Attempt? _active;
+  final List<_JobRunRequest> _jobRequests = [];
+  final Set<String> _pausedJobs = {};
   bool _wanted = false;
   bool _closed = false;
   bool _running = false;
@@ -287,72 +352,26 @@ final class TransferQueue extends ChangeNotifier {
     final additionIds = {for (final job in additions) job.id};
     for (final job in [..._jobs, ...additions]) {
       final inCurrentBatch = additionIds.contains(job.id);
-      if (job.state == TransferState.queued ||
-          job.state == TransferState.connecting ||
-          job.state == TransferState.copying ||
-          job.state == TransferState.interrupted) {
-        if (_matchesSource(
-          job,
-          cameraId: cameraId,
-          file: file,
-          destination: destination,
-          targetKind: targetKind,
-          targetId: targetId,
-          completed: false,
-        )) {
+      if (transferJobMatchesSource(
+        job,
+        cameraId: cameraId,
+        file: file,
+        destination: destination,
+        targetKind: targetKind,
+        targetId: targetId,
+      )) {
+        if (transferJobIsActive(job)) {
           onReused(job, inCurrentBatch);
           return true;
         }
-      } else if (job.state == TransferState.completed &&
-          _matchesSource(
-            job,
-            cameraId: cameraId,
-            file: file,
-            destination: destination,
-            targetKind: targetKind,
-            targetId: targetId,
-            completed: true,
-          ) &&
-          await _verifyCompletedJob(job)) {
-        onReused(job, inCurrentBatch);
-        return true;
+        if (job.state == TransferState.completed &&
+            await _verifyCompletedJob(job)) {
+          onReused(job, inCurrentBatch);
+          return true;
+        }
       }
     }
     return false;
-  }
-
-  static bool _matchesSource(
-    TransferJob job, {
-    required String cameraId,
-    required CameraFile file,
-    required Directory destination,
-    required String targetKind,
-    required String targetId,
-    required bool completed,
-  }) {
-    if (job.cameraId != cameraId ||
-        job.targetKind != targetKind ||
-        job.targetId != targetId ||
-        job.sourceVersion != file.thumbnailKey ||
-        job.totalBytes != file.byteLength ||
-        job.sourceCapturedAt?.toUtc() != file.capturedAt?.toUtc() ||
-        File(job.destinationPath).parent.absolute.path !=
-            destination.absolute.path) {
-      return false;
-    }
-    if (!completed) {
-      return job.cameraFileId == file.id &&
-          (job.sourceName == null || job.sourceName == file.name) &&
-          (job.sourceName == null || job.sourceDirectory == file.directory);
-    }
-    // A completed job is only reused when every source identity field matches
-    // and the camera supplied a non-empty source version. Local checksums can
-    // only prove local bytes, not that the camera file was not rewritten.
-    return job.sourceVersion != null &&
-        job.sourceVersion!.isNotEmpty &&
-        job.sourceName != null &&
-        job.sourceName == file.name &&
-        job.sourceDirectory == file.directory;
   }
 
   Future<bool> _verifyCompletedJob(TransferJob job) async {
@@ -375,8 +394,9 @@ final class TransferQueue extends ChangeNotifier {
 
   Future<void> start() {
     _checkOpen();
-    if (_runner != null) return _runner!;
+    _pausedJobs.clear();
     _wanted = true;
+    if (_runner != null) return _runner!;
     final future = _run();
     _runner = future;
     return future;
@@ -387,10 +407,80 @@ final class TransferQueue extends ChangeNotifier {
   Future<void> pause() async {
     if (_closed) return;
     _wanted = false;
+    _completeJobRequests();
     _active?.abort();
     await _runner;
     await ready;
     await _writes;
+  }
+
+  /// Pauses only [jobId]. Other jobs keep their own state; pausing the active
+  /// job stops the current run without starting unrelated jobs.
+  Future<void> pauseJob(String jobId) async {
+    _checkOpen();
+    await ready;
+    _pausedJobs.add(jobId);
+    final active = _active;
+    if (active?.id == jobId) {
+      _wanted = false;
+      active!.abort();
+      await active.finished.future;
+    }
+    await _exclusive(() async {
+      final job = _job(jobId);
+      if (job.state != TransferState.queued &&
+          job.state != TransferState.connecting &&
+          job.state != TransferState.copying) {
+        return;
+      }
+      final next = job.copyWith(
+        state: TransferState.interrupted,
+        lastError: 'Paused; partial retained for resume',
+      );
+      await _save(_with(next));
+      _replace(next);
+      assert(
+        devLog(
+          () => DiagnosticEvent(
+            event: DiagnosticEvents.importJobInterrupted,
+            status: DiagnosticStatus.error,
+            level: DiagnosticLogLevel.warning,
+            context: DiagnosticContext(jobId: next.id),
+            fields: {
+              'bytes_transferred': next.bytesTransferred,
+              'total_bytes': next.totalBytes,
+              'attempt_count': next.attemptCount,
+              'retryable': true,
+            },
+          ),
+        ),
+      );
+      _notify();
+    });
+  }
+
+  /// Resumes only [jobId] from a queued or interrupted state. Unrelated queued
+  /// or interrupted jobs are left untouched for a later global or explicit run.
+  Future<void> resumeJob(String jobId) async {
+    _checkOpen();
+    await ready;
+    final job = _job(jobId);
+    if (!job.state.isRunnable || _active?.id == jobId) return;
+    _pausedJobs.remove(jobId);
+    await _requestJobRun(jobId);
+  }
+
+  /// Requeues and runs only [jobId]; other jobs are never started implicitly.
+  Future<void> retryJob(String jobId) async {
+    _checkOpen();
+    await ready;
+    final current = _job(jobId);
+    if (current.state == TransferState.completed || _active?.id == jobId) {
+      return;
+    }
+    await retry(jobId);
+    _pausedJobs.remove(jobId);
+    await _requestJobRun(jobId);
   }
 
   Future<void> retry(String jobId) async {
@@ -473,6 +563,7 @@ final class TransferQueue extends ChangeNotifier {
   Future<void> _close() async {
     _closed = true;
     _wanted = false;
+    _completeJobRequests();
     _active?.abort();
     try {
       await _runner;
@@ -494,6 +585,28 @@ final class TransferQueue extends ChangeNotifier {
       if (old.id == job.id) job else old,
   ];
 
+  void _completeJobRequests() {
+    for (final request in _jobRequests) {
+      if (!request.done.isCompleted) request.done.complete();
+    }
+    _jobRequests.clear();
+  }
+
+  Future<void> _requestJobRun(String jobId) {
+    if (_closed) return Future<void>.value();
+    final request = _JobRunRequest(jobId);
+    _jobRequests.add(request);
+    _runner ??= _run();
+    return request.done.future;
+  }
+
+  TransferJob? _jobById(String id) {
+    for (final job in _jobs) {
+      if (job.id == id) return job;
+    }
+    return null;
+  }
+
   Future<void> _run() async {
     var hooksStarted = false;
     final tried = <String>{};
@@ -501,9 +614,22 @@ final class TransferQueue extends ChangeNotifier {
     final stopwatch = Stopwatch()..start();
     try {
       await ready;
-      if (!_wanted) return;
-      pending = _jobs.where(_eligible).length;
-      if (pending == 0) return;
+      final requested = {for (final request in _jobRequests) request.id};
+      pending = _jobs
+          .where(
+            (job) =>
+                (_wanted && _eligible(job)) ||
+                (requested.contains(job.id) && job.state.isRunnable),
+          )
+          .length;
+      if (!_wanted && _jobRequests.isEmpty) return;
+      if (pending == 0) {
+        _completeJobRequests();
+        if (_wanted) {
+          _wanted = false;
+        }
+        return;
+      }
       _running = true;
       _notify();
       hooksStarted = true;
@@ -516,18 +642,41 @@ final class TransferQueue extends ChangeNotifier {
         ),
       );
       await onStart?.call(pending);
-      while (_wanted) {
-        final candidates = _jobs.where(
-          (j) => _eligible(j) && !tried.contains(j.id),
-        );
-        if (candidates.isEmpty) break;
-        final id = candidates.first.id;
-        tried.add(id);
+      while (true) {
+        _JobRunRequest? request;
+        String? id;
+        if (_jobRequests.isNotEmpty) {
+          request = _jobRequests.removeAt(0);
+          id = request.id;
+          final job = _jobById(id);
+          if (job == null ||
+              !job.state.isRunnable ||
+              _pausedJobs.contains(id)) {
+            if (!request.done.isCompleted) request.done.complete();
+            continue;
+          }
+          tried.remove(id);
+        } else if (_wanted) {
+          final candidates = _jobs.where(
+            (j) => _eligible(j) && !tried.contains(j.id),
+          );
+          if (candidates.isEmpty) {
+            _wanted = false;
+            break;
+          }
+          id = candidates.first.id;
+          tried.add(id);
+        } else {
+          break;
+        }
+        bool keepGoing() =>
+            !_closed &&
+            (_pausedJobs.contains(id) ? false : request != null || _wanted);
         // At most three attempts per explicit start, never an infinite retry loop.
-        for (var attempt = 0; attempt < 3 && _wanted; attempt++) {
+        for (var attempt = 0; attempt < 3 && keepGoing(); attempt++) {
           final transient = await _transfer(id);
           if (!transient) break;
-          if (attempt < 2 && _wanted) {
+          if (attempt < 2 && keepGoing()) {
             // Bounded backoff; pause/cancel do not wait for this timer.
             final signal = _Attempt(id);
             _active = signal;
@@ -546,13 +695,21 @@ final class TransferQueue extends ChangeNotifier {
             if (_job(id).state == TransferState.cancelled) break;
           }
         }
+        if (request != null && !request.done.isCompleted) {
+          request.done.complete();
+        }
       }
+    } catch (_) {
+      _wanted = false;
+      _completeJobRequests();
+      rethrow;
     } finally {
       try {
         if (hooksStarted) await onStop?.call();
       } finally {
+        final continueRun = !_closed && (_wanted || _jobRequests.isNotEmpty);
         _running = false;
-        _wanted = false;
+        if (!continueRun) _wanted = false;
         _runner = null;
         if (pending > 0) {
           assert(
@@ -571,13 +728,15 @@ final class TransferQueue extends ChangeNotifier {
           );
         }
         _notify();
+        if (continueRun) {
+          _runner = _run();
+        }
       }
     }
   }
 
   bool _eligible(TransferJob job) =>
-      job.state == TransferState.queued ||
-      job.state == TransferState.interrupted;
+      job.state.isRunnable && !_pausedJobs.contains(job.id);
 
   Future<bool> _transfer(String id) async {
     final active = _Attempt(id);
@@ -920,7 +1079,9 @@ final class TransferQueue extends ChangeNotifier {
       final target = _target(job);
       if (job.state == TransferState.completed || job.commitPending) {
         if (target is SharedImportDestination) {
-          final check = await target.verifyPublication(job);
+          final check = job.checksum != null
+              ? await target.verifyContent(job)
+              : await target.verifyPublication(job);
           job = job.copyWith(verification: check.status);
           if (check.status == PublicationStatus.matched) {
             return await _published(
@@ -1283,6 +1444,12 @@ final class _Attempt {
       cleanupError = error;
     }
   }
+}
+
+final class _JobRunRequest {
+  _JobRunRequest(this.id);
+  final String id;
+  final Completer<void> done = Completer<void>();
 }
 
 final class _Aborted implements Exception {

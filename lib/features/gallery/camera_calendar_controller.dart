@@ -20,6 +20,7 @@ final class CameraCalendarController extends ChangeNotifier {
     required this.cameraId,
     required this.store,
     this.isConnected,
+    this.cachedOnly = false,
     GallerySelection? selection,
     DateTime Function()? now,
   }) : selection = selection ?? GallerySelection(),
@@ -30,6 +31,7 @@ final class CameraCalendarController extends ChangeNotifier {
   final String? cameraId;
   final CameraMetadataStore store;
   final bool Function()? isConnected;
+  final bool cachedOnly;
   final GallerySelection selection;
   final bool _ownsSelection;
   final DateTime Function() _now;
@@ -94,8 +96,8 @@ final class CameraCalendarController extends ChangeNotifier {
       counts.update(file.format, (count) => count + 1, ifAbsent: () => 1);
     }
     const order = [
-      CameraFileFormat.raw,
       CameraFileFormat.jpeg,
+      CameraFileFormat.raw,
       CameraFileFormat.png,
       CameraFileFormat.mp4,
       CameraFileFormat.avchd,
@@ -120,6 +122,7 @@ final class CameraCalendarController extends ChangeNotifier {
       : null;
 
   bool _connected() =>
+      !cachedOnly &&
       (isConnected?.call() ?? true) &&
       (_identity == null || _identity!.metadataSession != null);
 
@@ -135,7 +138,7 @@ final class CameraCalendarController extends ChangeNotifier {
 
   Future<void> _initialize() async {
     final id = cameraId;
-    if (id != null && _mayPersist) {
+    if (id != null && (cachedOnly || _mayPersist)) {
       final session = _identity?.metadataSession;
       try {
         final snapshot = await store.read(id);
@@ -143,7 +146,9 @@ final class CameraCalendarController extends ChangeNotifier {
             session == _identity?.metadataSession &&
             snapshot != null &&
             snapshot.cameraId == id &&
-            _matchesSource(snapshot.sourceSignature)) {
+            (cachedOnly
+                ? snapshot.sourceSignature?.trim().isNotEmpty == true
+                : _matchesSource(snapshot.sourceSignature))) {
           _files
             ..clear()
             ..addEntries(snapshot.files.map((file) => MapEntry(file.id, file)));
@@ -203,7 +208,6 @@ final class CameraCalendarController extends ChangeNotifier {
       _lastSync = null;
       _sourceSignature = null;
       _snapshotRevision++;
-      selection.clear();
     } else if (_identity != null &&
         _hasComplete &&
         _sourceSignature != _identity!.metadataSignature) {

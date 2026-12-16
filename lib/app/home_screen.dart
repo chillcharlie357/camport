@@ -1,0 +1,667 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+import '../domain/models/camera_profile.dart';
+import '../features/connection/connect_screen.dart';
+import 'app_runtime.dart';
+import 'app_theme.dart';
+import 'camera_routes.dart';
+import 'prototype_ui.dart';
+import 'prototype_widgets.dart';
+
+const connectionCoverAsset = 'assets/connection-cover.jpg';
+
+class CameraHomeScreen extends StatefulWidget {
+  const CameraHomeScreen({required this.runtime, super.key});
+
+  final AppRuntime runtime;
+
+  @override
+  State<CameraHomeScreen> createState() => _CameraHomeScreenState();
+}
+
+class _CameraHomeScreenState extends State<CameraHomeScreen> {
+  AppRuntime get runtime => widget.runtime;
+
+  void _openConnection({
+    bool scan = false,
+    bool search = false,
+    CameraProfile? saved,
+  }) {
+    Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => ConnectScreen(
+          runtime: runtime,
+          scanOnOpen: scan,
+          searchOnOpen: search,
+          reconnectOnOpen: saved,
+        ),
+      ),
+    );
+  }
+
+  void _openGallery() {
+    final profile = runtime.profile;
+    if (profile != null) {
+      unawaited(openCameraCalendar(context, runtime, profile.id));
+    }
+  }
+
+  Future<void> _showManual() {
+    return showPrototypeModal<void>(
+      context: context,
+      builder: (sheetContext) => _ManualConnectSheet(
+        onSearch: () {
+          Navigator.of(sheetContext).pop();
+          _openConnection(search: true);
+        },
+        onConnect: (host, port) async {
+          Navigator.of(sheetContext).pop();
+          await Navigator.of(context).push<void>(
+            MaterialPageRoute<void>(
+              builder: (_) => ConnectScreen(
+                runtime: runtime,
+                manualOnOpen: true,
+                initialHost: host,
+                initialPort: port,
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Future<void> _showManage(CameraProfile saved) async {
+    final action = await showPrototypeModal<_ManageAction>(
+      context: context,
+      builder: (sheetContext) {
+        final connected = runtime.connected && runtime.profile?.id == saved.id;
+        return _ManageSheet(profile: saved, connected: connected);
+      },
+    );
+    if (!mounted || action == null) return;
+    switch (action) {
+      case _ManageAction.disconnect:
+        try {
+          await runtime.disconnect();
+        } catch (error) {
+          _tell(error.toString());
+        }
+      case _ManageAction.reconnect:
+        _openConnection(saved: saved);
+      case _ManageAction.forget:
+        await _confirmForget(saved);
+    }
+  }
+
+  Future<void> _confirmForget(CameraProfile saved) async {
+    final confirmed = await showPrototypeModal<bool>(
+      context: context,
+      builder: (sheetContext) => Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          PrototypeSheetTitle(
+            '忘记这台相机？',
+            onClose: () => Navigator.of(sheetContext).pop(false),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(4, 4, 4, 16),
+            child: Text(
+              '删除本机连接记录和 Wi-Fi 凭据，保留已导入的文件。',
+              style: TextStyle(
+                fontSize: 13,
+                height: 1.55,
+                color: sheetContext.prototype.dim,
+              ),
+            ),
+          ),
+          PrototypeButton(
+            label: '忘记相机',
+            kind: PrototypeButtonKind.secondaryDanger,
+            onPressed: () => Navigator.of(sheetContext).pop(true),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || confirmed != true) return;
+    try {
+      if (runtime.connected && runtime.profile?.id == saved.id) {
+        await runtime.disconnect();
+      }
+      await runtime.forgetProfile(saved.id);
+    } catch (error) {
+      _tell(error.toString());
+    }
+  }
+
+  void _tell(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  String? _lastSeen(CameraProfile profile) {
+    final time = runtime.lastConnectedAt(profile.id);
+    if (time == null) return null;
+    String two(int value) => value.toString().padLeft(2, '0');
+    final now = DateTime.now();
+    final clock = '${two(time.hour)}:${two(time.minute)}';
+    if (time.year == now.year &&
+        time.month == now.month &&
+        time.day == now.day) {
+      return '上次连接于今天 $clock';
+    }
+    final yesterday = DateTime(now.year, now.month, now.day - 1);
+    if (time.year == yesterday.year &&
+        time.month == yesterday.month &&
+        time.day == yesterday.day) {
+      return '上次连接于昨天 $clock';
+    }
+    return '上次连接于 ${time.month}月${time.day}日 $clock';
+  }
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: runtime,
+    builder: (context, _) => _home(context),
+  );
+
+  Future<void> _chooseCamera({required bool manage}) async {
+    final cameras = runtime.savedProfiles;
+    final selected = cameras.length == 1
+        ? cameras.single
+        : await showPrototypeModal<CameraProfile>(
+            context: context,
+            builder: (sheetContext) => Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                PrototypeSheetTitle(
+                  '选择相机',
+                  onClose: () => Navigator.pop(sheetContext),
+                ),
+                for (final camera in cameras)
+                  PrototypeRow(
+                    title: camera.displayName,
+                    subtitle: _lastSeen(camera) ?? '已保存的相机',
+                    icon: 'cam',
+                    onTap: () => Navigator.pop(sheetContext, camera),
+                  ),
+              ],
+            ),
+          );
+    if (!mounted || selected == null) return;
+    if (manage) {
+      await _showManage(selected);
+    } else {
+      await openCameraCalendar(context, runtime, selected.id, cachedOnly: true);
+    }
+  }
+
+  Widget _home(BuildContext context) {
+    final palette = context.prototype;
+    final connected = runtime.connected;
+    final profile = runtime.profile;
+    final saved = runtime.savedProfiles;
+    return Scaffold(
+      backgroundColor: palette.background,
+      body: SafeArea(
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final wide =
+                constraints.maxWidth >= 520 &&
+                constraints.maxWidth > constraints.maxHeight;
+            final canvasWidth = wide ? 806.0 : 380.0;
+            return Center(
+              child: SizedBox(
+                width: constraints.maxWidth < canvasWidth
+                    ? constraints.maxWidth
+                    : canvasWidth,
+                height: constraints.maxHeight,
+                child: MediaQuery(
+                  data: MediaQuery.of(context)
+                      .copyWith(textScaler: TextScaler.noScaling),
+                  child: Column(
+                    children: [
+                      PrototypeHeader(
+                        title: 'CamPort',
+                        wide: wide,
+                        padTitle: true,
+                        actions: const [SizedBox(width: 44, height: 44)],
+                      ),
+                      Expanded(
+                        child: Builder(
+                          builder: (context) {
+                            final hero = _Hero(
+                              connected: connected,
+                              model: profile?.displayName,
+                              wide: wide,
+                            );
+                            final actions = connected
+                                ? Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.stretch,
+                                    children: [
+                                      PrototypeButton(
+                                        label: '浏览相机日历',
+                                        onPressed: _openGallery,
+                                      ),
+                                      PrototypeButton(
+                                        label: '导入队列',
+                                        kind: PrototypeButtonKind.link,
+                                        onPressed: () => unawaited(
+                                          openImportQueue(context, runtime),
+                                        ),
+                                      ),
+                                    ],
+                                  )
+                                : Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.stretch,
+                                    children: [
+                                      PrototypeButton(
+                                        label: '扫描相机二维码',
+                                        icon: 'qr',
+                                        onPressed: () =>
+                                            _openConnection(scan: true),
+                                      ),
+                                      PrototypeButton(
+                                        label: '已连接相机 Wi-Fi？搜索相机',
+                                        kind: PrototypeButtonKind.link,
+                                        onPressed: () =>
+                                            _openConnection(search: true),
+                                      ),
+                                    ],
+                                  );
+                            final savedSection = saved.isEmpty
+                                ? null
+                                : Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.stretch,
+                                    children: [
+                                      Padding(
+                                        padding: EdgeInsets.fromLTRB(
+                                          3,
+                                          12,
+                                          3,
+                                          10,
+                                        ),
+                                        child: Text(
+                                          '已保存的相机',
+                                          style: AppTypography.style(
+                                            fontSize: 14,
+                                            fontWeight: 550,
+                                            color: palette.foreground,
+                                          ),
+                                        ),
+                                      ),
+                                      PrototypeCard(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 14,
+                                        ),
+                                        child: Column(
+                                          children: [
+                                            for (final entry in saved)
+                                              PrototypeRow(
+                                                icon: 'cam',
+                                                title: entry.displayName,
+                                                subtitle:
+                                                    connected &&
+                                                        profile?.id == entry.id
+                                                    ? '管理当前连接'
+                                                    : (_lastSeen(entry) ??
+                                                          '点击重新连接'),
+                                                onTap:
+                                                    connected &&
+                                                        profile?.id == entry.id
+                                                    ? () => _showManage(entry)
+                                                    : () => _openConnection(
+                                                        saved: entry,
+                                                      ),
+                                              ),
+                                            PrototypeRow(
+                                              icon: 'options',
+                                              title: '管理连接',
+                                              subtitle: '查看设备与连接记录',
+                                              bottomBorder: false,
+                                              onTap: () =>
+                                                  _chooseCamera(manage: true),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ],
+                                  );
+                            final otherRows = <Widget>[
+                              PrototypeRow(
+                                icon: 'wifi',
+                                title: '其他连接方式',
+                                subtitle: '搜索附近的相机或输入 IP 地址',
+                                bottomBorder: true,
+                                onTap: _showManual,
+                              ),
+                              PrototypeRow(
+                                icon: 'calendar',
+                                title: '浏览本机缓存',
+                                subtitle: '查看上次同步的拍摄日期',
+                                bottomBorder: false,
+                                onTap: () {
+                                  if (saved.isEmpty) {
+                                    _tell('还没有已保存的相机，请先连接相机。');
+                                    return;
+                                  }
+                                  _chooseCamera(manage: false);
+                                },
+                              ),
+                            ];
+                            final otherSection = PrototypeCard(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 14,
+                              ),
+                              child: Column(children: otherRows),
+                            );
+                            final left = Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [hero, actions],
+                            );
+                            final content = wide
+                                ? Row(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Expanded(child: left),
+                                      const SizedBox(width: 20),
+                                      Expanded(
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.stretch,
+                                          children: [
+                                            ?savedSection,
+                                            otherSection,
+                                          ],
+                                        ),
+                                      ),
+                                    ],
+                                  )
+                                : Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.stretch,
+                                    children: [
+                                      left,
+                                      ?savedSection,
+                                      otherSection,
+                                    ],
+                                  );
+                            return SingleChildScrollView(
+                              padding: EdgeInsets.fromLTRB(
+                                wide ? 26 : 16,
+                                0,
+                                wide ? 26 : 16,
+                                wide ? 12 : 10,
+                              ),
+                              child: TweenAnimationBuilder<double>(
+                                key: ValueKey(connected),
+                                tween: Tween(begin: 0.35, end: 1),
+                                duration:
+                                    MediaQuery.disableAnimationsOf(context)
+                                    ? Duration.zero
+                                    : const Duration(milliseconds: 190),
+                                curve: Curves.easeOut,
+                                builder: (context, opacity, child) =>
+                                    Opacity(opacity: opacity, child: child),
+                                child: content,
+                              ),
+                            );
+                          },
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            );
+          },
+        ),
+      ),
+    );
+  }
+}
+
+class _Hero extends StatelessWidget {
+  const _Hero({
+    required this.connected,
+    required this.model,
+    required this.wide,
+  });
+
+  final bool connected;
+  final String? model;
+  final bool wide;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      height: wide ? 178 : 236,
+      margin: const EdgeInsets.only(top: 4, bottom: 14),
+      clipBehavior: Clip.antiAlias,
+      decoration: BoxDecoration(
+        color: const Color(0xFF34495A),
+        borderRadius: BorderRadius.circular(19),
+      ),
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          Image.asset(
+            connectionCoverAsset,
+            fit: BoxFit.cover,
+            filterQuality: FilterQuality.medium,
+            errorBuilder: (_, _, _) =>
+                const ColoredBox(color: Color(0xFF34495A)),
+          ),
+          const DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [
+                  Color(0x44101B29),
+                  Color(0x00000000),
+                  Color(0xDF091826),
+                ],
+                stops: [0, 0.28, 1],
+              ),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const PrototypeIcon('cam', size: 29, color: Colors.white),
+                const Spacer(),
+                Text(
+                  connected ? (model ?? '已连接相机') : '连接你的相机',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: AppTypography.style(
+                    color: Colors.white,
+                    fontSize: 26,
+                    fontWeight: 700,
+                    letterSpacing: -0.6,
+                  ),
+                ),
+                const SizedBox(height: 5),
+                Text(
+                  connected ? '已连接 · 相机 Wi-Fi' : '在相机上选择「发送到智能手机」',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: AppTypography.style(
+                    color: Color(0xFFEFF5FF),
+                    fontSize: 13,
+                    fontWeight: 400,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+enum _ManageAction { disconnect, reconnect, forget }
+
+class _ManageSheet extends StatelessWidget {
+  const _ManageSheet({required this.profile, required this.connected});
+
+  final CameraProfile profile;
+  final bool connected;
+
+  @override
+  Widget build(BuildContext context) {
+    final config = profile.connectionConfiguration;
+    final network =
+        config['networkName'] ??
+        config['wifiName'] ??
+        config['ssid'] ??
+        config['host'];
+    final firmware = profile.firmware;
+    final rows = <Widget>[
+      PrototypeInfoRow(label: '连接状态', value: connected ? '已连接' : '未连接'),
+      if (network != null && network.trim().isNotEmpty)
+        PrototypeInfoRow(
+          label: '网络',
+          value: network,
+          last: firmware == null || firmware.trim().isEmpty,
+        ),
+      if (firmware != null && firmware.trim().isNotEmpty)
+        PrototypeInfoRow(label: '固件', value: firmware, last: true),
+    ];
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        PrototypeSheetTitle(
+          profile.displayName,
+          onClose: () => Navigator.of(context).pop(),
+        ),
+        if (rows.isNotEmpty)
+          PrototypeCard(
+            color: context.prototype.background,
+            padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 4),
+            child: Column(children: rows),
+          ),
+        PrototypeButton(
+          label: connected ? '断开连接' : '重新连接',
+          onPressed: () => Navigator.of(
+            context,
+          ).pop(connected ? _ManageAction.disconnect : _ManageAction.reconnect),
+        ),
+        PrototypeButton(
+          label: '忘记相机',
+          kind: PrototypeButtonKind.dangerLink,
+          onPressed: () => Navigator.of(context).pop(_ManageAction.forget),
+        ),
+      ],
+    );
+  }
+}
+
+class _ManualConnectSheet extends StatefulWidget {
+  const _ManualConnectSheet({required this.onSearch, required this.onConnect});
+
+  final VoidCallback onSearch;
+  final void Function(String host, String port) onConnect;
+
+  @override
+  State<_ManualConnectSheet> createState() => _ManualConnectSheetState();
+}
+
+class _ManualConnectSheetState extends State<_ManualConnectSheet> {
+  final _host = TextEditingController();
+  final _port = TextEditingController(text: '15740');
+
+  @override
+  void dispose() {
+    _host.dispose();
+    _port.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.prototype;
+    final inputDecoration = InputDecoration(
+      filled: true,
+      fillColor: palette.background,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+      enabledBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(10),
+        borderSide: BorderSide(color: palette.line),
+      ),
+      focusedBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(10),
+        borderSide: BorderSide(color: palette.accent, width: 1.4),
+      ),
+      hintText: '192.168.122.1',
+      hintStyle: TextStyle(
+        color: palette.dim.withValues(alpha: 0.72),
+        fontSize: 15,
+      ),
+    );
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        PrototypeSheetTitle(
+          '其他连接方式',
+          onClose: () => Navigator.of(context).pop(),
+        ),
+        PrototypeButton(
+          label: '搜索附近的相机',
+          kind: PrototypeButtonKind.secondary,
+          onPressed: widget.onSearch,
+        ),
+        Padding(
+          padding: const EdgeInsets.only(top: 12, bottom: 2),
+          child: Text(
+            '手动连接',
+            style: TextStyle(fontSize: 13, height: 1.55, color: palette.dim),
+          ),
+        ),
+        Text('相机 IP 地址', style: TextStyle(fontSize: 14, color: palette.dim)),
+        const SizedBox(height: 6),
+        TextField(
+          key: const Key('camera-host'),
+          controller: _host,
+          keyboardType: TextInputType.url,
+          autocorrect: false,
+          enableSuggestions: false,
+          style: TextStyle(color: palette.foreground, fontSize: 15),
+          decoration: inputDecoration,
+        ),
+        const SizedBox(height: 14),
+        Text('端口', style: TextStyle(fontSize: 14, color: palette.dim)),
+        const SizedBox(height: 6),
+        TextField(
+          key: const Key('camera-port'),
+          controller: _port,
+          keyboardType: TextInputType.number,
+          inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+          style: TextStyle(color: palette.foreground, fontSize: 15),
+          decoration: inputDecoration.copyWith(hintText: '15740'),
+        ),
+        const SizedBox(height: 14),
+        PrototypeButton(
+          label: '连接相机',
+          onPressed: () =>
+              widget.onConnect(_host.text.trim(), _port.text.trim()),
+        ),
+      ],
+    );
+  }
+}

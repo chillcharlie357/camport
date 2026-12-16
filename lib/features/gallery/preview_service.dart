@@ -226,9 +226,13 @@ final class PreviewService {
   }) {
     final existing = _pending[key];
     if (existing != null) {
-      existing.consumers.add(interested);
-      if (priority == PreviewPriority.current) existing.priority = priority;
-      return existing.result;
+      if (!existing.needed()) {
+        _pending.remove(key);
+      } else {
+        existing.consumers.add(interested);
+        if (priority == PreviewPriority.current) existing.priority = priority;
+        return existing.result;
+      }
     }
     final request = _PreviewRequest()
       ..priority = priority

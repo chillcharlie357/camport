@@ -11,6 +11,7 @@
 - [路线图](wiki/Roadmap.md)：已完成、进行中与后续版本。
 - [相机连接与协议](wiki/Camera-Connection-and-Protocol.md)：SSDP、扫码、PTP/IP、日历/图库、缩略图、压缩预览与原片下载。
 - [兼容与验证状态](wiki/Compatibility-and-Validation.md)：平台与机型矩阵、验证边界、真机已验证的协议事实。
+- [V4 验收](wiki/V4-Acceptance.md)记录 Flutter 全流程、视觉核对入口和 Android 真机待验项目。
 - [诊断与可观测性](wiki/Diagnostics-and-Observability.md)：结构化事件、关联 ID、日志采集和发布守卫。
 
 ## 需求与验收

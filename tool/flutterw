@@ -3,9 +3,11 @@
 set -eu
 
 if [ -z "${FLUTTER_ROOT:-}" ] && common=$(git rev-parse --git-common-dir 2>/dev/null); then
-    shared=$(CDPATH= cd -P "$common/.." && pwd)/.worktrees/sony-camera-transfer/.tools/flutter
-    if [ -x "$shared/bin/flutter" ]; then
-        FLUTTER_ROOT=$shared
+    shared_root=$(CDPATH= cd -P "$common/.." && pwd)/.tools/flutter
+    if [ -x "$shared_root/bin/flutter" ]; then
+        FLUTTER_ROOT=$shared_root
+    elif [ -n "${HOME:-}" ] && [ -x "$HOME/.tools/flutter/bin/flutter" ]; then
+        FLUTTER_ROOT="$HOME/.tools/flutter"
     fi
 fi
 

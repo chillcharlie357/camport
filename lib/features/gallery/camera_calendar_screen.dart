@@ -4,13 +4,17 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 
 import '../../app/app_theme.dart';
+import '../../app/prototype_widgets.dart';
 import '../../data/local/gallery_preferences.dart';
 import '../../data/local/thumbnail_disk_cache.dart';
 import '../../domain/models/camera_file.dart';
+import '../../domain/models/gallery_entry.dart';
 import '../../domain/models/transfer_job.dart';
 import '../../domain/ports/camera_adapter.dart';
 import '../../domain/ports/import_destination.dart';
 import 'camera_calendar_controller.dart';
+import 'format_filter_row.dart';
+import 'gallery_date_controls.dart';
 import 'gallery_import_dialog.dart';
 import 'gallery_screen.dart';
 import 'gallery_selection_bar.dart';
@@ -34,6 +38,7 @@ class CameraCalendarScreen extends StatefulWidget {
     this.resolveDestination,
     this.hasSharedStorage = false,
     this.onImportForView,
+    this.onRetryDownload,
     this.onReadSavedPhoto,
     this.importedJobs,
     this.readImportedPhoto,
@@ -52,6 +57,8 @@ class CameraCalendarScreen extends StatefulWidget {
   final ImportDestination Function(String kind)? resolveDestination;
   final bool hasSharedStorage;
   final Future<PreviewImportResult> Function(List<CameraFile>)? onImportForView;
+  final Future<PreviewImportResult> Function(CameraFile file, TransferJob job)?
+  onRetryDownload;
   final Future<Uint8List> Function(String path)? onReadSavedPhoto;
   final Iterable<TransferJob> Function()? importedJobs;
   final Future<Uint8List> Function(TransferJob job)? readImportedPhoto;
@@ -69,8 +76,6 @@ class CameraCalendarScreen extends StatefulWidget {
 class _CameraCalendarScreenState extends State<CameraCalendarScreen>
     with WidgetsBindingObserver {
   static const _monthCount = 10000 * 12;
-  static const _dayHeight = 62.0;
-
   late final PageController _pager;
   late DateTime _month;
   late int _page;
@@ -79,6 +84,8 @@ class _CameraCalendarScreenState extends State<CameraCalendarScreen>
   int? _pendingPage;
   bool _userNavigated = false;
   bool _importing = false;
+  Brightness? _appearance;
+  String? _focusedDate;
 
   CameraCalendarController get calendar => widget.calendar;
 
@@ -290,6 +297,7 @@ class _CameraCalendarScreenState extends State<CameraCalendarScreen>
             resolveDestination: widget.resolveDestination,
             hasSharedStorage: widget.hasSharedStorage,
             onImportForView: widget.onImportForView,
+            onRetryDownload: widget.onRetryDownload,
             onReadSavedPhoto: widget.onReadSavedPhoto,
             importedJobs: widget.importedJobs,
             readImportedPhoto: widget.readImportedPhoto,
@@ -300,6 +308,10 @@ class _CameraCalendarScreenState extends State<CameraCalendarScreen>
             selection: calendar.selection,
             calendar: calendar,
             title: '相机图库',
+            appearance: _appearance,
+            onAppearanceChanged: (value) {
+              if (mounted) setState(() => _appearance = value);
+            },
           ),
         ),
       ),
@@ -322,7 +334,7 @@ class _CameraCalendarScreenState extends State<CameraCalendarScreen>
 
   Future<void> _importSelected() async {
     final action = widget.onImport;
-    if (action == null) {
+    if (!_isConnected() || action == null) {
       ScaffoldMessenger.of(context)
         ..hideCurrentSnackBar()
         ..showSnackBar(const SnackBar(content: Text('未连接相机，无法导入原片。')));
@@ -332,25 +344,35 @@ class _CameraCalendarScreenState extends State<CameraCalendarScreen>
     if (_importing || files.isEmpty) return;
     final selection = calendar.selection;
     final session = calendar.session;
+    final importedJobs = widget.importedJobs;
     setState(() => _importing = true);
     try {
       final choice = await showGalleryImportDialog(
         context,
         files: files,
+        jobs: importedJobs?.call() ?? const [],
+        cameraId: widget.cameraId,
+        resolveDestination: widget.resolveDestination,
         hasSharedStorage: widget.hasSharedStorage,
       );
       if (!mounted || choice == null) return;
-      if (widget.isConnected?.call() == false) {
-        throw StateError('相机已断开，请重连后重试');
+      if (choice.viewQueue) {
+        widget.onOpenQueue?.call();
+        return;
       }
-      if (session != calendar.session ||
-          selection != calendar.selection ||
-          !files.every(selection.stillSelected)) {
-        throw StateError('所选文件已变化，请重新确认');
-      }
-      final target = widget.resolveDestination?.call(choice.kind);
-      if (target == null) throw StateError('缺少保存目标，无法导入');
-      await action(files, target);
+      final confirmation = resolveGalleryImportChoice(
+        choice: choice,
+        files: files,
+        importedJobs: importedJobs,
+        cameraId: widget.cameraId,
+        resolveDestination: widget.resolveDestination,
+        isConnected: () => widget.isConnected?.call() != false,
+        selectionStillSelected: () =>
+            session == calendar.session &&
+            selection == calendar.selection &&
+            files.every(selection.stillSelected),
+      );
+      await action(confirmation.pendingFiles, confirmation.target);
       if (!mounted || session != calendar.session) return;
       selection.removeImported(files);
       widget.onOpenQueue?.call();
@@ -367,417 +389,518 @@ class _CameraCalendarScreenState extends State<CameraCalendarScreen>
 
   @override
   Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: Listenable.merge([calendar, calendar.selection]),
-      builder: (context, _) {
-        final counts = calendar.countsByDay;
-        return Scaffold(
-          appBar: AppBar(
-            title: const Text('相机日历'),
-            actions: [
-              IconButton(
-                tooltip: '同步相机内容',
-                onPressed: calendar.isScanning || !_connected
-                    ? null
-                    : () => unawaited(_sync()),
-                icon: const Icon(Icons.sync),
-              ),
-              if (widget.onOpenQueue != null)
-                IconButton(
-                  tooltip: '导入队列',
-                  onPressed: widget.onOpenQueue,
-                  icon: const Icon(Icons.download_outlined),
-                ),
-              PopupMenuButton<String>(
-                tooltip: '更多',
-                enabled: _connected && !calendar.isScanning,
-                onSelected: (value) {
-                  if (value == 'sync') unawaited(_sync());
-                  if (value == 'full') unawaited(_sync(full: true));
-                },
-                itemBuilder: (_) => const [
-                  PopupMenuItem(value: 'sync', child: Text('立即同步')),
-                  PopupMenuItem(value: 'full', child: Text('完整重建元信息')),
-                ],
-              ),
-            ],
-          ),
-          body: SafeArea(
-            top: false,
-            child: CustomScrollView(
-              slivers: [
-                SliverToBoxAdapter(child: _buildCameraHeader(context)),
-                SliverToBoxAdapter(child: _buildSyncState(context)),
-                SliverToBoxAdapter(child: _buildFormatFilters(context)),
-                SliverToBoxAdapter(child: _buildMonthHeader(context)),
-                SliverToBoxAdapter(child: _buildWeekdays(context)),
-                SliverToBoxAdapter(
-                  child: SizedBox(
-                    height: 6 * _dayHeight,
-                    child: NotificationListener<ScrollStartNotification>(
-                      onNotification: (event) {
-                        if (event.dragDetails != null) _userNavigated = true;
-                        return false;
-                      },
-                      child: PageView.builder(
-                        controller: _pager,
-                        itemCount: _monthCount,
-                        onPageChanged: (page) {
-                          setState(() {
-                            _page = page;
-                            _month = _monthFor(page);
-                          });
-                        },
-                        itemBuilder: (context, page) {
-                          final month = _monthFor(page);
-                          return _MonthGrid(
-                            month: month,
-                            counts: counts,
-                            onSelectDate: _openDatePage,
-                          );
-                        },
-                      ),
-                    ),
+    final preferences = widget.preferences ?? GalleryPreferences.shared;
+    final theme = switch (_appearance) {
+      Brightness.dark => AppTheme.dark,
+      Brightness.light => AppTheme.light,
+      null => Theme.of(context),
+    };
+    return Theme(
+      data: theme,
+      child: ListenableBuilder(
+        listenable: Listenable.merge([
+          calendar,
+          calendar.selection,
+          preferences,
+        ]),
+        builder: (context, _) {
+          final counts = calendar.countsByDay;
+          final wide = galleryLandscape(context);
+          final progress = _buildCameraStatus(context);
+          final month = _buildCalendar(context, counts, wide: wide);
+          final shortcuts = _buildDateShortcuts(context, counts, preferences);
+          return Scaffold(
+            appBar: AppBar(
+              toolbarHeight: wide ? 46 : 52,
+              leadingWidth: 48,
+              leading: Navigator.of(context).canPop()
+                  ? IconButton(
+                      tooltip: '返回',
+                      onPressed: () => Navigator.of(context).maybePop(),
+                      icon: const PrototypeIcon('back'),
+                    )
+                  : null,
+              titleSpacing: Navigator.of(context).canPop() ? 6 : 19,
+              title: const Text('相机日历'),
+              actions: [
+                if (widget.onOpenQueue != null)
+                  IconButton(
+                    tooltip: '导入队列',
+                    onPressed: widget.onOpenQueue,
+                    icon: const PrototypeIcon('list'),
                   ),
+                PopupMenuButton<String>(
+                  tooltip: '更多',
+                  icon: const PrototypeIcon('more'),
+                  onSelected: (value) {
+                    switch (value) {
+                      case 'display':
+                        _showDisplaySettings(context, preferences);
+                      case 'sync':
+                        unawaited(_sync());
+                      case 'full':
+                        unawaited(_sync(full: true));
+                      case 'queue':
+                        widget.onOpenQueue?.call();
+                    }
+                  },
+                  itemBuilder: (_) => [
+                    const PopupMenuItem(value: 'display', child: Text('筛选与显示')),
+                    PopupMenuItem(
+                      value: 'sync',
+                      enabled: _connected && !calendar.isScanning,
+                      child: const Text('立即同步'),
+                    ),
+                    if (widget.onOpenQueue != null)
+                      const PopupMenuItem(value: 'queue', child: Text('导入队列')),
+                    PopupMenuItem(
+                      value: 'full',
+                      enabled: _connected && !calendar.isScanning,
+                      child: const Text('完整重建元信息'),
+                    ),
+                  ],
                 ),
-                SliverToBoxAdapter(child: _buildDateShortcuts(context, counts)),
-                const SliverToBoxAdapter(child: SizedBox(height: 24)),
               ],
             ),
-          ),
-          bottomNavigationBar: GallerySelectionBar(
-            selectedCount: calendar.selection.count,
-            isDemo: widget.onImport == null,
-            onClear: calendar.selection.clear,
-            onImport: () => unawaited(_importSelected()),
-          ),
-        );
-      },
-    );
-  }
-
-  void _openDatePage(String date) => _openFiles(date);
-
-  Widget _buildCameraHeader(BuildContext context) {
-    final name = widget.cameraName ?? '相机日历';
-    final state = widget.cameraName == null
-        ? '未连接 · 仅查看本机缓存'
-        : _connected
-        ? '已连接 · 打开日期后才读取缩略图'
-        : '连接中断 · 缓存仍可查看';
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(name, style: Theme.of(context).textTheme.titleLarge),
-                const SizedBox(height: 2),
-                Text(state, style: Theme.of(context).textTheme.bodySmall),
-              ],
+            body: SafeArea(
+              top: false,
+              child: SingleChildScrollView(
+                padding: EdgeInsets.fromLTRB(
+                  wide ? 26 : 16,
+                  0,
+                  wide ? 26 : 16,
+                  12,
+                ),
+                child: wide
+                    ? Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Expanded(
+                            child: Column(
+                              children: [
+                                progress,
+                                const SizedBox(height: 14),
+                                shortcuts,
+                              ],
+                            ),
+                          ),
+                          const SizedBox(width: 20),
+                          Expanded(child: month),
+                        ],
+                      )
+                    : Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          progress,
+                          const SizedBox(height: 14),
+                          month,
+                          const SizedBox(height: 9),
+                          shortcuts,
+                        ],
+                      ),
+              ),
             ),
-          ),
-          Text(
-            '${calendar.totalCount} 个文件',
-            style: Theme.of(context).textTheme.bodyMedium,
-          ),
-        ],
+            bottomNavigationBar: GallerySelectionBar(
+              selectedCount: calendar.selection.count,
+              isDemo: widget.onImport == null,
+              canImport: _connected,
+              onClear: calendar.selection.clear,
+              onImport: () => unawaited(_importSelected()),
+            ),
+          );
+        },
       ),
     );
   }
 
-  Widget _buildSyncState(BuildContext context) {
+  void _showDisplaySettings(
+    BuildContext context,
+    GalleryPreferences preferences,
+  ) {
+    unawaited(
+      showGalleryDisplaySheet(
+        context,
+        calendar: calendar,
+        preferences: preferences,
+        onAppearanceChanged: (value) => setState(() => _appearance = value),
+      ),
+    );
+  }
+
+  Widget _buildCameraStatus(BuildContext context) {
+    final theme = Theme.of(context);
+    final palette = context.prototype;
     final lastSync = calendar.lastSync;
     final lastLabel = lastSync == null
         ? '尚未同步'
         : '上次同步 ${_timeLabel(lastSync)}';
-    final warning = calendar.isStale
-        ? '缓存可能已过期，重新连接后会自动同步'
-        : calendar.error != null
+    final cacheMessage = calendar.isStale
+        ? '缓存可能已过期，重连后自动同步'
+        : '缓存仍可查看，重连后自动同步';
+    final syncMessage = calendar.isScanning
+        ? calendar.hasSnapshot
+              ? '正在核对相机内容… · $lastLabel'
+              : '扫描中 · 已发现 ${calendar.totalCount} 个文件'
+        : calendar.hasSnapshot && calendar.filters.first.count == 0
+        ? '相机中没有文件 · $lastLabel'
+        : '$lastLabel · ${calendar.totalCount} 个文件';
+    final warning = calendar.error != null
         ? calendar.hasSnapshot
               ? '同步失败，仍显示上次完整结果'
               : '扫描中断，结果未完整'
         : calendar.persistenceError != null
         ? '本次结果未能缓存，下次连接时将重新核对'
+        : _connected && calendar.isStale
+        ? cacheMessage
         : null;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 10, 20, 0),
+    return _surface(
+      context,
+      padding: const EdgeInsets.all(15),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final name = Text(
+                widget.cameraName ?? '相机',
+                style: theme.textTheme.titleMedium?.copyWith(fontSize: 17),
+              );
+              final status = DecoratedBox(
+                decoration: BoxDecoration(
+                  color: palette.subtle,
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 9,
+                    vertical: 5,
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (_connected) ...[
+                        Icon(Icons.circle, size: 10, color: palette.accent),
+                        const SizedBox(width: 4),
+                      ],
+                      Text(
+                        _connected ? '已连接' : '离线缓存',
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: palette.accent,
+                          height: 1.35,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+              final textSize = MediaQuery.textScalerOf(context).scale(14);
+              if (constraints.maxWidth < textSize * 12) {
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [name, const SizedBox(height: 4), status],
+                );
+              }
+              return Row(
+                children: [
+                  Expanded(child: name),
+                  const SizedBox(width: 8),
+                  status,
+                ],
+              );
+            },
+          ),
+          const SizedBox(height: 3),
+          Semantics(
+            liveRegion: true,
+            child: Text(
+              _connected ? syncMessage : cacheMessage,
+              style: theme.textTheme.bodySmall,
+            ),
+          ),
+          if (!_connected && lastSync != null)
+            Text(lastLabel, style: theme.textTheme.bodySmall),
+          if (warning != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Text(warning, style: theme.textTheme.bodySmall),
+            ),
           if (calendar.isScanning)
             const Padding(
-              padding: EdgeInsets.only(bottom: 8),
-              child: LinearProgressIndicator(minHeight: 2),
+              padding: EdgeInsets.only(top: 8),
+              child: LinearProgressIndicator(
+                minHeight: 6,
+                borderRadius: BorderRadius.all(Radius.circular(4)),
+              ),
             ),
+          if (_connected && calendar.error != null && !calendar.isScanning)
+            TextButton(
+              onPressed: () => unawaited(calendar.refresh()),
+              child: const Text('重试'),
+            ),
+          if (!_connected && Navigator.of(context).canPop())
+            TextButton(
+              onPressed: () => Navigator.of(context).maybePop(),
+              child: const Text('重新连接'),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildCalendar(
+    BuildContext context,
+    Map<String, int> counts, {
+    required bool wide,
+  }) {
+    final theme = Theme.of(context);
+    final palette = context.prototype;
+    final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
+    final inlineCounts = wide && scale <= 1.25;
+    final cellHeight = (inlineCounts ? 27.0 : 43.0) * (scale > 1 ? scale : 1);
+    final today = DateTime.now();
+    final todayKey = _dateKey(today);
+    final latestKey = counts.keys
+        .where((key) => key != 'unknown')
+        .fold<String?>(
+          null,
+          (latest, key) =>
+              latest == null || key.compareTo(latest) > 0 ? key : latest,
+        );
+    final focus = _focusedDate ?? latestKey;
+    final weeks =
+        (_month.weekday -
+            DateTime.monday +
+            DateUtils.getDaysInMonth(_month.year, _month.month) +
+            6) ~/
+        7;
+    return _surface(
+      context,
+      padding: wide
+          ? const EdgeInsets.fromLTRB(8, 2, 8, 6)
+          : const EdgeInsets.fromLTRB(10, 7, 10, 15),
+      child: Column(
+        children: [
           Row(
             children: [
-              Icon(
-                calendar.isScanning
-                    ? Icons.sync
-                    : calendar.error != null
-                    ? Icons.error_outline
-                    : Icons.cloud_done_outlined,
-                size: 18,
-                color: AppTheme.mutedText,
-              ),
-              const SizedBox(width: 8),
+              _monthArrow(context, delta: -1, wide: wide),
               Expanded(
-                child: Text(
-                  calendar.isScanning
-                      ? calendar.hasSnapshot
-                            ? '$lastLabel · 待核实'
-                            : '扫描中 · 已发现 ${calendar.totalCount} 个文件'
-                      : calendar.hasSnapshot &&
-                            calendar.filters.first.count == 0
-                      ? '相机中没有文件 · $lastLabel'
-                      : lastLabel,
-                  style: Theme.of(context).textTheme.bodySmall,
+                child: Tooltip(
+                  message: '选择年份',
+                  child: TextButton(
+                    onPressed: _chooseYear,
+                    style: TextButton.styleFrom(
+                      minimumSize: Size(0, wide ? 33 : 44),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 4,
+                        vertical: 4,
+                      ),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      foregroundColor: palette.accent,
+                    ),
+                    child: Text(
+                      '${_month.year} 年 ${_month.month} 月',
+                      textAlign: TextAlign.center,
+                    ),
+                  ),
                 ),
               ),
-              if (calendar.error != null && _connected)
-                TextButton(
-                  onPressed: calendar.isScanning
-                      ? null
-                      : () => unawaited(calendar.refresh()),
-                  child: const Text('重试'),
-                ),
+              _monthArrow(context, delta: 1, wide: wide),
             ],
           ),
-          if (warning != null)
-            Container(
-              margin: const EdgeInsets.only(top: 8),
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-              decoration: BoxDecoration(
-                color: const Color(0xFFFFF4D6),
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: Text(
-                warning,
-                style: Theme.of(context).textTheme.bodySmall
-                    ?.copyWith(color: const Color(0xFF6B4E00)),
-              ),
+          SizedBox(
+            height: (wide ? 18 : 31) * (scale > 1 ? scale : 1),
+            child: Row(
+              children: [
+                for (final day in '一二三四五六日'.split(''))
+                  Expanded(
+                    child: Center(
+                      child: Text(day, style: theme.textTheme.bodySmall),
+                    ),
+                  ),
+              ],
             ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildFormatFilters(BuildContext context) {
-    final filters = calendar.filters;
-    return SingleChildScrollView(
-      scrollDirection: Axis.horizontal,
-      padding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
-      child: Row(
-        children: [
-          for (final filter in filters) ...[
-            ChoiceChip(
-              label: Text('${filter.label} ${filter.count}'),
-              selected: filter.format == calendar.activeFormat,
-              onSelected: (_) => calendar.selectFormat(filter.format),
-            ),
-            const SizedBox(width: 8),
-          ],
-        ],
-      ),
-    );
-  }
-
-  Widget _buildMonthHeader(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 10, 12, 0),
-      child: Row(
-        children: [
-          IconButton(
-            tooltip: '上个月',
-            onPressed: _page == 0 ? null : () => _turnMonth(-1),
-            icon: const Icon(Icons.chevron_left),
           ),
-          Expanded(
-            child: Center(
-              child: TextButton.icon(
-                onPressed: _chooseYear,
-                iconAlignment: IconAlignment.end,
-                icon: const Icon(Icons.arrow_drop_down),
-                label: Text(
-                  '${_month.year}年${_month.month}月',
-                  style: Theme.of(context).textTheme.titleMedium,
+          SizedBox(
+            height: weeks * (cellHeight + 4),
+            child: NotificationListener<ScrollStartNotification>(
+              onNotification: (event) {
+                if (event.dragDetails != null) _userNavigated = true;
+                return false;
+              },
+              child: PageView.builder(
+                controller: _pager,
+                itemCount: _monthCount,
+                onPageChanged: (page) {
+                  setState(() {
+                    _page = page;
+                    _month = _monthFor(page);
+                  });
+                },
+                itemBuilder: (context, page) => OverflowBox(
+                  alignment: Alignment.topCenter,
+                  minHeight: 0,
+                  maxHeight: 6 * (cellHeight + 4),
+                  child: GalleryMonthGrid(
+                    month: _monthFor(page),
+                    counts: counts,
+                    cellHeight: cellHeight,
+                    inlineCounts: inlineCounts,
+                    focusedDate: focus,
+                    today: todayKey,
+                    onSelectDate: (date) {
+                      setState(() => _focusedDate = date);
+                      _openFiles(date);
+                    },
+                  ),
                 ),
               ),
             ),
           ),
-          IconButton(
-            tooltip: '下个月',
-            onPressed: _page >= _monthCount - 1 ? null : () => _turnMonth(1),
-            icon: const Icon(Icons.chevron_right),
-          ),
         ],
       ),
     );
   }
 
-  Widget _buildWeekdays(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 2, 20, 4),
-      child: Row(
-        children: [
-          for (final day in '一二三四五六日'.split(''))
-            Expanded(
-              child: Center(
-                child: Text(day, style: Theme.of(context).textTheme.bodySmall),
-              ),
-            ),
-        ],
+  Widget _monthArrow(
+    BuildContext context, {
+    required int delta,
+    required bool wide,
+  }) {
+    final previous = delta < 0;
+    return IconButton(
+      tooltip: previous ? '上个月' : '下个月',
+      onPressed: previous
+          ? (_page == 0 ? null : () => _turnMonth(delta))
+          : (_page == _monthCount - 1 ? null : () => _turnMonth(delta)),
+      style: IconButton.styleFrom(
+        minimumSize: Size(36, wide ? 33 : 44),
+        padding: EdgeInsets.zero,
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      ),
+      icon: RotatedBox(
+        quarterTurns: previous ? 0 : 2,
+        child: const PrototypeIcon('back'),
       ),
     );
   }
 
-  Widget _buildDateShortcuts(BuildContext context, Map<String, int> counts) {
+  Widget _buildDateShortcuts(
+    BuildContext context,
+    Map<String, int> counts,
+    GalleryPreferences preferences,
+  ) {
     final unknown = counts['unknown'] ?? 0;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
-      child: Wrap(
-        spacing: 10,
-        runSpacing: 10,
+    final format = calendar.activeFormat;
+    return _surface(
+      context,
+      padding: const EdgeInsets.symmetric(horizontal: 14),
+      child: Column(
         children: [
-          OutlinedButton.icon(
-            onPressed: () => _openFiles(null),
-            icon: const Icon(Icons.photo_library_outlined, size: 18),
-            label: Text('全部文件 · ${calendar.totalCount}'),
+          _shortcut(
+            context,
+            icon: 'gallery',
+            label: '全部文件',
+            detail:
+                '共 ${calendar.totalCount} 个文件 · ${format == null ? '全部' : cameraFormatLabel(format)}格式',
+            onTap: () => _openFiles(null),
           ),
-          if (unknown > 0)
-            OutlinedButton.icon(
-              onPressed: () => _openFiles('unknown'),
-              icon: const Icon(Icons.help_outline, size: 18),
-              label: Text('未知日期 · $unknown'),
+          if (unknown > 0) ...[
+            Divider(height: 1, color: context.prototype.line),
+            _shortcut(
+              context,
+              icon: 'calendar',
+              label: '未知日期',
+              detail: '$unknown 个文件',
+              onTap: () => _openFiles('unknown'),
             ),
+          ],
+          Divider(height: 1, color: context.prototype.line),
+          _shortcut(
+            context,
+            icon: 'options',
+            label: '筛选与显示',
+            detail: preferences.mergeRawJpeg ? '合并同名照片' : '独立显示文件',
+            onTap: () => _showDisplaySettings(context, preferences),
+          ),
         ],
       ),
     );
   }
+
+  Widget _shortcut(
+    BuildContext context, {
+    required String icon,
+    required String label,
+    required String detail,
+    required VoidCallback onTap,
+  }) {
+    final theme = Theme.of(context);
+    final palette = context.prototype;
+    return InkWell(
+      onTap: onTap,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 63),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 9),
+          child: Row(
+            children: [
+              PrototypeIcon(
+                icon,
+                size: icon == 'gallery' ? 16 : 23,
+                color: palette.accent,
+              ),
+              SizedBox(width: icon == 'gallery' ? 18 : 11),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      label,
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        fontSize: 15,
+                      ),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(detail, style: theme.textTheme.bodySmall),
+                  ],
+                ),
+              ),
+              RotatedBox(
+                quarterTurns: 2,
+                child: PrototypeIcon('back', size: 17, color: palette.accent),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _surface(
+    BuildContext context, {
+    required EdgeInsets padding,
+    required Widget child,
+  }) => Material(
+    color: context.prototype.surface,
+    borderRadius: BorderRadius.circular(17),
+    clipBehavior: Clip.antiAlias,
+    child: Padding(padding: padding, child: child),
+  );
+
+  String _dateKey(DateTime date) => DateTime.utc(
+    date.year,
+    date.month,
+    date.day,
+  ).toIso8601String().substring(0, 10);
 
   String _timeLabel(DateTime value) {
     final local = value.toLocal();
     final now = DateTime.now();
     final time =
         '${local.hour.toString().padLeft(2, '0')}:${local.minute.toString().padLeft(2, '0')}';
-    if (local.year == now.year &&
-        local.month == now.month &&
-        local.day == now.day) {
-      return '今天 $time';
-    }
-    return '${local.month}月${local.day}日 $time';
-  }
-}
-
-class _MonthGrid extends StatelessWidget {
-  const _MonthGrid({
-    required this.month,
-    required this.counts,
-    required this.onSelectDate,
-  });
-
-  final DateTime month;
-  final Map<String, int> counts;
-  final ValueChanged<String> onSelectDate;
-
-  @override
-  Widget build(BuildContext context) {
-    final offset = month.weekday - DateTime.monday;
-    final days = DateUtils.getDaysInMonth(month.year, month.month);
-    final prefix = month.toIso8601String().substring(0, 7);
-    final now = DateTime.now();
-    final today = DateTime.utc(now.year, now.month, now.day);
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 20),
-      child: Table(
-        children: [
-          for (var firstDay = 1 - offset; firstDay <= days; firstDay += 7)
-            TableRow(
-              children: [
-                for (var day = firstDay; day < firstDay + 7; day++)
-                  if (day < 1 || day > days)
-                    const SizedBox(
-                      height: _CameraCalendarScreenState._dayHeight,
-                    )
-                  else
-                    _buildDay(context, prefix, day, today),
-              ],
-            ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildDay(
-    BuildContext context,
-    String prefix,
-    int day,
-    DateTime today,
-  ) {
-    final key = '$prefix-${day.toString().padLeft(2, '0')}';
-    final count = counts[key] ?? 0;
-    final date = DateTime.tryParse(key);
-    final isToday =
-        date != null &&
-        date.year == today.year &&
-        date.month == today.month &&
-        date.day == today.day;
-    final enabled = count > 0;
-    return Semantics(
-      button: enabled,
-      enabled: enabled,
-      label: enabled ? '$key · $count 个文件' : key,
-      child: SizedBox(
-        height: _CameraCalendarScreenState._dayHeight,
-        child: Padding(
-          padding: const EdgeInsets.all(2),
-          child: TextButton(
-            key: ValueKey('calendar-day-$key'),
-            onPressed: enabled ? () => onSelectDate(key) : null,
-            style: TextButton.styleFrom(
-              padding: EdgeInsets.zero,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(10),
-                side: isToday
-                    ? const BorderSide(color: AppTheme.accent)
-                    : BorderSide.none,
-              ),
-              backgroundColor: enabled ? AppTheme.surface : Colors.transparent,
-            ),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Flexible(
-                  child: FittedBox(
-                    fit: BoxFit.scaleDown,
-                    child: Text(
-                      '$day',
-                      style: Theme.of(context).textTheme.bodyLarge?.copyWith(
-                        color: enabled ? AppTheme.text : AppTheme.line,
-                        fontWeight: enabled ? FontWeight.w600 : null,
-                      ),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 2),
-                if (enabled)
-                  Text(
-                    '$count',
-                    maxLines: 1,
-                    style: Theme.of(context).textTheme.labelSmall
-                        ?.copyWith(color: AppTheme.accent, letterSpacing: 0),
-                  )
-                else
-                  const SizedBox(height: 11),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
+    return _dateKey(local) == _dateKey(now)
+        ? time
+        : '${local.month}月${local.day}日 $time';
   }
 }

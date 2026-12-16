@@ -4,10 +4,12 @@ import 'dart:typed_data';
 
 import 'package:camport/data/dev_log.dart';
 import 'package:camport/data/local/gallery_preferences.dart';
+import 'package:camport/app/app_theme.dart';
 import 'package:camport/domain/models/camera_file.dart';
 import 'package:camport/domain/models/camera_page.dart';
 import 'package:camport/domain/ports/camera_adapter.dart';
 import 'package:camport/features/gallery/gallery_controller.dart';
+import 'package:camport/features/gallery/photo_preview_layout.dart';
 import 'package:camport/features/gallery/photo_preview_screen.dart';
 import 'package:camport/features/gallery/preview_import_result.dart';
 import 'package:camport/features/gallery/preview_service.dart';
@@ -16,8 +18,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
 
-final Uint8List _thumbnail = img.encodeJpg(img.Image(width: 32, height: 24));
-final Uint8List _preview = img.encodeJpg(img.Image(width: 120, height: 80));
+final Uint8List _thumbnail = img.encodeJpg(img.Image(width: 800, height: 1700));
+final Uint8List _preview = img.encodeJpg(img.Image(width: 800, height: 1700));
 
 final class _MemoryStore implements GalleryPreferenceStore {
   String? value;
@@ -120,9 +122,11 @@ Future<void> _showPreview(
   Future<PreviewImage?> Function(CameraFile)? loader,
   PreviewService? previews,
   bool settle = true,
+  ThemeData? theme,
 }) async {
   await tester.pumpWidget(
     MaterialApp(
+      theme: theme,
       home: PhotoPreviewScreen(
         entry: harness.controller.visibleEntries.first,
         controller: harness.controller,
@@ -147,6 +151,24 @@ Future<void> _flingViewer(WidgetTester tester, Offset offset) async {
 }
 
 void main() {
+  testWidgets(
+    'photo viewer keeps a black canvas and adapts its details in dark mode',
+    (tester) async {
+      final file = _photo('a', DateTime(2026, 11, 10));
+      final harness = await _createHarness(tester, [file]);
+      await _showPreview(tester, harness, theme: AppTheme.dark);
+      final scaffold = tester.widget<Scaffold>(
+        find.descendant(
+          of: find.byType(PhotoPreviewScreen),
+          matching: find.byType(Scaffold),
+        ),
+      );
+      expect(scaffold.backgroundColor, AppTheme.photoCanvas);
+      final infoTitle = tester.widget<Text>(find.text('a.JPG').last);
+      expect(infoTitle.style?.color?.computeLuminance(), greaterThan(0.6));
+    },
+  );
+
   testWidgets('the first visible thumbnail is timed once before the upgrade', (
     tester,
   ) async {
@@ -240,8 +262,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('同拍 RAW 内嵌预览'), findsOneWidget);
     expect(imports, isEmpty);
-    await tester.ensureVisible(find.text('查看并保存原图'));
-    await tester.tap(find.text('查看并保存原图'));
+    await tester.tap(find.byKey(photoPreviewDownloadKey));
     await tester.pumpAndSettle();
     expect(imports, [jpeg]);
     controller.replaceFiles([jpeg]);
@@ -255,7 +276,7 @@ void main() {
     expect(controller.selectedFiles, [jpeg]);
   });
 
-  testWidgets('horizontal pages and vertical swipes move between photo dates', (
+  testWidgets('horizontal pages and date buttons move between photo dates', (
     tester,
   ) async {
     final harness = await _createHarness(tester, [
@@ -274,7 +295,7 @@ void main() {
     expect(find.text('2 / 5'), findsOneWidget);
     expect(harness.changes.last.id, 'b');
 
-    await _flingViewer(tester, const Offset(0, -280));
+    await _flingViewer(tester, const Offset(-280, 0));
     expect(find.text('3 / 5'), findsOneWidget);
     expect(harness.changes.last.id, 'c');
 
@@ -282,7 +303,19 @@ void main() {
     expect(find.text('4 / 5'), findsOneWidget);
     expect(harness.changes.last.id, 'd');
 
-    await _flingViewer(tester, const Offset(0, 280));
+    await _flingViewer(tester, const Offset(-280, 0));
+    expect(find.text('5 / 5'), findsOneWidget);
+    expect(harness.changes.last.id, 'e');
+
+    expect(find.byTooltip('上一个拍摄日期'), findsOneWidget);
+    expect(find.byTooltip('下一个拍摄日期'), findsNothing);
+    await tester.tap(find.byTooltip('上一个拍摄日期'));
+    await tester.pumpAndSettle();
+    expect(find.text('3 / 5'), findsOneWidget);
+    expect(harness.changes.last.id, 'c');
+
+    await tester.tap(find.byTooltip('上一个拍摄日期'));
+    await tester.pumpAndSettle();
     expect(find.text('1 / 5'), findsOneWidget);
     expect(harness.changes.last.id, 'a');
 
@@ -368,9 +401,9 @@ void main() {
       await _showPreview(tester, harness);
       expect(harness.changes.last.id, 'jpeg');
 
-      final rawButton = find.widgetWithText(OutlinedButton, 'PAIR.ARW');
-      await tester.ensureVisible(rawButton);
-      await tester.tap(rawButton);
+      final rawTab = find.byKey(photoPreviewFormatTabKey('raw'));
+      await tester.ensureVisible(rawTab);
+      await tester.tap(rawTab);
       await tester.pumpAndSettle();
       expect(harness.changes.last.id, 'raw');
       expect(find.bySemanticsLabel('PAIR.ARW 压缩预览'), findsOneWidget);

@@ -2,16 +2,19 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:camport/app/app_runtime.dart';
+import 'package:camport/app/app_theme.dart';
 import 'package:camport/data/local/shared_storage.dart';
 import 'package:camport/domain/models/camera_file.dart';
 import 'package:camport/domain/models/transfer_job.dart';
 import 'package:camport/domain/models/transfer_progress.dart';
 import 'package:camport/domain/ports/camera_adapter.dart';
 import 'package:camport/domain/ports/import_destination.dart';
+import 'package:camport/features/gallery/gallery_import_dialog.dart';
 import 'package:camport/features/import_queue/import_queue_screen.dart';
 import 'package:camport/platform/transfer_background.dart';
 
@@ -34,18 +37,39 @@ class ReverifyBackground extends TransferBackground {
 class ReverifySource implements CameraAdapter {
   final bytes = List<int>.generate(4096, (i) => i % 256);
   int downloads = 0;
+  bool fail = false;
+  bool hold = false;
 
   @override
-  Stream<TransferProgress> downloadOriginal(
-    String id,
-    String destination,
-  ) async* {
+  Stream<TransferProgress> downloadOriginal(String id, String destination) {
     downloads++;
-    await File(destination).writeAsBytes(bytes, flush: true);
-    yield TransferProgress(
-      bytesTransferred: bytes.length,
-      totalBytes: bytes.length,
-    );
+    if (fail) return Stream.error(StateError('相机暂不可用'));
+    final controller = StreamController<TransferProgress>();
+    var cancelled = false;
+    controller.onCancel = () => cancelled = true;
+    controller.onListen = () {
+      unawaited(() async {
+        if (hold) {
+          await File(destination)
+              .writeAsBytes(bytes.sublist(0, 1024), flush: true);
+          if (cancelled) return;
+          controller.add(
+            TransferProgress(bytesTransferred: 1024, totalBytes: bytes.length),
+          );
+          return;
+        }
+        await File(destination).writeAsBytes(bytes, flush: true);
+        if (cancelled) return;
+        controller.add(
+          TransferProgress(
+            bytesTransferred: bytes.length,
+            totalBytes: bytes.length,
+          ),
+        );
+        await controller.close();
+      }());
+    };
+    return controller.stream;
   }
 
   @override
@@ -83,6 +107,19 @@ class FakeSharedStorage implements SharedStorageBackend {
       throw const FormatException('Shared photo length mismatch');
     }
     return bytes;
+  }
+
+  @override
+  Future<String> hashPhoto(String mediaStoreUri, int expectedSize) async {
+    final path = entries[mediaStoreUri];
+    if (path == null) {
+      throw const FileSystemException('Unknown MediaStore URI');
+    }
+    final file = File(path);
+    if (await file.length() != expectedSize) {
+      throw const FormatException('Shared photo length mismatch');
+    }
+    return (await sha256.bind(file.openRead()).first).toString();
   }
 
   @override
@@ -218,6 +255,26 @@ void main() {
     );
   }
 
+  Future<void> pumpUntil(
+    WidgetTester tester,
+    bool Function() condition, {
+    int iterations = 400,
+  }) async {
+    for (var i = 0; i < iterations && !condition(); i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 5)),
+      );
+      await tester.pump();
+    }
+  }
+
+  Future<void> closeWithPump(WidgetTester tester) async {
+    var closed = false;
+    unawaited(runtime.close().whenComplete(() => closed = true));
+    await pumpUntil(tester, () => closed);
+    expect(closed, isTrue);
+  }
+
   test(
     'temporary storage failure keeps completed and reverify restores match',
     () async {
@@ -346,6 +403,67 @@ void main() {
   });
 
   test(
+    'restart detects a same-length content change in shared storage',
+    () async {
+      final storage = FakeSharedStorage('${root.path}/shared');
+      await reopen(null, storage: storage);
+      await runtime.importFiles('camera-1', [raw]);
+      await waitCompleted();
+      final original = runtime.queue.jobs.single;
+      await File(original.destinationPath)
+          .writeAsBytes(List<int>.filled(source.bytes.length, 0), flush: true);
+
+      await reopen(null, storage: storage, offline: true);
+      final checked = runtime.queue.jobs.single;
+      expect(checked.state, TransferState.failed);
+      expect(checked.verification, PublicationStatus.contentMismatch);
+      expect(checked.lastError, contains('内容'));
+      expect(
+        await File(original.destinationPath).readAsBytes(),
+        List<int>.filled(source.bytes.length, 0),
+      );
+      expect(source.downloads, 1);
+    },
+  );
+
+  test(
+    'permission loss while reading shared content never reports success',
+    () async {
+      final storage = FakeSharedStorage('${root.path}/shared');
+      await reopen(null, storage: storage);
+      await runtime.importFiles('camera-1', [jpeg]);
+      await waitCompleted();
+      final job = runtime.queue.jobs.single;
+      storage.unavailable = true;
+
+      await expectLater(runtime.readLocalPhoto(job), throwsA(isA<Exception>()));
+      await runtime.queue.reverify(job.id);
+      final checked = runtime.queue.jobs.single;
+      expect(checked.state, TransferState.completed);
+      expect(checked.verification, PublicationStatus.unknown);
+      expect(checked.lastError, contains('无法访问'));
+      expect(source.downloads, 1);
+    },
+  );
+
+  test('readLocalPhoto verifies shared bytes before opening', () async {
+    final storage = FakeSharedStorage('${root.path}/shared');
+    await reopen(null, storage: storage);
+    await runtime.importFiles('camera-1', [jpeg]);
+    await waitCompleted();
+    final job = runtime.queue.jobs.single;
+    await File(job.destinationPath)
+        .writeAsBytes(List<int>.filled(source.bytes.length, 9), flush: true);
+
+    await expectLater(runtime.readLocalPhoto(job), throwsA(isA<Exception>()));
+    expect(
+      await File(job.destinationPath).readAsBytes(),
+      List<int>.filled(source.bytes.length, 9),
+    );
+    expect(source.downloads, 1);
+  });
+
+  test(
     'a real download failure with a matching file is never completed',
     () async {
       final storage = FakeSharedStorage('${root.path}/shared');
@@ -447,17 +565,500 @@ void main() {
       MaterialApp(home: ImportQueueScreen(runtime: runtime)),
     );
     await tester.pump();
-    expect(find.text('待核实'), findsOneWidget);
+    expect(find.textContaining('待核实'), findsOneWidget);
+    await tester.tap(find.text(raw.name));
+    await tester.pumpAndSettle();
     expect(find.textContaining('无法访问'), findsOneWidget);
-    expect(find.text('重新核验'), findsOneWidget);
 
-    await tester.runAsync(() async {
-      storage.unavailable = false;
-      await runtime.queue.reverify(runtime.queue.jobs.single.id);
-    });
-    await tester.pump();
+    storage.unavailable = false;
+    final reverify = find.byKey(const Key('detail-reverify'));
+    await tester.ensureVisible(reverify);
+    await tester.tap(reverify);
+    await pumpUntil(
+      tester,
+      () => runtime.queue.jobs.single.verification == PublicationStatus.matched,
+    );
     expect(find.text('已完成'), findsOneWidget);
     expect(runtime.queue.jobs.single.verification, PublicationStatus.matched);
     expect(source.downloads, 1);
+    await closeWithPump(tester);
+  });
+
+  testWidgets(
+    'queue summary reports completed count, total size, and overall progress',
+    (tester) async {
+      final storage = FakeSharedStorage('${root.path}/shared-summary');
+      await tester.runAsync(() async {
+        await reopen(null, storage: storage);
+        await runtime.importFiles('camera-1', [raw]);
+        await waitCompleted();
+        await runtime.queue.add(
+          cameraId: 'camera-1',
+          files: [jpeg],
+          destination: runtime.importDirectory,
+        );
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(home: ImportQueueScreen(runtime: runtime)),
+      );
+      await tester.pump();
+
+      expect(find.text('已完成 1 / 2'), findsOneWidget);
+      expect(find.text('8.0 KB'), findsOneWidget);
+      expect(find.text('等待相机重新连接'), findsOneWidget);
+      final overall = tester.widget<LinearProgressIndicator>(
+        find.byKey(const Key('queue-overall-progress')),
+      );
+      expect(overall.value, closeTo(0.5, 0.001));
+    },
+  );
+
+  testWidgets(
+    'detail shows the system save location, verification result, and retries',
+    (tester) async {
+      final storage = FakeSharedStorage('${root.path}/shared-detail');
+      await tester.runAsync(() async {
+        await reopen(null, storage: storage);
+        await runtime.importFiles('camera-1', [jpeg]);
+        await waitCompleted();
+      });
+      final job = runtime.queue.jobs.single;
+      expect(job.mediaStoreUri, isNotNull);
+
+      await tester.pumpWidget(
+        MaterialApp(home: ImportQueueScreen(runtime: runtime)),
+      );
+      await tester.pump();
+      await tester.tap(find.text(job.fileName));
+      await tester.pumpAndSettle();
+
+      expect(find.text('保存位置'), findsOneWidget);
+      expect(find.text(job.mediaStoreUri!), findsOneWidget);
+      expect(find.text(job.destinationPath), findsNothing);
+      expect(find.text('本机校验'), findsOneWidget);
+      expect(find.text('已通过'), findsOneWidget);
+      expect(find.text('发布状态'), findsOneWidget);
+      expect(find.text('已发布'), findsOneWidget);
+      expect(find.text('重试次数'), findsOneWidget);
+      expect(find.text('0'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'detail reports content mismatch after reverify and keeps modified bytes',
+    (tester) async {
+      final storage = FakeSharedStorage('${root.path}/shared-detail-bad');
+      final changed = List<int>.filled(source.bytes.length, 0);
+      await tester.runAsync(() async {
+        await reopen(null, storage: storage);
+        await runtime.importFiles('camera-1', [jpeg]);
+        await waitCompleted();
+        final job = runtime.queue.jobs.single;
+        await File(job.destinationPath).writeAsBytes(changed, flush: true);
+        await runtime.queue.reverify(job.id);
+      });
+      final job = runtime.queue.jobs.single;
+      expect(job.verification, PublicationStatus.contentMismatch);
+
+      await tester.pumpWidget(
+        MaterialApp(home: ImportQueueScreen(runtime: runtime)),
+      );
+      await tester.pump();
+      await tester.tap(find.text(job.fileName));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('detail-reverify')), findsOneWidget);
+      expect(find.text('内容不一致'), findsOneWidget);
+      expect(find.text('最近错误'), findsOneWidget);
+      expect(find.textContaining('内容'), findsWidgets);
+      expect(find.text('查看本机照片'), findsNothing);
+      expect(
+        await tester.runAsync(() => File(job.destinationPath).readAsBytes()),
+        changed,
+      );
+      expect(source.downloads, 1);
+    },
+  );
+
+  testWidgets(
+    'cancel asks for confirmation and keeps the job until confirmed',
+    (tester) async {
+      await tester.runAsync(() async {
+        await reopen(null);
+        await runtime.queue.add(
+          cameraId: 'camera-1',
+          files: [raw],
+          destination: runtime.importDirectory,
+        );
+      });
+      final job = runtime.queue.jobs.single;
+      await tester.pumpWidget(
+        MaterialApp(home: ImportQueueScreen(runtime: runtime)),
+      );
+      await tester.pump();
+
+      await tester.tap(find.text(job.fileName));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.byKey(Key('cancel-${job.id}')));
+      await tester.tap(find.byKey(Key('cancel-${job.id}')));
+      await tester.pumpAndSettle();
+      expect(find.text('取消导入？'), findsOneWidget);
+      expect(find.text('相机中的原片不会被删除。'), findsOneWidget);
+
+      await tester.tap(find.text('返回'));
+      await tester.pumpAndSettle();
+      expect(runtime.queue.jobs.single.state, TransferState.queued);
+
+      await tester.tap(find.byKey(Key('cancel-${job.id}')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('confirm-cancel')));
+      await tester.pumpAndSettle();
+      await pumpUntil(
+        tester,
+        () => runtime.queue.jobs.single.state == TransferState.cancelled,
+      );
+      await tester.pump();
+      expect(runtime.queue.jobs.single.state, TransferState.cancelled);
+      expect(find.text('已取消'), findsOneWidget);
+      // The button-triggered write runs in the widget test's fake-async zone,
+      // so drain close() while frames can still be pumped.
+      await closeWithPump(tester);
+    },
+  );
+
+  testWidgets('failed job retries from the queue and records the retry count', (
+    tester,
+  ) async {
+    source.fail = true;
+    await tester.runAsync(() async {
+      await reopen(null);
+      await runtime.importFiles('camera-1', [raw]);
+      await waitFor(
+        () =>
+            runtime.queue.jobs.single.state == TransferState.failed &&
+            !runtime.queue.isRunning,
+      );
+    });
+    final job = runtime.queue.jobs.single;
+    expect(job.attemptCount, 1);
+    await tester.pumpWidget(
+      MaterialApp(home: ImportQueueScreen(runtime: runtime)),
+    );
+    await tester.pump();
+    expect(find.textContaining('失败'), findsOneWidget);
+    await tester.tap(find.text(raw.name));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('相机暂不可用'), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+
+    source.fail = false;
+    await tester.tap(find.byKey(Key('retry-${job.id}')));
+    await pumpUntil(
+      tester,
+      () =>
+          runtime.queue.jobs.single.state == TransferState.completed &&
+          !runtime.queue.isRunning,
+    );
+    await tester.pump();
+
+    expect(find.text('已完成'), findsOneWidget);
+    expect(runtime.queue.jobs.single.attemptCount, 2);
+    await tester.tap(find.text(raw.name));
+    await tester.pumpAndSettle();
+    expect(find.text('重试次数'), findsOneWidget);
+    expect(find.text('1'), findsOneWidget);
+    expect(find.text('未校验'), findsOneWidget);
+    expect(find.text(raw.name), findsOneWidget);
+    await closeWithPump(tester);
+  });
+
+  testWidgets('per-job retry only starts the selected failed job', (
+    tester,
+  ) async {
+    source.fail = true;
+    await tester.runAsync(() async {
+      await reopen(null);
+      await runtime.importFiles('camera-1', [raw]);
+      await waitFor(
+        () =>
+            runtime.queue.jobs.single.state == TransferState.failed &&
+            !runtime.queue.isRunning,
+      );
+    });
+    await tester.runAsync(
+      () => runtime.queue.add(
+        cameraId: 'camera-1',
+        files: [jpeg],
+        destination: runtime.importDirectory,
+      ),
+    );
+    final failed = runtime.queue.jobs.first;
+    final other = runtime.queue.jobs.last;
+    expect(failed.state, TransferState.failed);
+    expect(other.state, TransferState.queued);
+    await tester.pumpWidget(
+      MaterialApp(home: ImportQueueScreen(runtime: runtime)),
+    );
+    await tester.pump();
+    source.fail = false;
+    await tester.tap(find.byKey(Key('retry-${failed.id}')));
+    await pumpUntil(
+      tester,
+      () =>
+          runtime.queue.jobs.first.state == TransferState.completed &&
+          !runtime.queue.isRunning,
+    );
+    await tester.pump();
+    expect(runtime.queue.jobs.last.state, TransferState.queued);
+    expect(source.downloads, 2);
+    await closeWithPump(tester);
+  });
+
+  testWidgets('per-job pause and resume leave another job queued', (
+    tester,
+  ) async {
+    source.hold = true;
+    await tester.runAsync(() async {
+      await reopen(null);
+      await runtime.queue.add(
+        cameraId: 'camera-1',
+        files: [raw, jpeg],
+        destination: runtime.importDirectory,
+      );
+      await runtime.resumeTransfers();
+    });
+    await tester.pumpWidget(
+      MaterialApp(home: ImportQueueScreen(runtime: runtime)),
+    );
+    await pumpUntil(
+      tester,
+      () => runtime.queue.jobs.first.state == TransferState.copying,
+    );
+    final first = runtime.queue.jobs.first;
+    await tester.tap(find.byKey(Key('pause-${first.id}')));
+    await pumpUntil(
+      tester,
+      () =>
+          runtime.queue.jobs.first.state == TransferState.interrupted &&
+          !runtime.queue.isRunning,
+    );
+    await tester.pump();
+    expect(runtime.queue.jobs.last.state, TransferState.queued);
+    expect(source.downloads, 1);
+    source.hold = false;
+    await tester.tap(find.byKey(Key('resume-${first.id}')));
+    await pumpUntil(
+      tester,
+      () =>
+          runtime.queue.jobs.first.state == TransferState.completed &&
+          !runtime.queue.isRunning,
+    );
+    await tester.pump();
+    expect(runtime.queue.jobs.last.state, TransferState.queued);
+    expect(source.downloads, 2);
+    await closeWithPump(tester);
+  });
+
+  testWidgets('queue pause and resume stop and restart a transfer', (
+    tester,
+  ) async {
+    source.hold = true;
+    await tester.runAsync(() async {
+      await reopen(null);
+      await runtime.queue.add(
+        cameraId: 'camera-1',
+        files: [raw],
+        destination: runtime.importDirectory,
+      );
+    });
+    await tester.pumpWidget(
+      MaterialApp(home: ImportQueueScreen(runtime: runtime)),
+    );
+    await tester.pump();
+    final resume = find.byTooltip('继续全部任务');
+    final pause = find.byTooltip('暂停全部任务');
+    expect(resume, findsOneWidget);
+    expect(find.text('等待相机重新连接'), findsOneWidget);
+    expect(find.text('重连相机'), findsOneWidget);
+
+    await tester.tap(resume);
+    await pumpUntil(
+      tester,
+      () =>
+          runtime.queue.isRunning &&
+          runtime.queue.jobs.single.state == TransferState.copying,
+    );
+    await tester.pump();
+    expect(pause, findsOneWidget);
+
+    await tester.tap(pause);
+    await pumpUntil(
+      tester,
+      () =>
+          !runtime.queue.isRunning &&
+          runtime.queue.jobs.single.state == TransferState.interrupted,
+    );
+    await tester.pump();
+    expect(find.textContaining('已暂停'), findsOneWidget);
+    expect(resume, findsOneWidget);
+    expect(runtime.autoResume, isFalse);
+
+    source.hold = false;
+    await tester.tap(resume);
+    await pumpUntil(
+      tester,
+      () =>
+          runtime.queue.jobs.single.state == TransferState.completed &&
+          !runtime.queue.isRunning,
+    );
+    await tester.pump();
+    expect(find.text('已完成 1 / 1'), findsOneWidget);
+    expect(runtime.queue.jobs.single.bytesTransferred, source.bytes.length);
+    await closeWithPump(tester);
+  });
+
+  testWidgets(
+    'queue and detail render in light and dark, portrait and landscape',
+    (tester) async {
+      final storage = FakeSharedStorage('${root.path}/shared');
+      await tester.runAsync(() async {
+        await reopen(null, storage: storage);
+        await runtime.importFiles('camera-1', [jpeg, raw]);
+        await waitCompleted();
+      });
+      final job = runtime.queue.jobs.firstWhere(
+        (item) => item.fileName == jpeg.name,
+      );
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      for (final theme in [AppTheme.light, AppTheme.dark]) {
+        for (final size in [const Size(390, 844), const Size(844, 390)]) {
+          tester.view.physicalSize = size;
+          tester.view.devicePixelRatio = 1;
+          await tester.pumpWidget(
+            MaterialApp(
+              theme: theme,
+              home: ImportQueueScreen(runtime: runtime),
+            ),
+          );
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull);
+          expect(find.text('已完成 2 / 2'), findsOneWidget);
+          expect(find.text('已完成'), findsNWidgets(2));
+          expect(
+            find.byKey(const Key('queue-overall-progress')),
+            findsOneWidget,
+          );
+
+          await tester.tap(find.text(jpeg.name));
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull);
+          expect(find.text('保存目标'), findsOneWidget);
+          expect(find.text('保存位置'), findsOneWidget);
+          expect(find.text(job.mediaStoreUri!), findsOneWidget);
+          expect(find.text('查看本机照片'), findsOneWidget);
+          expect(find.byKey(const Key('detail-reverify')), findsOneWidget);
+          expect(find.text('本机 SHA-256'), findsOneWidget);
+          expect(find.text(job.checksum!), findsOneWidget);
+          await tester.pageBack();
+          await tester.pumpAndSettle();
+        }
+      }
+    },
+  );
+
+  testWidgets('large text keeps confirmation and job actions reachable', (
+    tester,
+  ) async {
+    final storage = FakeSharedStorage('${root.path}/shared-readable');
+    await tester.runAsync(() async {
+      await reopen(null, storage: storage);
+      await runtime.importFiles('camera-1', [jpeg]);
+      await waitCompleted();
+    });
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    tester.view.devicePixelRatio = 1;
+
+    for (final size in [const Size(320, 640), const Size(640, 320)]) {
+      tester.view.physicalSize = size;
+      GalleryImportChoice? choice;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.dark,
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(context)
+                .copyWith(textScaler: const TextScaler.linear(2)),
+            child: child!,
+          ),
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => TextButton(
+                onPressed: () async {
+                  choice = await showGalleryImportDialog(
+                    context,
+                    files: [raw],
+                    jobs: const [],
+                    hasSharedStorage: true,
+                  );
+                },
+                child: const Text('确认导入'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('确认导入'));
+      await tester.pumpAndSettle();
+      final dismiss = find.byTooltip('取消');
+      expect(dismiss.hitTestable(), findsOneWidget);
+      await tester.tap(dismiss);
+      await tester.pumpAndSettle();
+      expect(choice, isNull);
+      expect(dismiss, findsNothing);
+
+      await tester.tap(find.text('确认导入'));
+      await tester.pumpAndSettle();
+      final downloads = find.byKey(
+        const ValueKey('import-destination-downloads'),
+      );
+      await tester.ensureVisible(downloads);
+      await tester.pumpAndSettle();
+      await tester.tap(downloads);
+      await tester.pumpAndSettle();
+      final submit = find.text('加入导入队列');
+      await tester.ensureVisible(submit);
+      await tester.pumpAndSettle();
+      await tester.tap(submit);
+      await tester.pumpAndSettle();
+      expect(choice?.kind, SharedStorageImportDestination.downloads);
+      expect(tester.takeException(), isNull);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.dark,
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(context)
+                .copyWith(textScaler: const TextScaler.linear(2)),
+            child: child!,
+          ),
+          home: ImportQueueScreen(runtime: runtime),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final job = find.text(jpeg.name);
+      await tester.ensureVisible(job);
+      await tester.tap(job);
+      await tester.pumpAndSettle();
+      final openPhoto = find.byKey(const Key('open-local-photo'));
+      await tester.ensureVisible(openPhoto);
+      await tester.pumpAndSettle();
+      expect(openPhoto.hitTestable(), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+    }
   });
 }

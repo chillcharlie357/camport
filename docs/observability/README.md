@@ -110,7 +110,21 @@ tool/flutterw --no-version-check run \
   --dart-define=CAMPORT_VERBOSE_LOG=true
 ```
 
-单次查看 Android 设备、CamPort 版本与更新时间、前台窗口和最近的诊断事件：
+一键完成 Android 真机快照、日志采集和摘要：
+
+```sh
+scripts/device-acceptance.sh --events 50 --json
+```
+
+脚本会调用 `scripts/device-status.sh` 打印设备、CamPort 版本与前台窗口，将最近
+50 条 `CAMPORT_EVENT` 保存到
+`output/logs/device-acceptance-<timestamp>.log`，再用
+`tool/summarize_logs.py` 输出摘要。`--events 0` 采集完整当前缓冲区，`--follow`
+持续采集到 Ctrl-C 后再摘要，`--json` 写入同名 JSON 摘要，`--screenshot FILE`
+保存当前屏幕，多台设备同时连接时用 `--serial SERIAL` 或 `ANDROID_SERIAL`
+选择。
+
+需要单独查看 Android 设备、CamPort 版本与更新时间、前台窗口和最近的诊断事件：
 
 ```sh
 scripts/device-status.sh

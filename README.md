@@ -25,12 +25,32 @@ the first release.
 
 ### Connection
 
+- Home offers four visible entries: QR scan, search while already on the camera
+  Wi-Fi, manual LAN IPv4 address and port, and reconnect for a saved camera.
+- The home screen reproduces the frozen v4 layout, colors, icon strokes, type
+  weights, and 190 ms appearance animation in light/dark and portrait/landscape.
+  Inter and Noto Sans SC are bundled so the typography does not depend on the
+  device's installed fonts.
+- Manual address and port errors are corrected in place and reused by retry;
+  non-LAN addresses and ports outside 1–65535 are rejected before any network
+  work starts.
+- Connection progress shows the actual stage: waiting for the camera network,
+  discovering the camera, and reading camera information. Cancel invalidates the
+  in-flight attempt so a late result never opens the gallery; failures offer
+  retry or a fresh QR scan.
 - QR-code Wi-Fi provisioning for Sony `W1:` and standard `WIFI:` codes, joining
   the camera access point through Android's `WifiNetworkSpecifier`.
 - SSDP discovery limited to the local network; arbitrary address scanning is not
   performed.
 - Saved-camera reconnect from a credential store, with camera identity
   verification before a session or transfer queue is reused.
+- Disconnecting keeps the saved camera record and Wi-Fi credential. Forgetting a
+  camera requires confirmation and removes only that camera's connection record
+  and credential; imported originals and their completed queue jobs remain.
+- The app follows system light/dark mode with neutral surfaces; the single-photo
+  canvas stays black in both themes. Home and connection screens adapt between
+  portrait and landscape without losing entered address/port values or the
+  current connection stage.
 - PTP/IP command and event channels, including Sony Smartphone Connect
   contents-transfer negotiation.
 
@@ -38,39 +58,137 @@ the first release.
 
 - **Camera calendar** is the default entry after connecting. It groups files by
   capture date and counts physical files; paired RAW and JPEG files count
-  separately, and format filters update the counts. A cached metadata snapshot
-  appears immediately on reconnect and is replaced only after a full
-  verification succeeds. Returning from the gallery keeps the complete result
-  instead of falling back to the first batch.
+  separately, and format filters update the counts. Unknown-date and all-file
+  shortcuts stay reachable. Selecting a date opens the full gallery anchored on
+  that date, and returning keeps the visible month and results; month/year
+  switching includes empty months. The screen shows the last sync time,
+  partial-scan progress, stale-cache warnings, and retry. A failed incremental
+  calibration keeps the last complete snapshot, and full rebuild asks for
+  confirmation first. Cached dates stay browsable offline while new imports
+  and preview saves are disabled until reconnection. The calendar and gallery
+  follow the active light/dark theme and portrait/landscape layouts.
 - **Full gallery** opens at the selected date and groups entries by capture
   date. It scrolls vertically only and pages in both directions like a database
+  cursor, de-duplicating overlapping pages and stopping cleanly on a repeated
   cursor. Only visible thumbnails and the next row are requested, with a bounded
   scheduler, a 32 MiB memory LRU, and a bounded disk cache; importing drops
-  thumbnail concurrency to one.
-- **Single-photo preview** opens from the gallery, swipes horizontally between
-  adjacent files, supports zoom, and prefetches neighboring previews on both
-  sides. The current image takes priority and uses a compressed preview or a
-  paired RAW embedded preview where available.
+  thumbnail concurrency to one. Rotation and returning from the preview keep
+  the scrolled photo anchored; changing time order, merge, or page size does
+  too. Browsing never requests original files.
+- **Single-photo preview** opens from the gallery and prefetches neighboring
+  previews. Tap the photo to hide or restore controls. Double-tap to zoom around
+  that point or reset, and pinch to zoom and pan. Zoom is capped at 4× and also
+  limited by the decoded image's own pixels against the fitted viewport, so a
+  low-resolution thumbnail cannot be enlarged meaninglessly and the double-tap
+  target follows the same limit. At fit scale, swipe sideways
+  to change photos, down to return to the gallery, or up to open shooting
+  details. The gallery returns to the viewed photo, and the filmstrip still
+  scrolls independently. The preview uses a fixed black canvas in both light
+  and dark themes, shows the
+  complete image with `contain` (no crop or stretch), places metadata below the
+  photo in portrait and to its right in landscape, and keeps the current file
+  and selection state across rotation.
+- Opening and closing the preview animate from or to a visible gallery
+  thumbnail when available, with a fade as fallback. Format changes and preview
+  upgrades crossfade when the corresponding images are available. The system's
+  reduced motion setting skips preview transitions and snap-back animation.
+- The preview metadata row follows the current member: file name, position,
+  format, size, capture time, and preview source. Lightweight format tabs
+  appear only for merged multi-member entries; single-format entries have no
+  format button. Switching formats never requests full originals.
+- **Shooting details** are read from only the current original's bounded
+  JPEG/TIFF EXIF header (up to 64 KiB through the session's preview range
+  source; never a full original download). The preview shows available focal
+  length, aperture, shutter, and ISO in familiar camera units. The info button,
+  an upward swipe, or tapping the exposure summary opens a scrollable details
+  panel: portrait expands from the bottom, landscape uses a right-side pane.
+  It shows available capture time, camera body, lens, exposure mode and
+  compensation, metering, white balance, flash, original format and size,
+  resolution (EXIF dimensions, or a complete JPEG SOF header within the bounded
+  prefix when EXIF dimensions are absent), pixel count, aspect ratio, card
+  directory resolved through the PTP association parent chain, save
+  status, and the saved path only after a verified save, plus optional GPS.
+  Missing fields and empty groups stay hidden; preview dimensions, paired RAW
+  metadata, and another file's GPS are never substituted. Coordinates are not
+  logged, and stale metadata is ignored when switching images or formats.
+- **Configurable filmstrip and markers**: the preview shows a horizontal
+  filmstrip below the photo by default at medium size. More → 筛选与显示 lets
+  the user hide it or choose small, medium, or large; the preference survives
+  restart and failed saves can be retried. The strip follows the active filter,
+  sort, and merge results. Tapping a tile switches photos and the current tile
+  scrolls into view on page changes. Long lists keep fixed tile sizes and
+  scroll horizontally, current/selected/saved markers are distinct, and merged
+  entries with only some members selected show a partial marker. Markers read
+  the existing selection and import records, only visible-neighborhood
+  thumbnails are requested, and browsing never downloads originals.
+- **Current-format preview download**: the compact download icon in the preview
+  app bar submits only the currently shown file — never the whole RAW/JPEG
+  group — and leaves batch selection unchanged. Per-file status distinguishes
+  idle, queued, transferring, saved, and failed/retry (including unverified
+  shared publication and re-verification). Duplicate taps do not enqueue twice,
+  offline disables new transfers, and status stays isolated by camera/file
+  identity across swiping, rotation, format switching, and reopening. Only a
+  completed, published, verified job counts as saved; saved JPEG/PNG files open
+  from the local copy while RAW keeps its original format, reusing the existing
+  destination routing and length/SHA-256 verification.
+- **RGB preview histogram**: shown by default below the format tabs and can be
+  hidden from More → 筛选与显示, with the choice persisted in the existing v1
+  gallery preferences. The source label always matches the displayed bytes
+  (compressed preview, embedded preview · not the original, paired RAW embedded
+  preview, camera thumbnail, or imported original preview) and never claims a
+  RAW sensor histogram. Computation uses only already-obtained preview or
+  thumbnail bytes, runs in a background isolate, reuses the preview decode
+  ceiling (12 MiB pixels, 16384 px edge, JPEG 1/2/4/8 DCT downscale toward a
+  1024 px longest edge), and samples at most 65,536 pixels. Disabling stops further computation;
+  corrupt or missing images hide the chart, and generation tokens discard late
+  results after switching image, format, or source. No original is requested.
 - **Compressed preview fallback**: valid local cache or imported original,
   unique paired RAW embedded preview, camera-generated Sony JPEG preview
   (`0x9803` + `0xD8B0` on the verified ZV-E10 path), bounded embedded preview,
   then thumbnail fallback. Preview memory is capped at 24 MiB. CamPort never
   downloads a complete RAW or JPEG just to generate a preview.
-- Format filters (RAW, JPEG, PNG, MP4) and same-name RAW/JPG/PNG merge.
-- Calendar, gallery, and viewer share one selection state. The bottom bar shows
-  exactly “已选 X 个文件” (“X files selected”), with no date breakdown. Files
-  removed on the camera are deselected automatically, and selection is cleared
-  only after switching cameras or confirming an import.
+- **Filters, merge, and day selection**: format filters run before same-name
+  RAW/JPG/PNG merge and appear in the order All, JPEG, RAW, PNG, MP4. Day
+  headers offer 全选/取消全选; day select-all, partial entries, cross-date
+  selection, and clear all operate on one physical-file set, and merged display
+  never changes physical counts. Calendar, gallery, and viewer share that
+  selection. The bottom bar shows exactly “已选 X 个文件” (“X files selected”),
+  with no date breakdown. Files removed on the camera are deselected
+  automatically; reconnecting a saved camera keeps selections whose files still
+  exist, and selection is cleared after switching cameras or confirming an
+  import. Empty results, load failures with retry, and filter
+  switches with active selections keep the selection consistent. Gallery
+  surfaces follow `ThemeData` / `colorScheme` for light and dark themes (#61
+  owns the global dark-theme switch) and adapt to portrait and landscape.
 - Thumbnails and previews resolve [orientation](docs/research/sony-ptpip-protocol.md#拍摄方向)
   on demand and apply it once. Original file bytes stay unchanged.
 
 ### Import
 
-- Downloads only the originals the user selects, preserving exact source bytes
-  (no resize, transcode, or re-encode).
-- Verified `.part` writes with rollback; a persistent queue supports pause,
-  cancel, retry, and restart recovery.
-- Shared-storage verification on Android.
+- Downloads only the originals the user selects (or the single file shown in
+  the preview), preserving exact source bytes (no resize, transcode, or
+  re-encode).
+- Batch confirmation summarizes only pending originals by format, count, and
+  total size, and reports already-saved or queued files that were skipped for
+  the selected target. Reuse is target-aware, so the same source can still be
+  imported to a different target.
+  Cancelling or a failed enqueue keeps the selection; a successful enqueue
+  clears it.
+- The Pictures target routes JPEG/PNG to `Pictures/CamPort` and RAW/MP4 to
+  `Download/CamPort` according to Android collection support. The Downloads
+  target stores all originals together.
+- Verified `.part` writes with rollback; a persistent queue supports per-file
+  progress, global pause/resume, per-job pause, resume and retry, cancel, and
+  restart recovery without starting unrelated jobs. Shared-storage
+  verification streams the published file for its length and SHA-256 check
+  with bounded memory, and viewing a saved local original verifies the bytes it
+  already read instead of reading the file twice. A camera identity mismatch
+  never resumes the queue, and permission loss or an
+  unconfirmed publication is never reported as success.
+- Import detail shows the actual system-returned save location, retry count,
+  latest error, publication and verification results, and local SHA-256.
+  Shared-storage jobs can be re-verified, and completed decodable JPEG/PNG
+  originals can be opened locally without changing their bytes.
 - Android background transfer through a native foreground service; the iOS
   method-channel path is kept for compile checks and has not been verified on a
   physical device.
@@ -80,16 +198,55 @@ the first release.
 CamPort is Android-first and keeps iOS as a compile check only. Desktop
 platforms are no longer part of the build or release pipeline. The
 first-generation Sony ZV-E10 is the reference device. Protocol, queue, and UI
-behavior are covered by automated tests, and the connection, metadata,
+behavior are covered by automated tests, including import confirmation,
+destination routing, queue recovery, verification, and detail views against
+simulated shared storage. The connection, metadata,
 calendar, gallery pagination, thumbnail, orientation, and compressed-preview
 paths have been verified on a real ZV-E10. Full hardware acceptance and
 performance baselines are still in progress, so CamPort does not yet claim
 broad model compatibility or benchmark superiority over other apps.
+The V4 single-photo preview layout, metadata row, format tabs, configurable
+filmstrip/markers, current-format download, RGB preview histogram, and EXIF
+shooting details are covered by automated widget tests in light/dark and
+portrait/landscape; device acceptance for those V4 features is still pending.
+The histogram is computed from the displayed preview image rather than RAW
+sensor data, and is hidden while a saved local original is shown. Shooting
+details currently parse JPEG/TIFF EXIF from the first 64 KiB of the current
+original only, plus JPEG SOF dimensions when EXIF dimensions are missing;
+card directories are resolved from PTP association parents and hidden rather
+than fabricated when the chain cannot be verified.
+
+V4 calendar offline sync, calibration-failure preservation, rebuild
+confirmation, and offline transfer blocking are covered by snapshot and
+mock-camera automated tests. Those V4 interactions have not yet been
+separately verified on a physical device.
+
+The v4 home and camera-management flow is covered by widget and runtime tests
+plus a local mock PTP/IP camera (success, refused connection, timeout, identity
+mismatch, and re-entry after forgetting). The home layout was additionally
+checked on a physical Android 17 tablet on 2026-12-16 in light/dark and
+portrait/landscape; full connected-camera V4 device acceptance is still
+pending.
 
 Remote capture, live view, camera settings, USB/MTP import, and rating write-back
 are out of scope for the first release.
 
+The V4 gallery filtering, merge, day selection, bidirectional paging,
+anchor-preservation, and light/dark/rotation behavior are covered by automated
+widget and unit tests; device acceptance for those V4 gallery interactions is
+still pending. The global dark-theme switch is tracked in #61, and the V4
+preview redesign is tracked separately.
+
 ## Verified on device
+
+The V4 acceptance record covers the connected Flutter journey and exact mock
+camera original-file requests, with the first-generation ZV-E10 and Android V4
+run pending. See [V4 acceptance](docs/wiki/V4-Acceptance.md).
+
+On 2026-12-16, a physical Android 17 tablet installed the debug APK and
+confirmed the v4 home screen in light/dark and portrait/landscape with no
+runtime exceptions. That run did not connect a ZV-E10; the rest of the V4
+device matrix remains pending.
 
 On 2026-12-13, a first-generation ZV-E10 and an Android device confirmed:
 
@@ -158,7 +315,9 @@ scripts/check.sh
 ```
 
 `scripts/dev.sh` sets `JAVA_HOME`, the shared Android SDK, and shared caches.
-`tool/flutterw` resolves the pinned Flutter SDK and disables version checks.
+`tool/flutterw` resolves the shared Flutter SDK from `$FLUTTER_ROOT`, the
+repository root's `.tools/flutter`, or `$HOME/.tools/flutter`, and disables
+version checks.
 `scripts/check.sh` runs the CI format check, analysis, Flutter tests and Python
 tests. It prints a short summary and saves full output to `output/logs/check-*.log`.
 
@@ -281,14 +440,21 @@ preview and queue stages can therefore be analyzed without matching free-form
 text.
 
 ```sh
+scripts/device-acceptance.sh --events 50 --json
 scripts/device-status.sh --events 5 --summary
 scripts/capture-logs.sh --serial <adb-serial>
 python3 tool/summarize_logs.py output/logs/camport-<timestamp>.log
 python3 tool/summarize_logs.py --json output/logs/camport-*.log
 ```
 
-For multiple devices, use `--serial SERIAL`. Add `--screenshot output/screen.png`
-to `device-status.sh` only when you want to save the current device screen.
+`device-acceptance.sh` prints the device status, saves the last 50
+`CAMPORT_EVENT` records to `output/logs/device-acceptance-<timestamp>.log`, and
+summarizes them. Use `--events 0` for the full current logcat buffer,
+`--follow` to capture until Ctrl-C and then summarize, `--json` for a sidecar
+JSON summary, `--screenshot output/screen.png` to save the current device
+screen, and `--serial SERIAL` when multiple devices are attached. The granular
+`device-status.sh`, `capture-logs.sh`, and `summarize_logs.py` commands remain
+available for focused diagnostics.
 
 Exception messages and stacks require
 `--dart-define=CAMPORT_VERBOSE_LOG=true` and are redacted before output. The

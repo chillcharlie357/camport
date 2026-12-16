@@ -73,8 +73,7 @@ final class GalleryFeed {
   late int first;
   late int limit;
 
-  String _date(int index) =>
-      cameraDateKey(entries[index].members.first) ?? 'unknown';
+  String _date(int index) => galleryEntryDateKey(entries[index]);
 
   int? rowFor(String id) => _rowById[id];
 
@@ -89,10 +88,18 @@ final class GalleryFeed {
     return null;
   }
 
-  double restorePosition(GalleryFeed previous, double offset) {
+  double restorePosition(
+    GalleryFeed previous,
+    double offset, {
+    String? fileId,
+    double viewportHeight = 0,
+  }) {
     if (previous.isEmpty || isEmpty) return 0;
     final visible = previous.rowAt(offset);
-    var anchor = _matchingRow(previous, visible);
+    var anchor = fileId != null && previous.rowFor(fileId) == visible
+        ? rowFor(fileId)
+        : null;
+    anchor ??= _matchingRow(previous, visible);
     for (var distance = 1; anchor == null; distance++) {
       final after = visible + distance;
       final before = visible - distance;
@@ -103,7 +110,14 @@ final class GalleryFeed {
     final origin = _matchingRow(previous, previous.center);
     _resetWindow(origin ?? anchor);
     if (anchor < first || anchor >= limit) _resetWindow(anchor);
-    return offset + imageTop(anchor) - previous.imageTop(visible);
+    final target = offset + imageTop(anchor) - previous.imageTop(visible);
+    if (viewportHeight > 0) {
+      while (limit < rows.length &&
+          top(limit - 1) + tileHeight < target + viewportHeight) {
+        if (!expand(before: false) && limit < rows.length) break;
+      }
+    }
+    return target;
   }
 
   double top(int row) => rows[row].top - rows[center].top;

@@ -1,9 +1,10 @@
 import 'package:flutter/material.dart';
 
-import '../../app/app_theme.dart';
+import '../../app/prototype_widgets.dart';
 import '../../domain/models/camera_file.dart';
 import '../../domain/models/gallery_entry.dart';
 import 'camera_thumbnail.dart';
+import 'photo_preview_gestures.dart';
 import 'thumbnail_repository.dart';
 
 class CameraFileTile extends StatelessWidget {
@@ -13,6 +14,7 @@ class CameraFileTile extends StatelessWidget {
     required this.onTap,
     required this.onToggleSelection,
     required this.thumbnails,
+    this.saved = false,
     this.onVisibleFrame,
     super.key,
   });
@@ -22,114 +24,190 @@ class CameraFileTile extends StatelessWidget {
   final VoidCallback onTap;
   final VoidCallback onToggleSelection;
   final ThumbnailRepository thumbnails;
+  final bool saved;
   final ValueChanged<CameraFile>? onVisibleFrame;
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
     final file = entry.representative;
     final selectionLabel = switch (selection) {
       true => '取消选择',
       false => '选择',
       null => '部分已选，选择全部',
     };
+    final video =
+        file.format == CameraFileFormat.mp4 ||
+        file.format == CameraFileFormat.avchd;
+    final duration = file.duration;
+    final format =
+        entry.members.length > 1 &&
+            entry.members.any(
+              (member) => member.format == CameraFileFormat.jpeg,
+            )
+        ? 'RAW + JPG'
+        : entry.formatLabel;
+    final label = video && duration != null
+        ? '${duration.inMinutes.toString().padLeft(2, '0')}:${(duration.inSeconds % 60).toString().padLeft(2, '0')}'
+        : format;
+    final thumbnail = CameraThumbnail(
+      file: file,
+      repository: thumbnails,
+      onVisibleFrame: onVisibleFrame,
+      compact: true,
+      fit: BoxFit.cover,
+      excludeFromSemantics: true,
+      allowRetry: false,
+    );
 
     return Material(
-      color: AppTheme.surface,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(8),
-        side: BorderSide(
-          color: selection != false ? AppTheme.accent : AppTheme.line,
-          width: selection != false ? 1.5 : 1,
-        ),
-      ),
+      color: Theme.of(context).colorScheme.surface,
+      borderRadius: BorderRadius.circular(6),
       clipBehavior: Clip.antiAlias,
-      child: Semantics(
-        label: '预览 ${file.name}，${entry.formatLabel}',
-        child: InkWell(
-          key: ValueKey('preview-${entry.members.first.id}'),
-          onTap: onTap,
-          onLongPress: onToggleSelection,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    CameraThumbnail(
-                      file: file,
-                      repository: thumbnails,
-                      onVisibleFrame: onVisibleFrame,
-                      compact: true,
-                    ),
-                    Positioned(
-                      right: 0,
-                      top: 0,
-                      child: Semantics(
-                        label:
-                            '$selectionLabel ${file.name}，${entry.members.length} 个文件',
-                        child: Tooltip(
-                          message: selectionLabel,
-                          child: SizedBox(
-                            key: ValueKey('select-${entry.members.first.id}'),
-                            width: 48,
-                            height: 48,
-                            child: Checkbox(
-                              value: selection,
-                              tristate: true,
-                              materialTapTargetSize:
-                                  MaterialTapTargetSize.padded,
-                              onChanged: (_) => onToggleSelection(),
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          Semantics(
+            button: true,
+            label:
+                '预览 ${file.name}，${entry.formatLabel}${saved ? '，已保存原片' : ''}',
+            child: InkWell(
+              key: ValueKey('preview-${entry.members.first.id}'),
+              onTap: onTap,
+              onLongPress: onToggleSelection,
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  if (photoPreviewMotionDisabled(context))
+                    thumbnail
+                  else
+                    AnimatedBuilder(
+                      animation: thumbnails,
+                      child: thumbnail,
+                      builder: (context, child) =>
+                          thumbnails.stateFor(file).bytes == null
+                          ? child!
+                          : Hero(
+                              tag: photoPreviewHeroTag(file.id),
+                              child: child!,
                             ),
+                    ),
+                  Positioned.fill(
+                    child: IgnorePointer(
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          gradient: LinearGradient(
+                            begin: Alignment.topCenter,
+                            end: Alignment.bottomCenter,
+                            stops: const [.6, 1],
+                            colors: [
+                              Colors.transparent,
+                              Colors.black.withValues(alpha: .55),
+                            ],
                           ),
                         ),
                       ),
                     ),
-                  ],
-                ),
-              ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(10, 9, 10, 10),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      file.name,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.bodyMedium?.copyWith(
-                        color: AppTheme.text,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      entry.formatLabel,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.bodySmall,
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      '${(entry.byteLength / (1024 * 1024)).toStringAsFixed(1)} MB · ${entry.members.length} 个文件',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.bodySmall,
-                    ),
-                    if (selection == null)
-                      Text(
-                        '部分已选',
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: AppTheme.accent,
+                  ),
+                  Positioned(
+                    left: 7,
+                    right: 7,
+                    bottom: 6,
+                    child: IgnorePointer(
+                      child: ExcludeSemantics(
+                        child: Row(
+                          children: [
+                            if (saved) ...[
+                              const PrototypeIcon(
+                                'download',
+                                size: 12,
+                                color: Colors.white,
+                              ),
+                              const SizedBox(width: 4),
+                            ],
+                            if (video) ...[
+                              const Icon(
+                                Icons.play_arrow,
+                                size: 12,
+                                color: Colors.white,
+                              ),
+                              const SizedBox(width: 4),
+                            ],
+                            Flexible(
+                              child: Text(
+                                label,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w700,
+                                  letterSpacing: .3,
+                                  height: 1,
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
                       ),
-                  ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          if (selection != false)
+            IgnorePointer(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(6),
+                  border: Border.all(color: const Color(0xFF649ACF), width: 3),
                 ),
               ),
-            ],
+            ),
+          Positioned(
+            top: 0,
+            right: 0,
+            child: Semantics(
+              checked: selection ?? false,
+              mixed: selection == null,
+              label: '$selectionLabel ${file.name}，${entry.members.length} 个文件',
+              child: IconButton(
+                key: ValueKey('select-${entry.members.first.id}'),
+                tooltip: selectionLabel,
+                onPressed: onToggleSelection,
+                icon: DecoratedBox(
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: selection == false
+                        ? Colors.black.withValues(alpha: .2)
+                        : const Color(0xFF286495),
+                    boxShadow: const [
+                      BoxShadow(
+                        color: Colors.black54,
+                        blurRadius: 4,
+                        offset: Offset(0, 1),
+                      ),
+                    ],
+                  ),
+                  child: SizedBox.square(
+                    dimension: 22,
+                    child: Center(
+                      child: PrototypeIcon(
+                        switch (selection) {
+                          true => 'done',
+                          null => 'minus',
+                          false => 'check',
+                        },
+                        size: selection == false ? 23 : 19,
+                        color: Colors.white,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
           ),
-        ),
+        ],
       ),
     );
   }

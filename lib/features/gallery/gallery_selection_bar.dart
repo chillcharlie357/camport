@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 
-import '../../app/app_theme.dart';
 import '../../domain/models/gallery_entry.dart';
 import 'gallery_selection.dart';
 
@@ -10,21 +9,26 @@ class GallerySelectionBar extends StatelessWidget {
     required this.isDemo,
     required this.onClear,
     required this.onImport,
+    this.canImport = true,
     super.key,
   });
 
   final int selectedCount;
   final bool isDemo;
+  final bool canImport;
   final VoidCallback onClear;
   final VoidCallback onImport;
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
     final countLabel = Semantics(
       liveRegion: true,
       child: Text(
         '已选 $selectedCount 个文件',
-        style: Theme.of(context).textTheme.titleMedium,
+        style: theme.textTheme.bodyMedium?.copyWith(
+          color: theme.colorScheme.onSurface,
+        ),
       ),
     );
     final clearButton = TextButton(
@@ -32,51 +36,59 @@ class GallerySelectionBar extends StatelessWidget {
       style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
       child: const Text('清除'),
     );
+    final primaryStyle = theme.filledButtonTheme.style;
     final importButton = Tooltip(
       message: selectedCount == 0
           ? '先选择文件'
+          : !canImport
+          ? '相机未连接，恢复连接后才能导入'
           : isDemo
           ? '未连接相机，无法导入'
           : '将所选原始文件加入导入队列',
-      child: FilledButton.icon(
-        onPressed: selectedCount == 0 ? null : onImport,
-        icon: const Icon(Icons.file_download_outlined, size: 19),
-        label: const Text('导入'),
-        style: FilledButton.styleFrom(
-          minimumSize: const Size(112, 52),
-          padding: const EdgeInsets.symmetric(horizontal: 12),
+      child: FilledButton(
+        onPressed: selectedCount == 0 || isDemo || !canImport ? null : onImport,
+        style: (primaryStyle ?? const ButtonStyle()).copyWith(
+          minimumSize: const WidgetStatePropertyAll(Size(0, 40)),
+          padding: const WidgetStatePropertyAll(
+            EdgeInsets.symmetric(horizontal: 18),
+          ),
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
         ),
+        child: const Text('导入'),
       ),
     );
 
     return Container(
-      decoration: const BoxDecoration(
-        color: AppTheme.canvas,
-        border: Border(top: BorderSide(color: AppTheme.line)),
+      decoration: BoxDecoration(
+        color: theme.scaffoldBackgroundColor,
+        border: Border(
+          top: BorderSide(color: theme.colorScheme.outlineVariant),
+        ),
       ),
       child: SafeArea(
         top: false,
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(20, 10, 20, 10),
+          padding: MediaQuery.orientationOf(context) == Orientation.landscape
+              ? const EdgeInsets.fromLTRB(18, 3, 18, 10)
+              : const EdgeInsets.fromLTRB(16, 7, 16, 0),
           child: LayoutBuilder(
             builder: (context, constraints) {
-              final largeText =
-                  MediaQuery.textScalerOf(context).scale(16) >= 20;
-              final useStackedLayout = constraints.maxWidth < 440 || largeText;
-
-              if (useStackedLayout) {
+              final textSize = MediaQuery.textScalerOf(context).scale(14);
+              if (constraints.maxWidth < textSize * 16) {
                 return Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Align(alignment: Alignment.centerLeft, child: countLabel),
-                    if (selectedCount > 0)
-                      Align(
-                        alignment: Alignment.centerRight,
-                        child: clearButton,
-                      ),
-                    const SizedBox(height: 8),
-                    SizedBox(width: double.infinity, child: importButton),
+                    countLabel,
+                    Wrap(
+                      alignment: WrapAlignment.end,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      spacing: 8,
+                      children: [
+                        if (selectedCount > 0) clearButton,
+                        importButton,
+                      ],
+                    ),
                   ],
                 );
               }
@@ -86,7 +98,7 @@ class GallerySelectionBar extends StatelessWidget {
                   Expanded(child: countLabel),
                   if (selectedCount > 0) ...[
                     clearButton,
-                    const SizedBox(width: 8),
+                    const SizedBox(width: 6),
                   ],
                   importButton,
                 ],
@@ -113,7 +125,7 @@ class GallerySelectionSummary extends StatelessWidget {
   Widget build(BuildContext context) {
     final current = entry;
     return Material(
-      color: AppTheme.canvas,
+      color: Theme.of(context).scaffoldBackgroundColor,
       child: SafeArea(
         top: false,
         minimum: const EdgeInsets.symmetric(horizontal: 12),
