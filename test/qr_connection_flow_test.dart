@@ -1297,6 +1297,97 @@ void main() {
     expect(runtime.profile?.id, camera.id);
   });
 
+  testWidgets('home shows a subtle installed version at the bottom', (
+    tester,
+  ) async {
+    const channel = MethodChannel('camport/app_info');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      expect(call.method, 'version');
+      return '1.2.3';
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 844);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    GalleryPreferences.resetShared();
+
+    await tester.pumpWidget(
+      CameraTransferApp(runtimeFactory: () async => runtime),
+    );
+    await tester.pumpAndSettle();
+
+    final label = find.byKey(const ValueKey('home-version-label'));
+    expect(label, findsOneWidget);
+    expect(find.text('v1.2.3'), findsOneWidget);
+    expect(tester.getRect(label).bottom, greaterThan(820));
+    final style = tester.widget<Text>(label).style;
+    expect(style?.fontSize, 10);
+    expect(style?.color?.a, lessThan(0.6));
+  });
+
+  testWidgets('home version label follows long content when scrolling', (
+    tester,
+  ) async {
+    const channel = MethodChannel('camport/app_info');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async => '1.2.3');
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 500);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    GalleryPreferences.resetShared();
+
+    await tester.pumpWidget(
+      CameraTransferApp(runtimeFactory: () async => runtime),
+    );
+    await tester.pumpAndSettle();
+
+    final label = find.byKey(const ValueKey('home-version-label'));
+    final scrollable = find.byType(Scrollable).first;
+    await tester.scrollUntilVisible(label, 200, scrollable: scrollable);
+    await tester.pumpAndSettle();
+
+    expect(
+      tester.state<ScrollableState>(scrollable).position.pixels,
+      greaterThan(0),
+    );
+    expect(label, findsOneWidget);
+    final labelRect = tester.getRect(label);
+    expect(labelRect.top, greaterThanOrEqualTo(0));
+    expect(labelRect.bottom, lessThanOrEqualTo(500));
+    expect(
+      labelRect.top,
+      greaterThanOrEqualTo(tester.getRect(find.text('浏览本机缓存')).bottom),
+    );
+  });
+
+  testWidgets('home hides the version label when metadata is unavailable', (
+    tester,
+  ) async {
+    const channel = MethodChannel('camport/app_info');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(
+      channel,
+      (call) async => throw PlatformException(code: 'app_info_unavailable'),
+    );
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    GalleryPreferences.resetShared();
+
+    await tester.pumpWidget(
+      CameraTransferApp(runtimeFactory: () async => runtime),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const ValueKey('home-version-label')), findsNothing);
+    expect(find.text('浏览本机缓存'), findsOneWidget);
+  });
+
   test('saved reconnect rejects a different body of the same model', () async {
     factory.cameraId = 'body-1';
     await runtime.connectFromQr(credential);

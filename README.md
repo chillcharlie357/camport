@@ -30,7 +30,9 @@ the first release.
 - The home screen reproduces the frozen v4 layout, colors, icon strokes, type
   weights, and 190 ms appearance animation in light/dark and portrait/landscape.
   Inter and Noto Sans SC are bundled so the typography does not depend on the
-  device's installed fonts.
+  device's installed fonts. A low-contrast `v<version>` label at the bottom
+  reads the installed package version; it stays at the bottom of the viewport
+  when content is short and follows the content when the page scrolls.
 - Manual address and port errors are corrected in place and reused by retry;
   non-LAN addresses and ports outside 1–65535 are rejected before any network
   work starts.

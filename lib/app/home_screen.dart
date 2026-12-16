@@ -14,9 +14,10 @@ import 'prototype_widgets.dart';
 const connectionCoverAsset = 'assets/connection-cover.jpg';
 
 class CameraHomeScreen extends StatefulWidget {
-  const CameraHomeScreen({required this.runtime, super.key});
+  const CameraHomeScreen({required this.runtime, this.appVersion, super.key});
 
   final AppRuntime runtime;
+  final String? appVersion;
 
   @override
   State<CameraHomeScreen> createState() => _CameraHomeScreenState();
@@ -427,31 +428,62 @@ class _CameraHomeScreenState extends State<CameraHomeScreen> {
                                         : _retryReconnect,
                                   )
                                 : null;
-                            return SingleChildScrollView(
-                              padding: EdgeInsets.fromLTRB(
-                                wide ? 26 : 16,
-                                0,
-                                wide ? 26 : 16,
-                                wide ? 12 : 10,
-                              ),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.stretch,
-                                children: [
-                                  ?banner,
-                                  TweenAnimationBuilder<double>(
-                                    key: ValueKey(connected),
-                                    tween: Tween(begin: 0.35, end: 1),
-                                    duration:
-                                        MediaQuery.disableAnimationsOf(context)
-                                        ? Duration.zero
-                                        : const Duration(milliseconds: 190),
-                                    curve: Curves.easeOut,
-                                    builder: (context, opacity, child) =>
-                                        Opacity(opacity: opacity, child: child),
-                                    child: content,
+                            final appVersion = widget.appVersion;
+                            return CustomScrollView(
+                              slivers: [
+                                SliverPadding(
+                                  padding: EdgeInsets.symmetric(
+                                    horizontal: wide ? 26 : 16,
                                   ),
-                                ],
-                              ),
+                                  sliver: SliverToBoxAdapter(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.stretch,
+                                      children: [
+                                        ?banner,
+                                        TweenAnimationBuilder<double>(
+                                          key: ValueKey(connected),
+                                          tween: Tween(begin: 0.35, end: 1),
+                                          duration:
+                                              MediaQuery.disableAnimationsOf(
+                                                context,
+                                              )
+                                              ? Duration.zero
+                                              : const Duration(
+                                                  milliseconds: 190,
+                                                ),
+                                          curve: Curves.easeOut,
+                                          builder: (context, opacity, child) =>
+                                              Opacity(
+                                                opacity: opacity,
+                                                child: child,
+                                              ),
+                                          child: content,
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                                SliverFillRemaining(
+                                  hasScrollBody: false,
+                                  child: Align(
+                                    alignment: Alignment.bottomCenter,
+                                    child: appVersion == null
+                                        ? SizedBox(height: wide ? 12 : 10)
+                                        : Padding(
+                                            padding: EdgeInsets.fromLTRB(
+                                              wide ? 26 : 16,
+                                              14,
+                                              wide ? 26 : 16,
+                                              wide ? 12 : 10,
+                                            ),
+                                            child: _HomeVersionLabel(
+                                              version: appVersion,
+                                            ),
+                                          ),
+                                  ),
+                                ),
+                              ],
                             );
                           },
                         ),
@@ -463,6 +495,37 @@ class _CameraHomeScreenState extends State<CameraHomeScreen> {
             );
           },
         ),
+      ),
+    );
+  }
+}
+
+class _HomeVersionLabel extends StatelessWidget {
+  const _HomeVersionLabel({required this.version});
+
+  final String version;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.prototype;
+    final normalized = version.trim();
+    if (normalized.isEmpty) return const SizedBox.shrink();
+    final label = RegExp(r'^[vV]').hasMatch(normalized)
+        ? 'v${normalized.substring(1)}'
+        : 'v$normalized';
+    return Text(
+      label,
+      key: const ValueKey('home-version-label'),
+      maxLines: 1,
+      overflow: TextOverflow.fade,
+      softWrap: false,
+      textAlign: TextAlign.center,
+      style: AppTypography.style(
+        fontSize: 10,
+        fontWeight: 400,
+        height: 1.2,
+        letterSpacing: 0.35,
+        color: palette.dim.withValues(alpha: palette.dark ? 0.42 : 0.55),
       ),
     );
   }

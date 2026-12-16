@@ -7,6 +7,7 @@ import io.flutter.embedding.engine.FlutterEngineCache
 class CameraTransferApplication : Application() {
     val transfers by lazy { TransferBackgroundBridge(this) }
     val sharedStorage by lazy { SharedStorageBridge(this) }
+    private val appInfo by lazy { AppInfoBridge(this) }
     private val credentials by lazy { CameraCredentialBridge(this) }
     private var engine: FlutterEngine? = null
 
@@ -19,6 +20,7 @@ class CameraTransferApplication : Application() {
             // Activity supplies the initial route/entrypoint and starts Dart.
             transfers.attachEngine(it)
             sharedStorage.attach(it)
+            appInfo.attach(it)
             credentials.attach(it)
             it.addEngineLifecycleListener(object : FlutterEngine.EngineLifecycleListener {
                 override fun onPreEngineRestart() {
@@ -38,6 +40,7 @@ class CameraTransferApplication : Application() {
         if (transfers.hasActivity) return
         transfers.detachEngine()
         sharedStorage.detach()
+        appInfo.detach()
         credentials.detach()
         FlutterEngineCache.getInstance().remove(ENGINE_ID)
         engine?.destroy()

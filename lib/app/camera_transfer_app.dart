@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../data/dev_log.dart';
+import '../platform/app_info.dart';
 import 'app_runtime.dart';
 import 'app_theme.dart';
 import 'home_screen.dart';
@@ -20,13 +21,26 @@ class CameraTransferApp extends StatefulWidget {
 
 class _CameraTransferAppState extends State<CameraTransferApp> {
   AppRuntime? _runtime;
+  String? _appVersion;
   Object? _error;
   bool _opening = false;
 
   @override
   void initState() {
     super.initState();
+    unawaited(_loadAppVersion());
     unawaited(_open());
+  }
+
+  Future<void> _loadAppVersion() async {
+    try {
+      final version = await const AppInfo().version();
+      if (mounted && _appVersion != version) {
+        setState(() => _appVersion = version);
+      }
+    } catch (_) {
+      return;
+    }
   }
 
   Future<void> _open() async {
@@ -88,7 +102,7 @@ class _CameraTransferAppState extends State<CameraTransferApp> {
           ? (context, child) => _DebugCornerBadge(child: child)
           : null,
       home: _runtime != null
-          ? CameraHomeScreen(runtime: _runtime!)
+          ? CameraHomeScreen(runtime: _runtime!, appVersion: _appVersion)
           : Scaffold(
               body: SafeArea(
                 child: Center(

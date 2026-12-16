@@ -28,6 +28,7 @@ const _scannerEvents = MethodChannel(
 const _scannerOrientation = MethodChannel(
   'dev.steenbakker.mobile_scanner/scanner/deviceOrientation',
 );
+const _appInfo = MethodChannel('camport/app_info');
 const _portrait = Size(390, 844);
 const _landscape = Size(844, 390);
 
@@ -112,6 +113,7 @@ void main() {
         addTearDown(tester.view.resetDevicePixelRatio);
         addTearDown(tester.platformDispatcher.clearPlatformBrightnessTestValue);
         _mockScannerPermission(tester);
+        _mockAppInfo(tester);
 
         final tempRoot = Directory.systemTemp.createTempSync('v4-visual-');
         final sharedRoot = Directory('/tmp/camport-v4-visual-data/$mode');
@@ -245,6 +247,16 @@ void _mockScannerPermission(WidgetTester tester) {
       messenger.setMockMethodCallHandler(channel, null);
     }
   });
+}
+
+void _mockAppInfo(WidgetTester tester) {
+  final messenger = tester.binding.defaultBinaryMessenger;
+  messenger.setMockMethodCallHandler(
+    _appInfo,
+    (call) async =>
+        call.method == 'version' ? '0.1.0' : throw MissingPluginException(),
+  );
+  addTearDown(() => messenger.setMockMethodCallHandler(_appInfo, null));
 }
 
 Future<void> _waitFor(WidgetTester tester, Finder target) async {

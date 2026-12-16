@@ -17,6 +17,26 @@ import UIKit
     if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "TransferBackgroundBridge") {
       TransferBackgroundBridge.register(with: registrar)
     }
+    if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "AppInfoBridge") {
+      AppInfoBridge.register(with: registrar)
+    }
+  }
+}
+
+/// Exposes the installed package version to the Flutter shell.
+private final class AppInfoBridge: NSObject, FlutterPlugin {
+  static func register(with registrar: FlutterPluginRegistrar) {
+    let channel = FlutterMethodChannel(
+      name: "camport/app_info", binaryMessenger: registrar.messenger())
+    registrar.addMethodCallDelegate(AppInfoBridge(), channel: channel)
+  }
+
+  func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
+    guard call.method == "version" else {
+      result(FlutterMethodNotImplemented)
+      return
+    }
+    result(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")
   }
 }
 
