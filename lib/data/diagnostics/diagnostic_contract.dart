@@ -273,6 +273,7 @@ abstract final class DiagnosticFieldNames {
     'response_count',
     'resize_ms',
     'retryable',
+    'retries',
     'reconnect',
     'reused',
     'scan_active',

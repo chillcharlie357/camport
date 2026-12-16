@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 
 import '../../app/app_runtime.dart';
 import '../../app/prototype_widgets.dart';
@@ -10,6 +11,7 @@ import '../../data/local/thumbnail_disk_cache.dart';
 import '../../domain/models/transfer_job.dart';
 import '../../domain/ports/camera_adapter.dart';
 import '../saved_photo.dart';
+import 'transfer_queue.dart';
 
 String _stateLabel(TransferJob job) {
   if (job.state == TransferState.completed &&
@@ -89,6 +91,68 @@ class _ImportQueueScreenState extends State<ImportQueueScreen> {
   AppRuntime get runtime => widget.runtime;
   String? _actionError;
   final _thumbnailNamespaces = <String, String>{};
+  TemporaryTransferSummary? _temporarySummary;
+  bool _loadingTemporarySummary = true;
+  bool _cleaningTemporaryFiles = false;
+  bool _temporaryRefreshInFlight = false;
+  bool _temporaryRefreshAgain = false;
+  Timer? _temporaryRefreshTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    runtime.queue.addListener(_queueChanged);
+    runtime.queue.ready.then(
+      (_) {
+        if (mounted) unawaited(_refreshTemporarySummary());
+      },
+      onError: (Object _) {
+        if (mounted) {
+          setState(() => _loadingTemporarySummary = false);
+        }
+      },
+    );
+  }
+
+  @override
+  void dispose() {
+    _temporaryRefreshTimer?.cancel();
+    runtime.queue.removeListener(_queueChanged);
+    super.dispose();
+  }
+
+  void _queueChanged() {
+    _temporaryRefreshTimer?.cancel();
+    _temporaryRefreshTimer = Timer(const Duration(milliseconds: 250), () {
+      if (mounted) unawaited(_refreshTemporarySummary());
+    });
+  }
+
+  Future<void> _refreshTemporarySummary() async {
+    if (!mounted) return;
+    if (_temporaryRefreshInFlight) {
+      _temporaryRefreshAgain = true;
+      return;
+    }
+    _temporaryRefreshInFlight = true;
+    try {
+      final summary = await runtime.queue.temporarySummary();
+      if (!mounted) return;
+      setState(() {
+        _temporarySummary = summary;
+        _loadingTemporarySummary = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _loadingTemporarySummary = false);
+    } finally {
+      _temporaryRefreshInFlight = false;
+      if (_temporaryRefreshAgain && mounted) {
+        _temporaryRefreshAgain = false;
+        unawaited(_refreshTemporarySummary());
+      }
+    }
+  }
 
   bool get _hasEligible =>
       runtime.queue.jobs.any((job) => job.state.isRunnable);
@@ -109,6 +173,7 @@ class _ImportQueueScreenState extends State<ImportQueueScreen> {
     setState(() => _actionError = null);
     try {
       await action();
+      unawaited(_refreshTemporarySummary());
     } catch (error) {
       if (!mounted) return;
       setState(() => _actionError = error.toString());
@@ -145,6 +210,65 @@ class _ImportQueueScreenState extends State<ImportQueueScreen> {
 
   Future<void> _reverify(TransferJob job) =>
       _run(() => runtime.queue.reverify(job.id));
+
+  Future<void> _confirmCleanupTemporaryFiles() async {
+    final summary = _temporarySummary;
+    if (_cleaningTemporaryFiles || summary == null || !summary.hasCleanable) {
+      return;
+    }
+    final count = summary.cleanableJobCount + summary.orphanFileCount;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('清理临时文件？'),
+        content: Text(
+          '将删除 $count 个可清理的临时文件（${_formatBytes(summary.cleanableBytes)}）。'
+          '清理后对应未完成的导入需要重新开始传输；相机中的原片和已导入的原片不会被删除。',
+        ),
+        actions: [
+          TextButton(
+            key: const Key('cancel-cleanup-temporary-files'),
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('返回'),
+          ),
+          FilledButton(
+            key: const Key('confirm-cleanup-temporary-files'),
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('确认清理'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    setState(() {
+      _actionError = null;
+      _cleaningTemporaryFiles = true;
+    });
+    try {
+      final result = await runtime.queue.cleanupTemporaryFiles(
+        scope: summary.cleanupScope,
+      );
+      if (!mounted) return;
+      if (result.hasFailures) {
+        setState(() => _actionError = result.errorMessage);
+      } else if (result.removedFiles > 0) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              '已清理 ${result.removedFiles} 个临时文件，释放 ${_formatBytes(result.freedBytes)}',
+            ),
+          ),
+        );
+      }
+      await _refreshTemporarySummary();
+    } catch (error) {
+      if (mounted) setState(() => _actionError = error.toString());
+    } finally {
+      if (mounted) {
+        setState(() => _cleaningTemporaryFiles = false);
+      }
+    }
+  }
 
   String? _thumbnailKey(TransferJob job) {
     final namespace = runtime.thumbnailNamespace;
@@ -201,6 +325,15 @@ class _ImportQueueScreenState extends State<ImportQueueScreen> {
         final palette = context.prototype;
         final actionError = _actionError ?? runtime.error?.toString();
         final recoveryWarning = runtime.queue.recoveryWarning;
+        final temporaryWarning = runtime.queue.temporaryCleanupWarning;
+        final temporarySummary = _temporarySummary;
+        final hasUnfinishedJob = jobs.any(
+          (job) => job.state != TransferState.completed,
+        );
+        final showTemporaryCard =
+            (temporarySummary?.hasFiles ?? false) ||
+            temporaryWarning != null ||
+            (temporarySummary == null && hasUnfinishedJob);
         final empty =
             jobs.isEmpty && actionError == null && recoveryWarning == null;
         final landscape =
@@ -223,6 +356,7 @@ class _ImportQueueScreenState extends State<ImportQueueScreen> {
           body: SafeArea(
             top: false,
             child: ListView.builder(
+              scrollCacheExtent: const ScrollCacheExtent.pixels(1200),
               padding: EdgeInsets.fromLTRB(
                 inset,
                 0,
@@ -232,12 +366,46 @@ class _ImportQueueScreenState extends State<ImportQueueScreen> {
               itemCount: jobs.length + 1,
               itemBuilder: (context, index) {
                 if (index == 0) {
-                  if (empty) return _EmptyState(connected: runtime.connected);
                   return Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
+                      if (runtime.cameraNetworkNotice case final notice?)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 12),
+                          child: PrototypeCard(
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Icon(
+                                  Icons.wifi_off,
+                                  size: 18,
+                                  color: palette.dim,
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    notice,
+                                    style: TextStyle(
+                                      color: palette.foreground,
+                                      fontSize: 13,
+                                      height: 1.45,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
                       if (jobs.isNotEmpty)
                         _QueueSummary(jobs: jobs, connected: runtime.connected),
+                      if (showTemporaryCard)
+                        _TemporaryFilesCard(
+                          summary: temporarySummary,
+                          loading: _loadingTemporarySummary,
+                          cleaning: _cleaningTemporaryFiles,
+                          warning: temporaryWarning,
+                          onCleanup: _confirmCleanupTemporaryFiles,
+                        ),
                       if (!runtime.connected && !running && _hasEligible)
                         Padding(
                           padding: const EdgeInsets.only(bottom: 14),
@@ -270,6 +438,7 @@ class _ImportQueueScreenState extends State<ImportQueueScreen> {
                             ],
                           ),
                         ),
+                      if (empty) _EmptyState(connected: runtime.connected),
                     ],
                   );
                 }
@@ -413,6 +582,141 @@ class _QueueSummary extends StatelessWidget {
             key: const Key('queue-summary-detail'),
             style: TextStyle(color: palette.dim, fontSize: 12, height: 1.55),
           ),
+        ],
+      ),
+    );
+  }
+}
+
+class _TemporaryFilesCard extends StatelessWidget {
+  const _TemporaryFilesCard({
+    required this.summary,
+    required this.loading,
+    required this.cleaning,
+    required this.warning,
+    required this.onCleanup,
+  });
+
+  final TemporaryTransferSummary? summary;
+  final bool loading;
+  final bool cleaning;
+  final String? warning;
+  final VoidCallback onCleanup;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.prototype;
+    final value = summary;
+    return PrototypeCard(
+      key: const Key('temporary-files-card'),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  '临时传输文件',
+                  style: TextStyle(
+                    color: palette.foreground,
+                    fontSize: 14,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              if (loading)
+                Text(
+                  '统计中…',
+                  style: TextStyle(color: palette.dim, fontSize: 11),
+                ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          if (value == null && loading)
+            Text(
+              '正在统计占用…',
+              key: const Key('temporary-summary-loading'),
+              style: TextStyle(color: palette.dim, fontSize: 12, height: 1.55),
+            )
+          else if (value == null)
+            Text(
+              '暂时无法读取临时文件占用',
+              key: const Key('temporary-summary-unavailable'),
+              style: TextStyle(color: palette.dim, fontSize: 12, height: 1.55),
+            )
+          else ...[
+            Wrap(
+              spacing: 12,
+              runSpacing: 4,
+              children: [
+                Text(
+                  '共占用 ${_formatBytes(value.totalBytes)}',
+                  key: const Key('temporary-summary-total'),
+                  style: TextStyle(
+                    color: palette.foreground,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                Text(
+                  value.hasCleanable
+                      ? '可清理 ${_formatBytes(value.cleanableBytes)}'
+                      : '当前没有可清理的临时文件',
+                  key: const Key('temporary-summary-cleanable'),
+                  style: TextStyle(
+                    color: value.hasCleanable ? palette.accent : palette.dim,
+                    fontSize: 12,
+                  ),
+                ),
+              ],
+            ),
+            if (value.protectedBytes > 0) ...[
+              const SizedBox(height: 4),
+              Text(
+                '受保护占用 ${_formatBytes(value.protectedBytes)}',
+                key: const Key('temporary-summary-protected'),
+                style: TextStyle(
+                  color: palette.dim,
+                  fontSize: 12,
+                  height: 1.55,
+                ),
+              ),
+            ],
+            if (value.orphanFileCount > 0) ...[
+              const SizedBox(height: 4),
+              Text(
+                '含 ${value.orphanFileCount} 个孤立临时文件（${_formatBytes(value.orphanBytes)}）',
+                key: const Key('temporary-summary-orphans'),
+                style: TextStyle(
+                  color: palette.dim,
+                  fontSize: 12,
+                  height: 1.55,
+                ),
+              ),
+            ],
+          ],
+          if (warning != null) ...[
+            const SizedBox(height: 6),
+            Text(
+              warning!,
+              key: const Key('temporary-cleanup-warning'),
+              style: TextStyle(color: palette.danger, fontSize: 12),
+            ),
+          ],
+          if (value != null && value.hasCleanable) ...[
+            const SizedBox(height: 6),
+            Text(
+              '清理后对应未完成的导入需要重新开始传输。相机与已导入原片不会被删除。',
+              style: TextStyle(color: palette.dim, fontSize: 12, height: 1.55),
+            ),
+            const SizedBox(height: 4),
+            _TransferAction(
+              key: const Key('cleanup-temporary-files'),
+              label: cleaning ? '正在清理…' : '清理临时文件',
+              onPressed: cleaning ? null : onCleanup,
+              color: palette.accent,
+            ),
+          ],
         ],
       ),
     );
@@ -774,7 +1078,7 @@ class _TransferAction extends StatelessWidget {
   });
 
   final String label;
-  final VoidCallback onPressed;
+  final VoidCallback? onPressed;
   final Color color;
   final Color? background;
 

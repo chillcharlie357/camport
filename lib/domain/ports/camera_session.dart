@@ -24,6 +24,17 @@ final class CameraWifiUnavailableException implements Exception {
   String toString() => message;
 }
 
+/// The camera Wi-Fi cannot be joined automatically on this platform (for
+/// example WEP networks on Android). The user must re-scan or join manually.
+final class CameraWifiUnsupportedException implements Exception {
+  const CameraWifiUnsupportedException(this.message);
+
+  final String message;
+
+  @override
+  String toString() => message;
+}
+
 /// The saved camera has no usable Wi-Fi credential, so CamPort cannot request
 /// its network. The user must re-scan the QR code or connect manually.
 final class CameraCredentialUnavailableException implements Exception {
@@ -56,4 +67,11 @@ abstract interface class CameraSession implements CameraAdapter {
   Future<CameraFile> describeFile(String fileId);
   void expectFile(String fileId, {String? sourceVersion, int? byteLength});
   Future<void> close();
+}
+
+/// Optional capability for sessions that can report an unintentional loss of
+/// their underlying camera connection (for example camera sleep). Intentional
+/// [CameraSession.close] calls must never invoke the handler.
+abstract interface class CameraSessionLossListener {
+  void setSessionLossHandler(void Function(Object error)? handler);
 }

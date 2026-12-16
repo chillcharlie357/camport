@@ -7,11 +7,13 @@ final class CameraWifiCredential {
     required this.ssid,
     required this.password,
     required this.security,
+    this.hidden = false,
   });
 
   final String ssid;
   final String password;
   final String security;
+  final bool hidden;
 
   bool get isOpen => security == 'nopass';
 }
@@ -72,6 +74,7 @@ final class CameraQrDecoder {
     String? ssid;
     String? password;
     var security = 'nopass';
+    var hidden = false;
     for (final part in _splitWifiFields(text.substring(5))) {
       if (part.length < 2) continue;
       final key = part[0];
@@ -84,8 +87,8 @@ final class CameraQrDecoder {
         case 'P':
           password = value;
         case 'H':
-          // Hidden-network flag is not needed for camera DIRECT networks.
-          break;
+          final normalized = value.trim().toLowerCase();
+          hidden = normalized == 'true' || normalized == '1';
       }
     }
     if (ssid == null || ssid.isEmpty) return null;
@@ -96,6 +99,7 @@ final class CameraQrDecoder {
       ssid: ssid,
       password: password ?? '',
       security: security,
+      hidden: hidden,
     );
   }
 

@@ -68,6 +68,8 @@ final class TransferJob {
     this.photoIdentity,
     this.checksum,
     this.temporaryPath,
+    this.lastActivityAt,
+    this.unverifiedPartial = false,
   });
 
   final String id;
@@ -102,6 +104,11 @@ final class TransferJob {
   final String? photoIdentity;
   final String? checksum;
   final String? temporaryPath;
+  final DateTime? lastActivityAt;
+
+  /// A complete `.part` was observed before its bytes could be checksummed.
+  /// It must not be treated like a disposable stale partial after a restart.
+  final bool unverifiedPartial;
 
   /// Compatibility with queue-v1 snapshots written before publication states.
   bool get commitPending => publishState == PublishState.publishing;
@@ -114,11 +121,15 @@ final class TransferJob {
     String? mediaStoreUri,
     bool clearMediaStoreUri = false,
     PublicationStatus? verification,
+    bool clearVerification = false,
     PublishState? publishState,
     String? fileName,
     String? checksum,
     bool clearChecksum = false,
     String? temporaryPath,
+    bool clearTemporaryPath = false,
+    DateTime? lastActivityAt,
+    bool? unverifiedPartial,
     String? lastError,
     bool clearError = false,
   }) => TransferJob(
@@ -129,7 +140,7 @@ final class TransferJob {
     mediaStoreUri: clearMediaStoreUri
         ? null
         : mediaStoreUri ?? this.mediaStoreUri,
-    verification: state == TransferState.queued
+    verification: clearVerification || state == TransferState.queued
         ? null
         : verification ?? this.verification,
     targetKind: targetKind,
@@ -146,7 +157,11 @@ final class TransferJob {
     sourceDirectory: sourceDirectory,
     photoIdentity: photoIdentity,
     checksum: clearChecksum ? null : checksum ?? this.checksum,
-    temporaryPath: temporaryPath ?? this.temporaryPath,
+    temporaryPath: clearTemporaryPath
+        ? null
+        : temporaryPath ?? this.temporaryPath,
+    lastActivityAt: lastActivityAt ?? this.lastActivityAt,
+    unverifiedPartial: unverifiedPartial ?? this.unverifiedPartial,
     lastError: clearError ? null : lastError ?? this.lastError,
   );
 
@@ -173,6 +188,8 @@ final class TransferJob {
     'photoIdentity': photoIdentity,
     'checksum': checksum,
     'temporaryPath': temporaryPath,
+    'lastActivityAt': lastActivityAt?.toUtc().millisecondsSinceEpoch,
+    if (unverifiedPartial) 'unverifiedPartial': true,
     'commitPending': commitPending,
   };
 
@@ -212,6 +229,13 @@ final class TransferJob {
           : DateTime.parse(json['sourceCapturedAt'] as String),
       checksum: json['checksum'] as String?,
       temporaryPath: json['temporaryPath'] as String?,
+      lastActivityAt: json['lastActivityAt'] == null
+          ? null
+          : DateTime.fromMillisecondsSinceEpoch(
+              (json['lastActivityAt'] as num).toInt(),
+              isUtc: true,
+            ),
+      unverifiedPartial: json['unverifiedPartial'] == true,
     );
     if (result.photoIdentity != null) {
       if (result.photoIdentity!.length > 4096) {
@@ -267,7 +291,12 @@ final class TransferJob {
         (result.sourceDirectory != null &&
             result.sourceDirectory!.length > 2048) ||
         (result.checksum != null &&
-            !RegExp(r'^[a-f0-9]{64}$').hasMatch(result.checksum!))) {
+            !RegExp(r'^[a-f0-9]{64}$').hasMatch(result.checksum!)) ||
+        (result.lastActivityAt != null &&
+            result.lastActivityAt!.millisecondsSinceEpoch < 0) ||
+        (result.unverifiedPartial &&
+            (result.publishState != PublishState.pending ||
+                result.checksum != null))) {
       throw const FormatException('Invalid transfer job');
     }
     return result;

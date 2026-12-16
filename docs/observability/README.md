@@ -69,14 +69,21 @@ CAMPORT_EVENT {"v":1,"seq":12,"ts":"2026-12-13T13:00:00.000Z","level":"info","ev
 完整事件目录见 [`log-schema.json`](log-schema.json)。主要分组：
 
 - `app.*`：应用启动和关闭清理。
-- `network.*`、`discovery.*`：Wi-Fi 路由、SSDP、设备描述读取。
-- `connection.*`、`credential.*`：连接尝试、保存相机重连、凭据保存。
+- `network.*`、`discovery.*`：Wi-Fi 加入/进程路由准备与释放、SSDP、设备描述读取。
+- `connection.*`、`credential.*`：连接尝试、保存相机重连、自动重连耗尽、凭据保存。
 - `session.*`：PTP/IP 传输、会话、存储和设备信息。
 - `ptp.*`：命令开始、完成、失败和存储列表。
 - `metadata.*`：EXIF 头读取、方向、批量解析和文件版本变化检测。`metadata.file.version_changed` 只记录 `reason` 和 `changed_fields` 字段名，不记录文件名或目录值。
 - `gallery.*`：扫描开始、首图、首个日期、分页、完成和中断。
 - `thumbnail.*`、`preview.*`：缩略图、RAW 内嵌预览和回退。
 - `import.*`：批次、队列恢复、任务生命周期和重试。
+
+### 相机网络与自动重连字段
+
+- `network.joined` / `network.prepared` 记录 `connected` 与脱敏后的 `host`；失败事件带 `reason`（例如 `timeout`、`unavailable`、`network_lost`、`route_mismatch`、`wepUnsupported`、`bind_failed`、`cancelled`）。
+- `network.prepare.failed` 的 `reason` 可为 `timeout`、`disconnected` 等；`network.route_mismatch` 记录 `expected_host` 与 `actual_host`（只保留网段形式）；`network.release.failed` 记录释放失败阶段。
+- 进程路由的 `routeMode`（`parallel` / `cellular` / `other` / `fallback`）、`originalWifiRetained`、`internetAvailable`、`localOnlyConcurrency` 与 `fallback` 是原生返回给 Dart、用于界面提示与运行时状态的值，不写入新的独立事件；自动重连耗尽或终止失败（身份不匹配、凭据缺失、WEP 等）时通过 `connection.failed` 的 `fields.source=auto_reconnect` 与 `fields.retries` 记录已自动重试次数（`stage=auto_reconnect`）。回前台触发的立即重试同样计入 `retries`。
+- 临时文件清理没有新增独立诊断事件；清理结果通过队列 API 返回值和界面状态展示，`import.*` 仍覆盖任务生命周期与重试。
 
 ## 性能分段
 

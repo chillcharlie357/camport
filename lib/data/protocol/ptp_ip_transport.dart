@@ -56,7 +56,15 @@ class PtpIpTransport {
   final Duration? keepAliveInterval;
   final int maxPacketBytes;
   _Link? _link;
+  void Function(Object error)? _lossHandler;
+
   bool get connected => _link?.initialized == true && !_link!.closed;
+
+  /// Observes unintentional link loss after a connection finished handshaking.
+  /// Initial connect failures and explicit [close] never invoke [handler].
+  void setLossHandler(void Function(Object error)? handler) {
+    _lossHandler = handler;
+  }
 
   Future<void> connect({
     required String host,
@@ -76,7 +84,10 @@ class PtpIpTransport {
     if (_link != null && !_link!.closed) {
       throw StateError('Already connecting/connected');
     }
-    final c = _Link(timeout);
+    late final _Link c;
+    c = _Link(timeout, (error) {
+      if (identical(_link, c)) _lossHandler?.call(error);
+    });
     _link = c;
     try {
       assert(
@@ -422,7 +433,11 @@ class PtpIpTransport {
   }
 
   Future<void> close() async {
-    _link?.fail(StateError('PTP/IP closed'), StackTrace.current);
+    _link?.fail(
+      StateError('PTP/IP closed'),
+      StackTrace.current,
+      suppressLoss: true,
+    );
   }
 }
 
@@ -445,12 +460,14 @@ class _Header {
 }
 
 class _Link {
-  _Link(this.timeout);
+  _Link(this.timeout, this.onLoss);
   final Duration timeout;
+  final void Function(Object error) onLoss;
   _Wire? command;
   _Wire? event;
   bool initialized = false;
   bool closed = false;
+  bool lossReported = false;
   Object? failure;
   StackTrace? failureStack;
   // Remove cancellation hooks after each read/flush; attaching then() to one
@@ -519,8 +536,10 @@ class _Link {
     }
   }
 
-  void fail(Object error, StackTrace stack) {
+  void fail(Object error, StackTrace stack, {bool suppressLoss = false}) {
     if (closed) return;
+    final report = initialized && !suppressLoss && !lossReported;
+    if (report) lossReported = true;
     failure = error;
     failureStack = stack;
     closed = true;
@@ -532,6 +551,7 @@ class _Link {
     }
     command?.dispose();
     event?.dispose();
+    if (report) onLoss(error);
   }
 }
 

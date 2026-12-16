@@ -50,6 +50,12 @@ void main() {
     if (await temporary.exists()) await temporary.delete(recursive: true);
   });
 
+  test('defaults to a 64 MiB disk budget', () {
+    final cache = ThumbnailDiskCache(directory: directory, now: () => time);
+    addTearDown(cache.close);
+    expect(cache.maxBytes, 64 * 1024 * 1024);
+  });
+
   test('writes owned bytes and reopens persistent entries', () async {
     final cache = create();
     final input = bytes(7);

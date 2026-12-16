@@ -1,0 +1,24 @@
+# CamPort v5 Delivery Plan
+
+**Goal:** Ship process-scoped camera Wi-Fi routing, foreground auto-reconnect after camera sleep, bounded local storage, and universal plus ABI-split Android APK releases.
+
+**Architecture:** Native `TransferNetwork` joins the camera AP through `WifiNetworkSpecifier` and binds only the CamPort process with `bindProcessToNetwork`; a single ownership state machine (`CameraRoutePolicy`) releases the route when no foreground camera page, explicit preparation, or foreground-service transfer needs it. Dart `AppRuntime` owns credential-based foreground auto-reconnect with generation tokens, bounded budgets in the thumbnail/metadata stores, 7-day `.part` retention with protected cleanup, and release tooling that publishes four same-signer APKs.
+
+**Tech Stack:** Flutter 3.47.5, Kotlin/Android ConnectivityManager, Dart tests, Python standard library, GitHub Actions.
+
+## Tickets
+
+- [x] **T01 (#74) — Process-scoped camera route.** `CameraRoutePolicy.kt` + `TransferNetwork.kt` two-stage join/bind, identity checks, 45 s join timeout, WEP rejection, `routeMode`/`originalWifiRetained`/`internetAvailable`/`localOnlyConcurrency`/`fallback` fields, generation-token release, foreground-page/service ownership and background transfer retention. Fallback uses the same `WifiNetworkSpecifier` + process-binding flow and only reports `routeMode=fallback` with the explicit offline notice; no separate legacy connection branch. Automated Dart and mock coverage for route acquisition/release, fallback notice, and lifecycle races. Physical device behavior remains in T06.
+- [x] **T02 (#75) — Camera-sleep auto-reconnect.** `CameraSessionLossListener` on `PtpIpTransport`/`SonyPtpCameraAdapter`; `AppRuntime` reconnect loop with immediate post-loss attempt, injectable 2-minute interval, up to 3 automatic retries, immediate foreground retry without resetting the retry count, credential join + discovery + PTP `expectedIdentity` verification, generation-token cancellation, offline snapshot retention, and manual retry/scan UI. Only manual retry, a new connection, or a successful reconnect resets the count. WEP and unverified manual records do not auto-join Wi-Fi.
+- [x] **T03 (#77) — Bounded thumbnail and metadata storage.** Thumbnail disk cache 64 MiB default (2 MiB entry, 7-day age); metadata snapshot store 128 MiB total / 64 MiB per camera with mtime-based cross-instance LRU, managed-file-only accounting, corruption/oversize cleanup, and unknown-file protection.
+- [x] **T04 (#76) — Temporary transfer retention and cleanup.** Queue schema `lastActivityAt` (UTC ms) with `.part` mtime fallback; 7-day automatic cleanup of paused/failed/cancelled pending-publish owned `.part` files runs only when the queue loads/app starts; manual confirmed cleanup covers the same protected-state matrix outside protected jobs and orphan CamPort `.part` files regardless of age; summary UI; retries recreate `.part`; published originals untouched. No SQLite introduced.
+- [x] **T05 (#78) — Universal and ABI-split releases.** `.github/workflows/build.yml` builds universal and `armeabi-v7a`/`arm64-v8a`/`x86_64` APKs, checks ABI layout and identical signer digest; `tool/release.py` enforces the exact four-APK asset set, writes `BUILD-INFO.json` and `SHA256SUMS.txt`, and validates uploaded and published asset names, sizes and SHA-256 digests against local files before publication; `tool/check_release_apk.py` accepts multiple APKs/directories/globs.
+- [ ] **T06 (#79) — Regression and device acceptance.** Local automation, final debug build, and local release-build checks are complete; GitHub Actions execution and GitHub Release publication are tracked in T06 after the `android-v0.1.9` tag; Android + first-generation ZV-E10 device acceptance remains pending. See [V5 acceptance](../wiki/V5-Acceptance.md) for evidence and the remaining device matrix.
+
+## Verification Snapshot
+
+- `scripts/check.sh`: Dart format unchanged (`135 files, 0 changed`), Flutter analyze clean, Flutter tests `+765 ~4`, Python tests `Ran 69 tests ... OK` (`output/logs/check-20261216-205529-96406.log`).
+- Mock full flow: `output/logs/v5-flow.log` (`+1: All tests passed!`, includes `network.*`, `import.*`, and `network.released`).
+- Final Kotlin change verified by Android debug build: `tool/flutterw --no-version-check build apk --debug` (`output/logs/v5-final-debug-build.log`, `✓ Built build/app/outputs/flutter-apk/app-debug.apk`).
+- Local release builds (temporary local keystore, not the project release key): universal 76.6 MB, `arm64-v8a` 28.4 MB, `armeabi-v7a` 24.4 MB, `x86_64` 31.0 MB; all four passed `check_release_apk.py --abi-layout` and `apksigner verify` with matching signer digests (`output/logs/v5-release-build.log`).
+- Pending: GitHub Actions run and GitHub Release publication for `android-v0.1.9`; physical-device v5 acceptance remains unverified.

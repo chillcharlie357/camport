@@ -27,8 +27,15 @@ class ScreenBackground extends TransferBackground {
   int preparations = 0;
   int settingsOpened = 0;
   int starts = 0;
+  final routeChanges = <bool>[];
   final disposed = Completer<void>();
   Completer<Map<String, Object?>>? pendingNetwork;
+
+  @override
+  Future<Map<String, Object?>?> setCameraRouteActive(bool active) async {
+    routeChanges.add(active);
+    return null;
+  }
 
   @override
   Future<Map<String, Object?>> prepareNetwork() async {
@@ -156,6 +163,29 @@ void main() {
       expect(predicate(), isTrue);
     });
     await tester.pump();
+  }
+
+  Future<void> waitForWidget(
+    WidgetTester tester,
+    bool Function() predicate,
+  ) async {
+    for (var i = 0; i < 200 && !predicate(); i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 5)),
+      );
+      await tester.pump();
+    }
+    expect(predicate(), isTrue);
+  }
+
+  // Queue writes initiated from widget callbacks chain futures in the test's
+  // fake-async zone. Close and drain within that zone before tearDown awaits
+  // the runtime from the real async zone.
+  Future<void> closeRuntime(WidgetTester tester) async {
+    var closed = false;
+    unawaited(runtime.close().whenComplete(() => closed = true));
+    await waitForWidget(tester, () => closed);
+    await tester.pumpWidget(const SizedBox());
   }
 
   testWidgets(
@@ -297,6 +327,253 @@ void main() {
     );
     expect(background.starts, 1);
   });
+
+  testWidgets(
+    'queue summarizes temporary files and confirms cleanup before deleting',
+    (tester) async {
+      await addJob(tester);
+      await tester.runAsync(() => runtime.resumeTransfers());
+      await tester.pump();
+      await waitFor(
+        tester,
+        () => runtime.queue.jobs.single.bytesTransferred == 16,
+      );
+      final job = runtime.queue.jobs.single;
+      await tester.runAsync(() => runtime.queue.cancel(job.id));
+      await waitFor(
+        tester,
+        () => runtime.queue.jobs.single.state == TransferState.cancelled,
+      );
+      final partial = File(job.temporaryPath!);
+      expect(await tester.runAsync(partial.exists), isTrue);
+
+      await tester.pumpWidget(
+        MaterialApp(home: ImportQueueScreen(runtime: runtime)),
+      );
+      await waitForWidget(
+        tester,
+        () => find
+            .byKey(const Key('temporary-summary-total'))
+            .evaluate()
+            .isNotEmpty,
+      );
+      expect(find.byKey(const Key('temporary-files-card')), findsOneWidget);
+      expect(
+        tester
+            .widget<Text>(find.byKey(const Key('temporary-summary-total')))
+            .data,
+        '共占用 16 B',
+      );
+      expect(
+        tester
+            .widget<Text>(find.byKey(const Key('temporary-summary-cleanable')))
+            .data,
+        '可清理 16 B',
+      );
+
+      await tester.tap(find.byKey(const Key('cleanup-temporary-files')));
+      await tester.pumpAndSettle();
+      expect(find.text('清理临时文件？'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.textContaining('需要重新开始传输'),
+        ),
+        findsOneWidget,
+      );
+      await tester.tap(find.byKey(const Key('cancel-cleanup-temporary-files')));
+      await tester.pumpAndSettle();
+      expect(await tester.runAsync(partial.exists), isTrue);
+      expect(runtime.queue.jobs.single.temporaryPath, job.temporaryPath);
+
+      await tester.tap(find.byKey(const Key('cleanup-temporary-files')));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const Key('confirm-cleanup-temporary-files')),
+      );
+      await tester.pump();
+      await waitForWidget(
+        tester,
+        () =>
+            runtime.queue.jobs.single.temporaryPath == null &&
+            find.byKey(const Key('temporary-files-card')).evaluate().isEmpty,
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('已清理 1 个临时文件，释放 16 B'), findsOneWidget);
+      expect(find.byKey(const Key('temporary-files-card')), findsNothing);
+      final cleaned = runtime.queue.jobs.single;
+      expect(cleaned.state, TransferState.cancelled);
+      expect(cleaned.temporaryPath, isNull);
+      expect(cleaned.bytesTransferred, 0);
+      expect(cleaned.lastError, contains('临时文件已清理'));
+      await closeRuntime(tester);
+    },
+  );
+
+  testWidgets(
+    'queue cleanup surfaces deletion failure and can retry successfully',
+    (tester) async {
+      if (Platform.isWindows) return;
+      await addJob(tester);
+      await tester.runAsync(() => runtime.resumeTransfers());
+      await tester.pump();
+      await waitFor(
+        tester,
+        () => runtime.queue.jobs.single.bytesTransferred == 16,
+      );
+      final job = runtime.queue.jobs.single;
+      await tester.runAsync(() => runtime.queue.cancel(job.id));
+      await waitFor(
+        tester,
+        () => runtime.queue.jobs.single.state == TransferState.cancelled,
+      );
+      final partial = File(job.temporaryPath!);
+      await tester.pumpWidget(
+        MaterialApp(home: ImportQueueScreen(runtime: runtime)),
+      );
+      await waitForWidget(
+        tester,
+        () => find
+            .byKey(const Key('cleanup-temporary-files'))
+            .evaluate()
+            .isNotEmpty,
+      );
+      final directory = partial.parent.path;
+      Process.runSync('chmod', ['555', directory]);
+      addTearDown(() => Process.runSync('chmod', ['755', directory]));
+
+      await tester.tap(find.byKey(const Key('cleanup-temporary-files')));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const Key('confirm-cleanup-temporary-files')),
+      );
+      await tester.pump();
+      await waitForWidget(
+        tester,
+        () =>
+            runtime.queue.temporaryCleanupWarning != null &&
+            find
+                .byKey(const Key('temporary-cleanup-warning'))
+                .evaluate()
+                .isNotEmpty &&
+            find.text('清理临时文件').evaluate().isNotEmpty,
+      );
+      await tester.pump();
+      expect(find.textContaining('无法清理'), findsWidgets);
+      expect(await tester.runAsync(partial.exists), isTrue);
+      expect(runtime.queue.jobs.single.temporaryPath, job.temporaryPath);
+
+      Process.runSync('chmod', ['755', directory]);
+      final cleanupButton = find.byKey(const Key('cleanup-temporary-files'));
+      await tester.ensureVisible(cleanupButton);
+      await tester.pumpAndSettle();
+      await tester.tap(cleanupButton);
+      await tester.pumpAndSettle();
+      expect(find.text('清理临时文件？'), findsOneWidget);
+      await tester.tap(
+        find.byKey(const Key('confirm-cleanup-temporary-files')),
+      );
+      await tester.pump();
+      await waitForWidget(
+        tester,
+        () =>
+            runtime.queue.jobs.single.temporaryPath == null &&
+            runtime.queue.temporaryCleanupWarning == null,
+      );
+      await tester.pump();
+      expect(runtime.queue.temporaryCleanupWarning, isNull);
+      expect(runtime.queue.jobs.single.temporaryPath, isNull);
+      await closeRuntime(tester);
+    },
+  );
+
+  testWidgets(
+    'cleanup confirmation never widens to partials made cleanable afterwards',
+    (tester) async {
+      await addJob(tester);
+      await tester.runAsync(() => runtime.resumeTransfers());
+      await tester.pump();
+      await waitFor(
+        tester,
+        () => runtime.queue.jobs.single.bytesTransferred == 16,
+      );
+      final first = runtime.queue.jobs.single;
+      await tester.runAsync(() => runtime.queue.cancel(first.id));
+      await waitFor(
+        tester,
+        () => runtime.queue.jobs.single.state == TransferState.cancelled,
+      );
+      final firstPartial = File(first.temporaryPath!);
+      await tester.pumpWidget(
+        MaterialApp(home: ImportQueueScreen(runtime: runtime)),
+      );
+      await waitForWidget(
+        tester,
+        () => find
+            .byKey(const Key('cleanup-temporary-files'))
+            .evaluate()
+            .isNotEmpty,
+      );
+      await tester.tap(find.byKey(const Key('cleanup-temporary-files')));
+      await tester.pumpAndSettle();
+      expect(
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.textContaining('1 个'),
+        ),
+        findsOneWidget,
+      );
+
+      const secondFile = CameraFile(
+        id: '1:3',
+        name: 'DSC_0002.ARW',
+        extension: 'ARW',
+        format: CameraFileFormat.raw,
+        byteLength: 64,
+        thumbnailKey: 'source-v2',
+      );
+      await tester.runAsync(
+        () => runtime.queue.add(
+          cameraId: 'camera-1',
+          files: [secondFile],
+          destination: runtime.importDirectory,
+        ),
+      );
+      await tester.runAsync(() => runtime.resumeTransfers());
+      await tester.pump();
+      await waitFor(
+        tester,
+        () => runtime.queue.jobs.last.bytesTransferred == 16,
+      );
+      final second = runtime.queue.jobs.last;
+      await tester.runAsync(() => runtime.queue.cancel(second.id));
+      await waitFor(
+        tester,
+        () => runtime.queue.jobs.last.state == TransferState.cancelled,
+      );
+      final secondPartial = File(second.temporaryPath!);
+      expect(await tester.runAsync(secondPartial.exists), isTrue);
+
+      await tester.tap(
+        find.byKey(const Key('confirm-cleanup-temporary-files')),
+      );
+      await tester.pump();
+      await waitForWidget(
+        tester,
+        () => runtime.queue.jobs.first.temporaryPath == null,
+      );
+      expect(await tester.runAsync(firstPartial.exists), isFalse);
+      expect(await tester.runAsync(secondPartial.exists), isTrue);
+      expect(runtime.queue.jobs.last.temporaryPath, second.temporaryPath);
+      final remaining = await tester.runAsync(
+        () => runtime.queue.temporarySummary(),
+      );
+      expect(remaining!.cleanableJobCount, 1);
+      expect(remaining.cleanableBytes, 16);
+      await closeRuntime(tester);
+    },
+  );
 
   testWidgets(
     'failed job retry performs a real local copy and exposes local checksum',

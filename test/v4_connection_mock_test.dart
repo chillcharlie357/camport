@@ -106,6 +106,9 @@ class _MockBackground extends TransferBackground {
   int starts = 0;
 
   @override
+  Future<Map<String, Object?>?> setCameraRouteActive(bool active) async => null;
+
+  @override
   Future<Map<String, Object?>> joinCameraWifi({
     required String ssid,
     required String password,

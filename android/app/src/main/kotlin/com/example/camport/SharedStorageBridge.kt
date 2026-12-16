@@ -11,7 +11,6 @@ import android.provider.MediaStore
 import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
-import android.util.Log
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
@@ -97,7 +96,6 @@ class SharedStorageBridge(private val context: Context) : MethodChannel.MethodCa
             values.clear()
             values.put(MediaStore.MediaColumns.IS_PENDING, 0)
             check(resolver.update(uri, values, null, null) == 1) { "MediaStore publish failed" }
-            Log.i("SharedStorage", "Published $displayName size=$size relative=$relativePath")
             result.success(mapOf("published" to true, "size" to size, "uri" to uri.toString()))
         } catch (error: Exception) {
             resolver.delete(uri, null, null)

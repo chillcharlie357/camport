@@ -24,6 +24,20 @@ class CameraHomeScreen extends StatefulWidget {
 
 class _CameraHomeScreenState extends State<CameraHomeScreen> {
   AppRuntime get runtime => widget.runtime;
+  bool _retryingReconnect = false;
+
+  Future<void> _retryReconnect() async {
+    if (_retryingReconnect) return;
+    _retryingReconnect = true;
+    try {
+      await runtime.retryReconnect();
+      if (mounted && runtime.connected) _openGallery();
+    } catch (error) {
+      _tell(error.toString());
+    } finally {
+      _retryingReconnect = false;
+    }
+  }
 
   void _openConnection({
     bool scan = false,
@@ -395,6 +409,24 @@ class _CameraHomeScreenState extends State<CameraHomeScreen> {
                                       otherSection,
                                     ],
                                   );
+                            final notice = runtime.cameraNetworkNotice;
+                            final reconnecting =
+                                runtime.autoReconnectPending &&
+                                !runtime.autoReconnectExhausted;
+                            final reconnectFailed =
+                                runtime.autoReconnectExhausted;
+                            final banner = notice != null
+                                ? _HomeNetworkNotice(message: notice)
+                                : reconnecting || reconnectFailed
+                                ? _HomeReconnectNotice(
+                                    inFlight: runtime.autoReconnectInFlight,
+                                    exhausted: reconnectFailed,
+                                    error: runtime.autoReconnectError,
+                                    onRetry: _retryingReconnect
+                                        ? null
+                                        : _retryReconnect,
+                                  )
+                                : null;
                             return SingleChildScrollView(
                               padding: EdgeInsets.fromLTRB(
                                 wide ? 26 : 16,
@@ -402,17 +434,23 @@ class _CameraHomeScreenState extends State<CameraHomeScreen> {
                                 wide ? 26 : 16,
                                 wide ? 12 : 10,
                               ),
-                              child: TweenAnimationBuilder<double>(
-                                key: ValueKey(connected),
-                                tween: Tween(begin: 0.35, end: 1),
-                                duration:
-                                    MediaQuery.disableAnimationsOf(context)
-                                    ? Duration.zero
-                                    : const Duration(milliseconds: 190),
-                                curve: Curves.easeOut,
-                                builder: (context, opacity, child) =>
-                                    Opacity(opacity: opacity, child: child),
-                                child: content,
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  ?banner,
+                                  TweenAnimationBuilder<double>(
+                                    key: ValueKey(connected),
+                                    tween: Tween(begin: 0.35, end: 1),
+                                    duration:
+                                        MediaQuery.disableAnimationsOf(context)
+                                        ? Duration.zero
+                                        : const Duration(milliseconds: 190),
+                                    curve: Curves.easeOut,
+                                    builder: (context, opacity, child) =>
+                                        Opacity(opacity: opacity, child: child),
+                                    child: content,
+                                  ),
+                                ],
                               ),
                             );
                           },
@@ -425,6 +463,117 @@ class _CameraHomeScreenState extends State<CameraHomeScreen> {
             );
           },
         ),
+      ),
+    );
+  }
+}
+
+class _HomeNetworkNotice extends StatelessWidget {
+  const _HomeNetworkNotice({required this.message});
+
+  final String message;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.prototype;
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: palette.subtle,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(Icons.wifi_off, size: 18, color: palette.dim),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              message,
+              style: AppTypography.style(
+                fontSize: 13,
+                color: palette.foreground,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _HomeReconnectNotice extends StatelessWidget {
+  const _HomeReconnectNotice({
+    required this.inFlight,
+    required this.exhausted,
+    required this.error,
+    required this.onRetry,
+  });
+
+  final bool inFlight;
+  final bool exhausted;
+  final String? error;
+  final VoidCallback? onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.prototype;
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.fromLTRB(12, 10, 8, 10),
+      decoration: BoxDecoration(
+        color: palette.subtle,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Row(
+        children: [
+          Icon(
+            exhausted ? Icons.link_off : Icons.sync,
+            size: 18,
+            color: exhausted ? palette.danger : palette.accent,
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  exhausted
+                      ? '自动重连失败'
+                      : inFlight
+                      ? '正在重新连接相机…'
+                      : '相机连接已断开，正在自动重连…',
+                  style: AppTypography.style(
+                    fontSize: 13,
+                    fontWeight: 550,
+                    color: palette.foreground,
+                  ),
+                ),
+                if (exhausted && error != null) ...[
+                  const SizedBox(height: 2),
+                  Text(
+                    error!,
+                    style: AppTypography.style(
+                      fontSize: 12,
+                      color: palette.danger,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          TextButton(
+            onPressed: onRetry,
+            style: TextButton.styleFrom(
+              foregroundColor: palette.accent,
+              minimumSize: const Size(44, 36),
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            child: Text(exhausted ? '重试连接' : '立即重试'),
+          ),
+        ],
       ),
     );
   }

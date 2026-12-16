@@ -51,6 +51,7 @@ const _noStorage = '相机已连接，但没有开放存储卡内容。请确认
 class SonyPtpCameraAdapter
     implements
         CameraSession,
+        CameraSessionLossListener,
         CameraMetadataSource,
         CameraMetadataIdentity,
         CameraMetadataActivity,
@@ -79,6 +80,19 @@ class SonyPtpCameraAdapter
   final PtpIpTransport _transport;
   final int Function() _pageSize;
   DiagnosticContext _diagnostic = const DiagnosticContext();
+  void Function(Object error)? _lossHandler;
+
+  @override
+  void setSessionLossHandler(void Function(Object error)? handler) {
+    _lossHandler = handler;
+    _transport.setLossHandler(handler == null ? null : _onTransportLost);
+  }
+
+  void _onTransportLost(Object error) {
+    if (!_ready) return;
+    _ready = false;
+    _lossHandler?.call(error);
+  }
 
   int get pageSize {
     final value = _pageSize();
@@ -2305,6 +2319,8 @@ class SonyPtpCameraAdapter
     final diagnostic = _diagnostic;
     ++_generation;
     _ready = false;
+    _lossHandler = null;
+    _transport.setLossHandler(null);
     _orientations.clear();
     _orientationKeys.clear();
     _previewHeads.clear();

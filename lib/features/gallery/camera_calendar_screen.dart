@@ -20,6 +20,24 @@ import 'gallery_screen.dart';
 import 'gallery_selection_bar.dart';
 import 'preview_import_result.dart';
 
+typedef CameraReconnectStatus = ({
+  bool pending,
+  bool inFlight,
+  bool exhausted,
+  String? error,
+  int retries,
+  int maxRetries,
+});
+
+const CameraReconnectStatus idleCameraReconnectStatus = (
+  pending: false,
+  inFlight: false,
+  exhausted: false,
+  error: null,
+  retries: 0,
+  maxRetries: 0,
+);
+
 class CameraCalendarScreen extends StatefulWidget {
   const CameraCalendarScreen({
     required this.calendar,
@@ -35,6 +53,9 @@ class CameraCalendarScreen extends StatefulWidget {
     this.isTransferring,
     this.isConnected,
     this.connectionEpoch,
+    this.networkNotice,
+    this.reconnectStatus,
+    this.onRetryReconnect,
     this.resolveDestination,
     this.hasSharedStorage = false,
     this.onImportForView,
@@ -68,6 +89,9 @@ class CameraCalendarScreen extends StatefulWidget {
   final bool Function()? isTransferring;
   final bool Function()? isConnected;
   final int Function()? connectionEpoch;
+  final String? Function()? networkNotice;
+  final CameraReconnectStatus Function()? reconnectStatus;
+  final VoidCallback? onRetryReconnect;
 
   @override
   State<CameraCalendarScreen> createState() => _CameraCalendarScreenState();
@@ -81,6 +105,8 @@ class _CameraCalendarScreenState extends State<CameraCalendarScreen>
   late int _page;
   late bool _connected;
   late int _epoch;
+  String? _networkNotice;
+  CameraReconnectStatus _reconnect = idleCameraReconnectStatus;
   int? _pendingPage;
   bool _userNavigated = false;
   bool _importing = false;
@@ -95,6 +121,8 @@ class _CameraCalendarScreenState extends State<CameraCalendarScreen>
     WidgetsBinding.instance.addObserver(this);
     _connected = _isConnected();
     _epoch = widget.connectionEpoch?.call() ?? 0;
+    _networkNotice = widget.networkNotice?.call();
+    _reconnect = _readReconnectStatus();
     _month = _latestMonth() ?? _monthFor(_defaultPage());
     _page = _pageFor(_month);
     _pager = PageController(initialPage: _page);
@@ -125,6 +153,8 @@ class _CameraCalendarScreenState extends State<CameraCalendarScreen>
       }
     }
     _connected = _isConnected();
+    _networkNotice = widget.networkNotice?.call();
+    _reconnect = _readReconnectStatus();
   }
 
   @override
@@ -147,15 +177,27 @@ class _CameraCalendarScreenState extends State<CameraCalendarScreen>
   bool _isConnected() =>
       widget.isConnected?.call() ?? widget.cameraName != null;
 
+  CameraReconnectStatus _readReconnectStatus() =>
+      widget.reconnectStatus?.call() ?? idleCameraReconnectStatus;
+
   void _activityChanged() {
     if (!mounted) return;
     final connected = _isConnected();
     final epoch = widget.connectionEpoch?.call() ?? 0;
-    if (connected == _connected && epoch == _epoch) return;
+    final notice = widget.networkNotice?.call();
+    final reconnect = _readReconnectStatus();
+    if (connected == _connected &&
+        epoch == _epoch &&
+        notice == _networkNotice &&
+        reconnect == _reconnect) {
+      return;
+    }
     final reconnected = connected && (!_connected || epoch != _epoch);
     setState(() {
       _connected = connected;
       _epoch = epoch;
+      _networkNotice = notice;
+      _reconnect = reconnect;
     });
     if (!connected) {
       calendar.markDisconnected();
@@ -623,6 +665,62 @@ class _CameraCalendarScreenState extends State<CameraCalendarScreen>
             Padding(
               padding: const EdgeInsets.only(top: 4),
               child: Text(warning, style: theme.textTheme.bodySmall),
+            ),
+          if (_networkNotice case final notice?)
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(Icons.wifi_off, size: 16, color: palette.dim),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(notice, style: theme.textTheme.bodySmall),
+                  ),
+                ],
+              ),
+            ),
+          if (!_connected && (_reconnect.pending || _reconnect.exhausted))
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          _reconnect.exhausted
+                              ? '自动重连失败'
+                              : _reconnect.inFlight
+                              ? '正在重新连接相机…'
+                              : '正在自动重连相机…',
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: palette.accent,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: widget.onRetryReconnect,
+                        style: TextButton.styleFrom(
+                          minimumSize: const Size(0, 34),
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        ),
+                        child: Text(_reconnect.exhausted ? '重试连接' : '立即重试'),
+                      ),
+                    ],
+                  ),
+                  if (_reconnect.exhausted && _reconnect.error != null)
+                    Text(
+                      _reconnect.error!,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: palette.danger,
+                      ),
+                    ),
+                ],
+              ),
             ),
           if (calendar.isScanning)
             const Padding(

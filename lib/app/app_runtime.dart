@@ -54,6 +54,7 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
     Future<CameraAdapter> Function(TransferJob)? resolveAdapter,
     ImportDestination Function(TransferJob)? resolveDestination,
     this.connectionRetryDelay = const Duration(milliseconds: 600),
+    this.autoReconnectDelay = const Duration(minutes: 2),
   }) : sessionRegistry =
            sessionRegistry ??
            CameraSessionRegistry([
@@ -76,12 +77,16 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
       directory: Directory('${supportDirectory.path}/queue-v1'),
       resolveAdapter: resolveAdapter ?? _resolveJob,
       resolveDestination: resolveDestination ?? _resolveDestination,
-      onStart: (count) => this.background.start(pendingFiles: count),
-      onStop: () => this.background.stop(),
+      onStart: _onQueueStart,
+      onStop: _onQueueStop,
       onProgress: _progress,
     );
     queue.addListener(_queueChanged);
     _events = this.background.events.listen(_backgroundEvent);
+    _routeEvents = this.background.networkRoutes.listen((route) {
+      _applyNetworkResponse(route);
+      _notify();
+    });
     WidgetsBinding.instance.addObserver(this);
     ready = _initialize();
   }
@@ -124,11 +129,13 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
   final CameraCredentialStore credentialStore;
   final SharedStorageBackend sharedStorageBackend;
   final Duration connectionRetryDelay;
+  final Duration autoReconnectDelay;
   late final ThumbnailDiskCache cache;
   late final TransferQueue queue;
   late final CameraMetadataStore metadataStore;
   late final Future<void> ready;
   late final StreamSubscription<BackgroundTransferEvent> _events;
+  late final StreamSubscription<Map<String, Object?>> _routeEvents;
   final _profiles = <String, CameraProfile>{};
   final _proxies = <String, _SessionAdapter>{};
   final _calendarControllers = <String, CameraCalendarController>{};
@@ -143,6 +150,14 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
   String? _lastProfileId;
   final Map<String, DateTime> _lastConnectedAt = {};
   String? _cameraWifiGateway;
+  String? _cameraWifiSsid;
+  String? _cameraNetworkNotice;
+  bool _cameraRouteHeld = false;
+  final Set<Object> _cameraRouteOwners = {};
+  Future<void>? _cameraRouteWrites;
+  bool _cameraRouteSyncDirty = false;
+  bool _cameraRouteResend = false;
+  bool? _cameraRouteSentActive;
   int _generation = 0;
   int _discoveryGeneration = 0;
   int _connectionFlowGeneration = 0;
@@ -157,7 +172,14 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
   CameraConnectionStage? connectionStage;
   CameraConnectionStage? failedConnectionStage;
   int connectionAttempt = 1;
-  bool _reconnectOnResume = false;
+  bool _foreground = true;
+  Timer? _autoReconnectTimer;
+  int _autoReconnectGeneration = 0;
+  int _autoReconnectRetries = 0;
+  bool _autoReconnectActive = false;
+  bool _autoReconnectExhausted = false;
+  bool _autoReconnectAttemptInFlight = false;
+  CameraProfile? _autoReconnectTarget;
   Object? error;
   String? networkMessage;
   String? credentialWarning;
@@ -169,6 +191,17 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
   bool get connected => _adapter?.connected == true;
   CameraProfile? get profile => _adapter?.profile;
   CameraProfile? get lastProfile => _profiles[_lastProfileId];
+  String? get cameraNetworkNotice => _cameraNetworkNotice;
+  bool get autoReconnecting => _autoReconnectActive && !_autoReconnectExhausted;
+  bool get autoReconnectPending => _autoReconnectActive;
+  bool get autoReconnectExhausted => _autoReconnectExhausted;
+  bool get autoReconnectInFlight => _autoReconnectAttemptInFlight;
+  int get autoReconnectRetries => _autoReconnectRetries;
+  int get autoReconnectMaxRetries => _maxAutoReconnectRetries;
+  CameraProfile? get autoReconnectProfile => _autoReconnectTarget;
+  String? get autoReconnectError =>
+      _autoReconnectExhausted ? (error?.toString() ?? '自动重连失败，请手动重试') : null;
+  bool get cameraRouteHeld => _cameraRouteHeld;
   DateTime? lastConnectedAt(String cameraId) => _lastConnectedAt[cameraId];
   List<CameraProfile> get savedProfiles => List.unmodifiable(_profiles.values);
   String? get thumbnailNamespace => _adapter?.cacheNamespace;
@@ -179,12 +212,479 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
 
   File get _settings => File('${supportDirectory.path}/runtime.json');
 
+  /// Marks a visible camera page as needing the camera network route.
+  /// Overlapping pages each hold a token; the route is released with the last.
+  Object acquireCameraRoute() {
+    final token = Object();
+    _cameraRouteOwners.add(token);
+    if (_cameraRouteOwners.length == 1) _requestForegroundRouteSync();
+    return token;
+  }
+
+  void releaseCameraRoute(Object token) {
+    if (!_cameraRouteOwners.remove(token)) return;
+    if (_cameraRouteOwners.isEmpty) {
+      if (_foreground && connected && !queue.isRunning && !_joiningWifi) {
+        unawaited(
+          disconnect().catchError((Object error, StackTrace stack) {
+            assert(
+              devLog(
+                () => DiagnosticEvent(
+                  event: DiagnosticEvents.networkReleaseFailed,
+                  status: DiagnosticStatus.error,
+                  level: DiagnosticLogLevel.warning,
+                  error: DiagnosticError.from(
+                    error,
+                    stack,
+                    stage: 'release_page_route',
+                  ),
+                ),
+              ),
+            );
+          }),
+        );
+      } else {
+        _requestForegroundRouteSync();
+      }
+    }
+  }
+
+  bool get _wantsCameraRoute => _cameraRouteOwners.isNotEmpty && _foreground;
+
+  /// Serializes foreground-route updates and coalesces bursts of ownership
+  /// changes. The returned future completes after the latest desired state
+  /// has been delivered (or the platform reported it unsupported).
+  Future<void> _syncForegroundRoute() {
+    if (_closed) return Future<void>.value();
+    _cameraRouteSyncDirty = true;
+    final current = _cameraRouteWrites;
+    if (current != null) return current;
+    late final Future<void> next;
+    next = _drainForegroundRoute().whenComplete(() {
+      if (identical(_cameraRouteWrites, next)) _cameraRouteWrites = null;
+      if (_cameraRouteSyncDirty && !_closed) {
+        unawaited(_syncForegroundRoute().catchError((Object _) {}));
+      }
+    });
+    _cameraRouteWrites = next;
+    return next;
+  }
+
+  void _requestForegroundRouteSync() {
+    if (_closed) return;
+    unawaited(_syncForegroundRoute().catchError((Object _) {}));
+  }
+
+  Future<void> _drainForegroundRoute() async {
+    while (_cameraRouteSyncDirty && !_closed) {
+      _cameraRouteSyncDirty = false;
+      final desired = _wantsCameraRoute;
+      if (_cameraRouteSentActive == desired && !_cameraRouteResend) continue;
+      _cameraRouteResend = false;
+      final previous = _cameraRouteSentActive;
+      _cameraRouteSentActive = desired;
+      try {
+        final response = await background.setCameraRouteActive(desired);
+        if (_closed) return;
+        if (response != null) {
+          _applyNetworkResponse(response);
+          _notify();
+        }
+      } on UnsupportedError {
+        _cameraRouteSentActive = null;
+        return;
+      } catch (_) {
+        _cameraRouteSentActive = previous;
+      }
+    }
+  }
+
+  /// Native `releaseNetwork` clears its page ownership too. If a camera page
+  /// is still mounted in the foreground, restore that logical ownership after
+  /// the release (without binding a network by itself).
+  Future<void> _restoreForegroundRouteAfterNativeRelease() async {
+    if (_closed) return;
+    final desired = _wantsCameraRoute;
+    _cameraRouteSentActive = desired ? null : false;
+    if (!desired) return;
+    try {
+      await _syncForegroundRoute();
+    } catch (_) {
+      /* The next join or prepare still retries ownership synchronously. */
+    }
+  }
+
+  void _applyNetworkResponse(Map<String, Object?> network) {
+    final message = network['message'];
+    if (message is String) networkMessage = message;
+    if (network['connected'] != true) {
+      _cameraNetworkNotice = null;
+      return;
+    }
+    final fallback = network['fallback'];
+    final retained = network['originalWifiRetained'];
+    final internet = network['internetAvailable'];
+    if (fallback == true) {
+      _cameraNetworkNotice = '正在使用相机网络，暂时无法上网';
+    } else if (fallback == false) {
+      _cameraNetworkNotice = null;
+    } else if (retained == false && internet == false) {
+      _cameraNetworkNotice = '正在使用相机网络，暂时无法上网';
+    } else if (retained == true || internet == true) {
+      _cameraNetworkNotice = null;
+    }
+  }
+
+  void _clearRouteState() {
+    _cameraWifiGateway = null;
+    _cameraWifiSsid = null;
+    _cameraNetworkNotice = null;
+    _cameraRouteHeld = false;
+  }
+
+  static const _maxAutoReconnectRetries = 3;
+
+  /// Cancels pending timers, in-flight attempts and manual-retry state.
+  /// A stale attempt can never publish a session after this call.
+  void _cancelAutoReconnect() {
+    final wasActive =
+        _autoReconnectActive ||
+        _autoReconnectExhausted ||
+        _autoReconnectAttemptInFlight ||
+        _autoReconnectTimer != null;
+    ++_autoReconnectGeneration;
+    _autoReconnectTimer?.cancel();
+    _autoReconnectTimer = null;
+    _autoReconnectActive = false;
+    _autoReconnectExhausted = false;
+    _autoReconnectAttemptInFlight = false;
+    _autoReconnectRetries = 0;
+    _autoReconnectTarget = null;
+    if (!wasActive) return;
+    ++_generation;
+    ++_discoveryGeneration;
+    ++_connectionFlowGeneration;
+    _connecting = null;
+    connectionStage = null;
+    discovering = false;
+    _joiningWifi = false;
+    endpoints = const [];
+    final opening = _opening;
+    _opening = null;
+    if (opening != null) unawaited(opening.close());
+  }
+
+  Future<void> _supersedeAutoReconnect() async {
+    final wasActive =
+        _autoReconnectActive ||
+        _autoReconnectExhausted ||
+        _autoReconnectAttemptInFlight ||
+        _autoReconnectTimer != null;
+    _cancelAutoReconnect();
+    if (!wasActive || _closed || queue.isRunning) return;
+    try {
+      await background.releaseNetwork();
+    } catch (_) {
+      /* Native join cleanup is best-effort; the next prepare revalidates. */
+    } finally {
+      await _restoreForegroundRouteAfterNativeRelease();
+    }
+  }
+
+  void _attachSessionLoss(CameraSession session) {
+    if (session is! CameraSessionLossListener) return;
+    final listener = session as CameraSessionLossListener;
+    listener.setSessionLossHandler((loss) {
+      if (_closed || !identical(session, _adapter)) return;
+      unawaited(
+        _handleCameraConnectionLost(
+          loss is CameraWifiUnavailableException ||
+                  loss is CameraCredentialUnavailableException
+              ? loss
+              : CameraWifiUnavailableException('相机连接已断开：$loss'),
+        ),
+      );
+    });
+  }
+
+  void _detachSessionLoss(CameraSession? session) {
+    if (session is CameraSessionLossListener) {
+      (session as CameraSessionLossListener).setSessionLossHandler(null);
+    }
+  }
+
+  CameraProfile? _savedReconnectTarget(CameraSession? active) {
+    final id = active?.profile?.id ?? _lastProfileId;
+    if (id == null) return active?.profile;
+    return _profiles[id] ?? active?.profile;
+  }
+
+  void _scheduleAutoReconnectAttempt(int generation) {
+    _autoReconnectTimer?.cancel();
+    _autoReconnectTimer = Timer(autoReconnectDelay, () {
+      _autoReconnectTimer = null;
+      if (_closed ||
+          generation != _autoReconnectGeneration ||
+          !_autoReconnectActive ||
+          _autoReconnectExhausted) {
+        return;
+      }
+      if (!_foreground || queue.isRunning) return;
+      unawaited(_attemptAutoReconnect());
+    });
+  }
+
+  Future<void> _releaseRouteAfterReconnectStops() async {
+    if (queue.isRunning) return;
+    _clearRouteState();
+    try {
+      await background.releaseNetwork();
+    } catch (_) {
+      /* The route may already have been released when the Wi-Fi dropped. */
+    } finally {
+      await _restoreForegroundRouteAfterNativeRelease();
+    }
+    _notify();
+  }
+
+  Future<void> _attemptAutoReconnect({bool resetBackoff = false}) async {
+    if (_closed || !_foreground || queue.isRunning) return;
+    final target = _autoReconnectTarget;
+    if (target == null || _autoReconnectAttemptInFlight) return;
+    if (resetBackoff) _autoReconnectRetries = 0;
+    _autoReconnectTimer?.cancel();
+    _autoReconnectTimer = null;
+    _autoReconnectActive = true;
+    _autoReconnectExhausted = false;
+    _autoReconnectAttemptInFlight = true;
+    final generation = _autoReconnectGeneration;
+    _notify();
+    var succeeded = false;
+    try {
+      await _runAutoReconnectAttempt(target, generation);
+      if (_closed || generation != _autoReconnectGeneration) return;
+      succeeded = true;
+    } catch (failure, stack) {
+      if (_closed || generation != _autoReconnectGeneration) return;
+      _autoReconnectAttemptInFlight = false;
+      error = failure;
+      if (_isTerminalReconnectFailure(failure) ||
+          _autoReconnectRetries >= _maxAutoReconnectRetries) {
+        _autoReconnectActive = false;
+        _autoReconnectExhausted = true;
+        _autoReconnectTimer = null;
+        _reportAutoReconnectStopped(failure, stack);
+        _notify();
+        await _releaseRouteAfterReconnectStops();
+        return;
+      }
+      _autoReconnectRetries++;
+      _notify();
+      if (_foreground) _scheduleAutoReconnectAttempt(generation);
+    } finally {
+      if (succeeded && !_closed && generation == _autoReconnectGeneration) {
+        _autoReconnectAttemptInFlight = false;
+        _autoReconnectActive = false;
+        _autoReconnectExhausted = false;
+        _autoReconnectTarget = null;
+        _autoReconnectRetries = 0;
+        error = null;
+        _notify();
+      }
+    }
+  }
+
+  bool _isTerminalReconnectFailure(Object failure) =>
+      failure is CameraCredentialUnavailableException ||
+      failure is CameraIdentityMismatchException ||
+      failure is CameraWifiUnsupportedException;
+
+  void _reportAutoReconnectStopped(Object failure, [StackTrace? stack]) {
+    assert(
+      devLog(
+        () => DiagnosticEvent(
+          event: DiagnosticEvents.connectionFailed,
+          status: DiagnosticStatus.error,
+          level: DiagnosticLogLevel.warning,
+          fields: {
+            'source': 'auto_reconnect',
+            'retries': _autoReconnectRetries,
+          },
+          error: DiagnosticError.from(failure, stack, stage: 'auto_reconnect'),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _runAutoReconnectAttempt(
+    CameraProfile saved,
+    int autoGeneration,
+  ) async {
+    final previousSession = _adapter;
+    if (_verified(saved)) {
+      final credential = await readCameraCredential(saved.id);
+      if (_closed || autoGeneration != _autoReconnectGeneration) {
+        throw StateError('连接已取消');
+      }
+      if (credential == null) {
+        throw const CameraCredentialUnavailableException(
+          '已保存的相机凭据不可用，请重新扫码连接。',
+        );
+      }
+      if (credential.security == 'WEP') {
+        throw const CameraWifiUnsupportedException(
+          'Android 不支持自动加入 WEP 加密的相机 Wi-Fi；请重新扫码或在系统 Wi-Fi 设置中手动连接相机。',
+        );
+      }
+      await _runConnection(
+        (flow) => _discoverFromSaved(saved, flow),
+        expectedIdentity: saved.id,
+      );
+    } else {
+      // A manual record without a verified identity retries only its saved
+      // address; it never joins a Wi-Fi or assumes an unverified identity.
+      await _runConnection((_) => saved);
+    }
+    if (_closed || autoGeneration != _autoReconnectGeneration) {
+      final active = _adapter;
+      if (active != null && !identical(active, previousSession)) {
+        _detachSessionLoss(active);
+        _adapter = null;
+        connectionEpoch++;
+        try {
+          await active.close();
+        } catch (_) {
+          /* The stale session is already being discarded. */
+        }
+      }
+      throw StateError('连接已取消');
+    }
+  }
+
+  /// Manual retry entry after automatic reconnection stopped or failed.
+  Future<void> retryReconnect() async {
+    if (_closed || queue.isRunning) return;
+    final target =
+        _autoReconnectTarget ?? _savedReconnectTarget(_adapter) ?? lastProfile;
+    await _supersedeAutoReconnect();
+    if (_closed || queue.isRunning) return;
+    if (target == null) return;
+    _autoReconnectTarget = target;
+    _autoReconnectActive = true;
+    _autoReconnectExhausted = false;
+    _autoReconnectRetries = 0;
+    error = null;
+    _notify();
+    if (_foreground) {
+      await _attemptAutoReconnect(resetBackoff: true);
+    }
+  }
+
+  void _suspendAutoReconnectForBackground() {
+    if (!_autoReconnectActive && !_autoReconnectAttemptInFlight) return;
+    final inFlight = _autoReconnectAttemptInFlight;
+    ++_autoReconnectGeneration;
+    _autoReconnectTimer?.cancel();
+    _autoReconnectTimer = null;
+    if (inFlight) {
+      _autoReconnectAttemptInFlight = false;
+      ++_generation;
+      ++_discoveryGeneration;
+      ++_connectionFlowGeneration;
+      _connecting = null;
+      connectionStage = null;
+      discovering = false;
+      _joiningWifi = false;
+      endpoints = const [];
+      final opening = _opening;
+      _opening = null;
+      if (opening != null) unawaited(opening.close());
+      if (!_closed && !queue.isRunning) {
+        unawaited(
+          background
+              .releaseNetwork()
+              .catchError((Object _) {
+                /* The native join may already have been cancelled. */
+              })
+              .then((_) => _restoreForegroundRouteAfterNativeRelease()),
+        );
+      }
+    }
+    _notify();
+  }
+
+  Future<void> _onQueueStart(int pendingFiles) async {
+    _cancelAutoReconnect();
+    await _prepareTransferNetwork();
+    await background.start(pendingFiles: pendingFiles);
+  }
+
+  Future<void> _onQueueStop() async {
+    try {
+      await background.stop();
+    } on UnsupportedError {
+      // Non-Android targets have no foreground protection service.
+    }
+    if (_cameraRouteOwners.isEmpty) {
+      _cameraNetworkNotice = null;
+      _cameraRouteHeld = false;
+    }
+    if (!_foreground && connected && !queue.isRunning) {
+      await _handleCameraConnectionLost(
+        const CameraWifiUnavailableException('后台传输已结束，已释放相机网络。'),
+      );
+    }
+    _notify();
+  }
+
+  Future<void> _prepareTransferNetwork() async {
+    final runnable = queue.jobs.where((job) => job.state.isRunnable);
+    if (runnable.isEmpty) return;
+    final cameraId = runnable.first.cameraId;
+    final saved = _profiles[cameraId];
+    if (saved == null) return;
+    final host = saved.connectionConfiguration['host'];
+    final credential = await readCameraCredential(saved.id);
+    if (_closed) return;
+    background.configureCameraNetwork(
+      expectedHost: host ?? _cameraWifiGateway,
+      expectedSsid: credential?.ssid ?? _cameraWifiSsid,
+    );
+    final Map<String, Object?> network;
+    try {
+      network = await _prepareCameraNetwork(
+        expectedGateway: _cameraWifiGateway,
+        expectedHost: host ?? _cameraWifiGateway,
+        expectedSsid: credential?.ssid ?? _cameraWifiSsid,
+        diagnostic: DiagnosticContext(
+          operationId: DiagnosticIds.create('transfer_network'),
+        ),
+      );
+    } on UnsupportedError {
+      return;
+    }
+    if (_closed) return;
+    if (network['connected'] != true) {
+      throw CameraWifiUnavailableException(
+        network['message'] as String? ?? '请先连接相机 Wi-Fi 再继续导入。',
+      );
+    }
+  }
+
   Future<Map<String, Object?>> _prepareCameraNetwork({
     String? expectedGateway,
+    String? expectedHost,
+    String? expectedSsid,
     DiagnosticContext diagnostic = const DiagnosticContext(),
   }) async {
     final generation = _generation;
     final stopwatch = Stopwatch()..start();
+    background.configureCameraNetwork(
+      expectedHost: expectedHost ?? expectedGateway,
+      expectedSsid: expectedSsid,
+    );
+    await _syncForegroundRoute();
+    if (_closed || generation != _generation) throw StateError('连接已取消');
     late final Map<String, Object?> network;
     try {
       network = await background.prepareNetwork().timeout(
@@ -192,7 +692,7 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
       );
     } on TimeoutException {
       if (_closed || generation != _generation) throw StateError('连接已取消');
-      _cameraWifiGateway = null;
+      _clearRouteState();
       try {
         await background.releaseNetwork();
       } catch (cleanupError) {
@@ -211,6 +711,8 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
             ),
           ),
         );
+      } finally {
+        await _restoreForegroundRouteAfterNativeRelease();
       }
       assert(
         devLog(
@@ -227,12 +729,12 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
       throw const CameraWifiUnavailableException('连接相机 Wi-Fi 超时，请重新扫描相机二维码。');
     }
     if (_closed || generation != _generation) throw StateError('连接已取消');
-    networkMessage = network['message'] as String?;
+    _applyNetworkResponse(network);
     if (network['connected'] != true) {
       final failure = CameraWifiUnavailableException(
         networkMessage ?? '相机 Wi-Fi 已断开，请重新扫码连接。',
       );
-      _cameraWifiGateway = null;
+      _clearRouteState();
       try {
         await background.releaseNetwork();
       } catch (cleanupError) {
@@ -251,6 +753,8 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
             ),
           ),
         );
+      } finally {
+        await _restoreForegroundRouteAfterNativeRelease();
       }
       assert(
         devLog(
@@ -284,7 +788,7 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
           ),
         ),
       );
-      _cameraWifiGateway = null;
+      _clearRouteState();
       try {
         await background.releaseNetwork();
       } catch (cleanupError) {
@@ -303,11 +807,19 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
             ),
           ),
         );
+      } finally {
+        await _restoreForegroundRouteAfterNativeRelease();
       }
       throw const CameraWifiUnavailableException(
         '手机当前连接的不是相机 Wi-Fi，请重新扫描相机二维码。',
       );
     }
+    _cameraWifiGateway = actualGateway is String
+        ? actualGateway
+        : expectedHost ?? expectedGateway ?? _cameraWifiGateway;
+    _cameraWifiSsid = expectedSsid ?? _cameraWifiSsid;
+    _cameraRouteHeld = true;
+    _requestForegroundRouteSync();
     assert(
       devLog(
         () => DiagnosticEvent(
@@ -322,12 +834,13 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
         ),
       ),
     );
+    _notify();
     return network;
   }
 
   /// Releases the process Wi-Fi binding and forgets the transient QR route.
   Future<void> releaseCameraNetwork() async {
-    _cameraWifiGateway = null;
+    _clearRouteState();
     final stopwatch = Stopwatch()..start();
     try {
       await background.releaseNetwork();
@@ -356,6 +869,8 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
         ),
       );
       rethrow;
+    } finally {
+      await _restoreForegroundRouteAfterNativeRelease();
     }
   }
 
@@ -483,6 +998,9 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
 
   /// Forget a saved endpoint only when no unfinished transfer depends on it.
   Future<void> forgetProfile(String profileId) async {
+    if (_autoReconnectTarget?.id == profileId) {
+      await _supersedeAutoReconnect();
+    }
     if (_forgetting ||
         connectionStage != null ||
         connected && profile?.id == profileId ||
@@ -524,6 +1042,14 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> search({
     void Function(CameraConnectionStage stage)? onStage,
   }) async {
+    await _supersedeAutoReconnect();
+    if (_closed) return;
+    await _search(onStage: onStage);
+  }
+
+  Future<void> _search({
+    void Function(CameraConnectionStage stage)? onStage,
+  }) async {
     if (_closed ||
         _joiningWifi ||
         discovering ||
@@ -531,7 +1057,6 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
         queue.isRunning) {
       return;
     }
-    _reconnectOnResume = false;
     final generation = ++_discoveryGeneration;
     final stopwatch = Stopwatch()..start();
     final diagnostic = DiagnosticContext(
@@ -553,10 +1078,11 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
       onStage?.call(CameraConnectionStage.joiningWifi);
       final network = await _prepareCameraNetwork(
         expectedGateway: _cameraWifiGateway,
+        expectedSsid: _cameraWifiSsid,
         diagnostic: diagnostic,
       );
       if (generation != _discoveryGeneration) return;
-      networkMessage = network['message'] as String?;
+      _applyNetworkResponse(network);
       if (network['connected'] != true) {
         throw StateError(networkMessage ?? '请先连接相机 Wi-Fi');
       }
@@ -589,6 +1115,8 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
             !queue.isRunning &&
             !connecting &&
             endpoints.isEmpty &&
+            _cameraRouteOwners.isEmpty &&
+            !_autoReconnectActive &&
             _cameraWifiGateway == null) {
           try {
             assert(
@@ -600,6 +1128,7 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
               ),
             );
             await background.releaseNetwork();
+            _clearRouteState();
           } catch (failure) {
             assert(
               devLog(
@@ -617,6 +1146,11 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
               ),
             );
             if (generation == _discoveryGeneration) error ??= failure;
+          } finally {
+            if (!_closed) {
+              _cameraRouteSentActive = _wantsCameraRoute ? null : false;
+              if (_wantsCameraRoute) _requestForegroundRouteSync();
+            }
           }
         } else if (!connected && endpoints.isNotEmpty) {
           assert(
@@ -659,6 +1193,14 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
   Future<Map<String, Object?>> joinCameraWifi(
     CameraWifiCredential credential,
   ) async {
+    await _supersedeAutoReconnect();
+    if (_closed) throw StateError('应用会话已关闭');
+    return _joinCameraWifi(credential);
+  }
+
+  Future<Map<String, Object?>> _joinCameraWifi(
+    CameraWifiCredential credential,
+  ) async {
     if (_joiningWifi || discovering || connecting || queue.isRunning) {
       throw StateError('正在连接或导入，请先完成当前操作再扫码');
     }
@@ -667,10 +1209,12 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
       operationId: DiagnosticIds.create('network'),
     );
     final stopwatch = Stopwatch()..start();
-    _reconnectOnResume = false;
     _joiningWifi = true;
     // A new QR attempt supersedes any route identity from a previous scan.
     _cameraWifiGateway = null;
+    _cameraWifiSsid = null;
+    _cameraNetworkNotice = null;
+    _cameraRouteHeld = false;
     networkMessage = null;
     error = null;
     _notify();
@@ -691,6 +1235,7 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
       }
     } catch (error, stack) {
       if (generation == _generation) {
+        _clearRouteState();
         try {
           await background.releaseNetwork();
         } catch (cleanupError, cleanupStack) {
@@ -709,6 +1254,8 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
               ),
             ),
           );
+        } finally {
+          await _restoreForegroundRouteAfterNativeRelease();
         }
       }
       assert(
@@ -736,7 +1283,18 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
     _cameraWifiGateway = result['connected'] == true && gateway is String
         ? gateway
         : null;
-    networkMessage = result['message'] as String?;
+    if (result['connected'] == true) {
+      _cameraWifiSsid = credential.ssid;
+      _cameraRouteHeld = true;
+    } else {
+      _cameraNetworkNotice = null;
+      _cameraRouteHeld = false;
+    }
+    _applyNetworkResponse(result);
+    if (result['connected'] == true) {
+      _cameraRouteSentActive = false;
+      _requestForegroundRouteSync();
+    }
     assert(
       devLog(
         () => DiagnosticEvent(
@@ -757,6 +1315,11 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
 
   /// Only discovery and handshake are retried; system Wi-Fi approval is not.
   Future<CameraProfile> connectFromQr(CameraWifiCredential credential) async {
+    if (_closed || _forgetting) {
+      throw StateError('已有连接正在进行，请先取消');
+    }
+    if (queue.isRunning) throw StateError('正在导入原片，请先完成当前任务');
+    await _supersedeAutoReconnect();
     if (_closed ||
         _forgetting ||
         connectionStage != null ||
@@ -777,6 +1340,11 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
   /// QR re-scan. The actual camera identity is verified before the gallery
   /// opens or any saved transfer task resumes.
   Future<CameraProfile> connectSaved(CameraProfile saved) async {
+    if (_closed || _forgetting) {
+      throw StateError('已有连接正在进行，请先取消');
+    }
+    if (queue.isRunning) throw StateError('正在导入原片，请先完成当前任务');
+    await _supersedeAutoReconnect();
     if (_closed ||
         _forgetting ||
         connectionStage != null ||
@@ -822,7 +1390,7 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
       await previous.close();
       _checkFlow(flow);
     }
-    final network = await joinCameraWifi(credential);
+    final network = await _joinCameraWifi(credential);
     _checkFlow(flow);
     if (network['connected'] != true) {
       throw CameraWifiUnavailableException(
@@ -831,7 +1399,7 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
     }
     for (var attempt = 1; ; attempt++) {
       _showStage(flow, CameraConnectionStage.searching, attempt);
-      await search();
+      await _search();
       _checkFlow(flow);
       if (endpoints.length == 1) return endpoints.single;
       if (endpoints.length > 1) throw StateError('发现多台相机，请在连接页面选择相机');
@@ -857,16 +1425,26 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
       await previous.close();
       _checkFlow(flow);
     }
-    final network = await joinCameraWifi(credential);
+    if (credential.security == 'WEP') {
+      throw const CameraWifiUnsupportedException(
+        'Android 不支持自动加入 WEP 加密的相机 Wi-Fi；请重新扫码或在系统 Wi-Fi 设置中手动连接相机。',
+      );
+    }
+    final network = await _joinCameraWifi(credential);
     _checkFlow(flow);
     if (network['connected'] != true) {
+      if (network['reason'] == 'wepUnsupported') {
+        throw const CameraWifiUnsupportedException(
+          'Android 不支持自动加入 WEP 加密的相机 Wi-Fi；请重新扫码或在系统 Wi-Fi 设置中手动连接相机。',
+        );
+      }
       throw CameraWifiUnavailableException(
         network['message'] as String? ?? '无法连接相机 Wi-Fi，请重新扫码。',
       );
     }
     for (var attempt = 1; ; attempt++) {
       _showStage(flow, CameraConnectionStage.searching, attempt);
-      await search();
+      await _search();
       _checkFlow(flow);
       if (endpoints.isNotEmpty) {
         return _matchSavedEndpoint(saved);
@@ -879,24 +1457,27 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   CameraProfile _matchSavedEndpoint(CameraProfile saved) {
-    if (endpoints.length == 1) return endpoints.single;
     final savedUdn = saved.connectionConfiguration['udn']?.toLowerCase();
     final savedHost = saved.connectionConfiguration['host'];
     final savedPort = saved.connectionConfiguration['port'] ?? '15740';
     CameraProfile? hostMatch;
     for (final endpoint in endpoints) {
+      final endpointUdn = endpoint.id.toLowerCase();
+      final configUdn = endpoint.connectionConfiguration['udn']?.toLowerCase();
       if (savedUdn != null &&
           savedUdn.isNotEmpty &&
-          endpoint.id.toLowerCase() == savedUdn) {
+          (endpointUdn == savedUdn || configUdn == savedUdn)) {
         return endpoint;
       }
-      if (endpoint.connectionConfiguration['host'] == savedHost &&
+      if (savedHost != null &&
+          savedHost.isNotEmpty &&
+          endpoint.connectionConfiguration['host'] == savedHost &&
           (endpoint.connectionConfiguration['port'] ?? '15740') == savedPort) {
         hostMatch ??= endpoint;
       }
     }
     if (hostMatch != null) return hostMatch;
-    throw StateError('发现多台相机或无法核对相机身份，请重新扫码确认。');
+    throw const CameraIdentityMismatchException('发现的相机与已保存的相机身份不一致，请重新扫码确认。');
   }
 
   Future<void> _storeQrCredential(
@@ -965,7 +1546,6 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
       operationId: DiagnosticIds.create('connection'),
     );
     final stopwatch = Stopwatch()..start();
-    _reconnectOnResume = false;
     failedConnectionStage = null;
     try {
       final resolved = resolveTarget(flow);
@@ -977,14 +1557,19 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
         _showStage(flow, CameraConnectionStage.connecting, attempt);
         final CameraProfile result;
         try {
-          result = await connectProfile(
+          result = await _connectProfile(
             target,
+            forTransfer: false,
             expectedIdentity: expectedIdentity,
             diagnostic: diagnostic,
             attempt: attempt,
             source: credential != null ? 'qr_scan' : 'saved_camera',
           );
         } on CameraWifiUnavailableException {
+          rethrow;
+        } on CameraCredentialUnavailableException {
+          rethrow;
+        } on CameraWifiUnsupportedException {
           rethrow;
         } on CameraStorageUnavailableException {
           // connectProfile has already retried storage initialization.
@@ -1065,15 +1650,19 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
     int attempt = 1,
     String source = 'direct',
     void Function(CameraConnectionStage stage)? onStage,
-  }) => _connectProfile(
-    target,
-    forTransfer: false,
-    expectedIdentity: expectedIdentity,
-    diagnostic: diagnostic,
-    attempt: attempt,
-    source: source,
-    onStage: onStage,
-  );
+  }) async {
+    await _supersedeAutoReconnect();
+    if (_closed) throw StateError('应用会话已关闭');
+    return _connectProfile(
+      target,
+      forTransfer: false,
+      expectedIdentity: expectedIdentity,
+      diagnostic: diagnostic,
+      attempt: attempt,
+      source: source,
+      onStage: onStage,
+    );
+  }
 
   Future<CameraProfile> _connectProfile(
     CameraProfile target, {
@@ -1109,7 +1698,6 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
     final context =
         diagnostic ??
         DiagnosticContext(operationId: DiagnosticIds.create('connection'));
-    _reconnectOnResume = false;
     failedConnectionStage = null;
     final host = target.connectionConfiguration['host'] ?? '';
     final port = int.tryParse(
@@ -1262,13 +1850,21 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
                 target.connectionConfiguration['host'] == _cameraWifiGateway
             ? _cameraWifiGateway
             : null);
+    final configuredHost = target.connectionConfiguration['host'];
+    final expectedHost =
+        expectedGateway ??
+        (configuredHost != null && configuredHost.isNotEmpty
+            ? configuredHost
+            : null);
     onStage?.call(CameraConnectionStage.joiningWifi);
     final network = await _prepareCameraNetwork(
       expectedGateway: expectedGateway,
+      expectedHost: expectedHost,
+      expectedSsid: _cameraWifiSsid,
       diagnostic: diagnostic,
     );
     if (_closed || generation != _generation) throw StateError('连接已取消');
-    networkMessage = network['message'] as String?;
+    _applyNetworkResponse(network);
     if (network['connected'] != true) {
       throw StateError(networkMessage ?? '请先连接相机 Wi-Fi');
     }
@@ -1329,7 +1925,7 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
       }
       if (_closed || generation != _generation) throw StateError('连接已取消');
       _adapter = adapter;
-      _reconnectOnResume = true;
+      _attachSessionLoss(adapter);
       _opening = null;
       connectionEpoch++;
       _discardOtherCalendars(result.id);
@@ -1366,6 +1962,7 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
           ),
         ),
       );
+      _detachSessionLoss(adapter);
       await adapter.close();
       if (identical(_adapter, adapter)) _adapter = null;
       if (identical(_opening, adapter)) _opening = null;
@@ -1383,7 +1980,10 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
   }) async {
     if (connected && profile?.id == cameraId) return _adapter!;
     if (!forTransfer &&
-        (connectionStage != null || _reconnectOnResume || connected)) {
+        (connectionStage != null ||
+            connected ||
+            _autoReconnectActive ||
+            _autoReconnectExhausted)) {
       throw StateError('相机会话已变化，请重新连接');
     }
     final saved = _profiles[cameraId];
@@ -1859,6 +2459,7 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<void> pauseTransfers() async {
+    _cancelAutoReconnect();
     _autoResume = false;
     _lifecyclePaused = false;
     await _persist();
@@ -1922,17 +2523,18 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<void> _handleCameraNetworkLost() async {
-    final idle = _adapter != null && !queue.isRunning;
-    final opening = _invalidateConnection();
-    _reconnectOnResume = idle;
-    _cameraWifiGateway = null;
-    error = const CameraWifiUnavailableException('相机 Wi-Fi 已断开，请重新扫码连接相机。');
-    final active = _adapter;
-    _adapter = null;
-    connectionEpoch++;
-    _notify();
+    await _handleCameraConnectionLost(
+      const CameraWifiUnavailableException('相机 Wi-Fi 已断开，请重新连接相机。'),
+    );
+  }
+
+  Future<void> _closeSessionQuietly(
+    CameraSession? session,
+    String stage,
+  ) async {
+    if (session == null) return;
     try {
-      await opening?.close();
+      await session.close();
     } catch (failure, stack) {
       assert(
         devLog(
@@ -1940,70 +2542,162 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
             event: DiagnosticEvents.sessionCloseFailed,
             status: DiagnosticStatus.error,
             level: DiagnosticLogLevel.warning,
-            error: DiagnosticError.from(
-              failure,
-              stack,
-              stage: 'close_interrupted_opening',
-            ),
+            error: DiagnosticError.from(failure, stack, stage: stage),
           ),
         ),
       );
     }
-    if (!identical(active, opening)) {
+  }
+
+  Future<void> _handleCameraConnectionLost(Object cause) async {
+    if (_closed) return;
+    final active = _adapter;
+    final opening = _opening;
+    final hadConnecting = _connecting != null;
+    if (active == null && opening == null && !hadConnecting) return;
+
+    final activeWasConnected = active != null;
+    final autoAttemptLost =
+        !activeWasConnected && _autoReconnectAttemptInFlight;
+    final previousAutoTarget = _autoReconnectTarget;
+    final previousRetries = _autoReconnectRetries;
+    final target = !queue.isRunning
+        ? (activeWasConnected
+              ? _savedReconnectTarget(active)
+              : (autoAttemptLost ? previousAutoTarget : null))
+        : null;
+
+    _detachSessionLoss(active);
+    if (!identical(opening, active)) _detachSessionLoss(opening);
+    _autoReconnectTimer?.cancel();
+    _autoReconnectTimer = null;
+    final autoGeneration = ++_autoReconnectGeneration;
+    _autoReconnectAttemptInFlight = false;
+    _autoReconnectActive = false;
+    _autoReconnectExhausted = false;
+    _autoReconnectRetries = 0;
+    _autoReconnectTarget = null;
+
+    ++_generation;
+    ++_discoveryGeneration;
+    ++_connectionFlowGeneration;
+    if (active != null || opening != null) connectionEpoch++;
+    _adapter = null;
+    _opening = null;
+    _connecting = null;
+    connectionStage = null;
+    failedConnectionStage = null;
+    discovering = false;
+    _joiningWifi = false;
+    endpoints = const [];
+    _clearRouteState();
+    error = cause;
+
+    if (target != null && !autoAttemptLost) {
+      _autoReconnectTarget = target;
+      _autoReconnectActive = true;
+    }
+    _notify();
+
+    if (queue.isRunning) {
+      _lifecyclePaused = false;
       try {
-        await active?.close();
+        await queue.pause();
       } catch (failure, stack) {
         assert(
           devLog(
             () => DiagnosticEvent(
-              event: DiagnosticEvents.sessionCloseFailed,
+              event: DiagnosticEvents.connectionFailed,
               status: DiagnosticStatus.error,
               level: DiagnosticLogLevel.warning,
               error: DiagnosticError.from(
                 failure,
                 stack,
-                stage: 'close_interrupted_session',
+                stage: 'pause_after_network_lost',
               ),
             ),
           ),
         );
       }
     }
-    if (queue.isRunning) {
-      _lifecyclePaused = false;
+    await _closeSessionQuietly(opening, 'close_interrupted_opening');
+    if (!identical(active, opening)) {
+      await _closeSessionQuietly(active, 'close_interrupted_session');
+    }
+    if (_closed) return;
+
+    if (!queue.isRunning) {
       try {
-        await queue.pause();
-      } catch (failure) {
-        error = failure;
-        _notify();
+        await background.releaseNetwork();
+      } catch (_) {
+        /* The native route may already be released after network loss. */
+      } finally {
+        await _restoreForegroundRouteAfterNativeRelease();
       }
+    }
+    if (_closed || target == null) return;
+
+    if (autoAttemptLost) {
+      final nextRetries = previousRetries + 1;
+      _autoReconnectTarget = target;
+      if (nextRetries > _maxAutoReconnectRetries) {
+        _autoReconnectRetries = _maxAutoReconnectRetries;
+        _autoReconnectActive = false;
+        _autoReconnectExhausted = true;
+        _reportAutoReconnectStopped(cause);
+      } else {
+        _autoReconnectRetries = nextRetries;
+        _autoReconnectActive = true;
+        _autoReconnectExhausted = false;
+        if (_foreground) _scheduleAutoReconnectAttempt(autoGeneration);
+      }
+      _notify();
+      return;
+    }
+
+    if (_foreground && _autoReconnectActive) {
+      await _attemptAutoReconnect();
     }
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed && _autoResume) {
-      unawaited(_resumeAfterLifecyclePause());
-    }
-    if (state == AppLifecycleState.resumed &&
-        _reconnectOnResume &&
-        !connected &&
-        !connecting &&
-        !discovering &&
-        !_joiningWifi &&
-        connectionStage == null) {
-      final saved = lastProfile;
-      if (!_closed && !queue.isRunning && saved != null) {
-        unawaited(_reconnectLastCamera(saved));
+    if (state == AppLifecycleState.resumed) {
+      _foreground = true;
+      if (_wantsCameraRoute) {
+        _cameraRouteResend = true;
+        _cameraRouteSentActive = false;
       }
+      _requestForegroundRouteSync();
+      final active = _adapter;
+      if (active != null && !active.connected) {
+        unawaited(
+          _handleCameraConnectionLost(
+            const CameraWifiUnavailableException('相机连接已断开，请重新连接相机。'),
+          ),
+        );
+      } else if (_autoReconnectActive &&
+          !_autoReconnectExhausted &&
+          !_autoReconnectAttemptInFlight) {
+        unawaited(_attemptAutoReconnect());
+      }
+      if (_autoResume) unawaited(_resumeAfterLifecyclePause());
+      return;
     }
-  }
-
-  Future<void> _reconnectLastCamera(CameraProfile saved) async {
-    try {
-      await _runConnection((_) => saved, expectedIdentity: saved.id);
-    } catch (_) {
-      // The connection flow has already published the failure to the UI.
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.detached) {
+      final leavingForeground = _foreground;
+      _foreground = false;
+      _requestForegroundRouteSync();
+      _suspendAutoReconnectForBackground();
+      if (leavingForeground && connected && !queue.isRunning && !_joiningWifi) {
+        unawaited(
+          _handleCameraConnectionLost(
+            const CameraWifiUnavailableException('应用已退到后台，已释放相机网络。'),
+          ),
+        );
+      }
     }
   }
 
@@ -2022,7 +2716,6 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
     ++_generation;
     ++_discoveryGeneration;
     ++_connectionFlowGeneration;
-    _reconnectOnResume = false;
     connectionStage = null;
     failedConnectionStage = null;
     _joiningWifi = false;
@@ -2036,6 +2729,7 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<void> cancelConnection() async {
     if (_closed || queue.isRunning) return;
+    _cancelAutoReconnect();
     final opening = _invalidateConnection();
     error = null;
     await Future.wait([
@@ -2048,6 +2742,7 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
   CameraSession? _detachSession() {
     final active = _adapter;
     if (active != null) {
+      _detachSessionLoss(active);
       _adapter = null;
       connectionEpoch++;
       _notify();
@@ -2056,6 +2751,7 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<void> disconnect() async {
+    _cancelAutoReconnect();
     final opening = _invalidateConnection();
     final active = _detachSession();
     await opening?.close();
@@ -2071,8 +2767,18 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
     ++_generation;
     ++_discoveryGeneration;
     ++_connectionFlowGeneration;
+    ++_autoReconnectGeneration;
+    _autoReconnectTimer?.cancel();
+    _autoReconnectTimer = null;
+    _autoReconnectActive = false;
+    _autoReconnectExhausted = false;
+    _autoReconnectAttemptInFlight = false;
+    _autoReconnectTarget = null;
+    _detachSessionLoss(_opening);
+    _detachSessionLoss(_adapter);
     WidgetsBinding.instance.removeObserver(this);
     await _events.cancel();
+    await _routeEvents.cancel();
     queue.removeListener(_queueChanged);
     await queue.close();
     _disposeCalendarControllers();

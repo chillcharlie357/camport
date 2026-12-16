@@ -23,9 +23,13 @@ class TransferBackground {
 
   final MethodChannel _channel;
   final _events = StreamController<BackgroundTransferEvent>.broadcast();
+  final _networkRoutes = StreamController<Map<String, Object?>>.broadcast();
+  final _networkLosses = StreamController<int>.broadcast();
   bool _disposed = false;
 
   Stream<BackgroundTransferEvent> get events => _events.stream;
+  Stream<Map<String, Object?>> get networkRoutes => _networkRoutes.stream;
+  Stream<int> get networkLosses => _networkLosses.stream;
 
   /// Android's notification visibility after start. Other platforms may omit it.
   bool? get notificationsEnabled => _notificationsEnabled;
@@ -78,21 +82,76 @@ class TransferBackground {
   /// Pins future process sockets/DNS to the current Wi-Fi, including camera APs
   /// without internet. Call before opening the PTP/IP session and check connected.
   /// An optional host is the IPv4 gateway, not proof of a compatible camera.
+  String? _expectedHost;
+  String? _expectedSsid;
+  bool _expectedHidden = false;
+
+  /// Supplies the camera identity the next [prepareNetwork] call must match.
+  /// The native layer refuses to bind an unrelated Wi-Fi.
+  void configureCameraNetwork({
+    String? expectedHost,
+    String? expectedSsid,
+    bool expectedHidden = false,
+  }) {
+    _expectedHost = expectedHost;
+    _expectedSsid = expectedSsid;
+    _expectedHidden = expectedHidden;
+  }
+
   Future<Map<String, Object?>> prepareNetwork() async {
-    final result = await _invoke<Object?>('prepareNetwork');
-    if (result is! Map ||
-        result['connected'] is! bool ||
-        result['message'] is! String ||
-        (result['host'] != null && result['host'] is! String)) {
-      throw const FormatException(
-        'Invalid background transfer network response',
-      );
+    final result = await _invoke<Object?>('prepareNetwork', {
+      'expectedHost': ?_expectedHost,
+      'expectedSsid': ?_expectedSsid,
+      'expectedHidden': _expectedHidden,
+    });
+    return _parseNetworkResult(
+      result,
+      'Invalid background transfer network response',
+    );
+  }
+
+  /// Records which foreground camera pages currently need the camera route.
+  /// Platforms that do not isolate the route may ignore this signal.
+  ///
+  /// When activating an already-known route, Android may return the resulting
+  /// route description (or `null` when there is nothing to rebind).
+  Future<Map<String, Object?>?> setCameraRouteActive(bool active) async {
+    try {
+      final result = await _invoke<Object?>('setCameraRouteActive', {
+        'active': active,
+        if (active) ...{
+          'expectedHost': ?_expectedHost,
+          'expectedSsid': ?_expectedSsid,
+          'expectedHidden': _expectedHidden,
+        },
+      });
+      if (result is Map) {
+        return _parseNetworkResult(
+          result,
+          'Invalid setCameraRouteActive response',
+        );
+      }
+      return null;
+    } on UnsupportedError {
+      return null;
     }
-    return Map<String, Object?>.from(result);
   }
 
   /// Disconnect only after the runner has stopped; Android rejects active work.
-  Future<void> releaseNetwork() => _invoke<void>('releaseNetwork');
+  Future<void> releaseNetwork() {
+    _expectedHost = null;
+    _expectedSsid = null;
+    _expectedHidden = false;
+    return _invoke<void>('releaseNetwork');
+  }
+
+  Future<bool> localOnlyConcurrencySupported() async {
+    try {
+      return await _invoke<bool>('localOnlyConcurrencySupported') ?? false;
+    } on UnsupportedError {
+      return false;
+    }
+  }
 
   Future<void> openWifiSettings() => _invoke<void>('openWifiSettings');
 
@@ -119,11 +178,36 @@ class TransferBackground {
       'security': security,
       'hidden': hidden,
     });
-    if (result is! Map ||
-        result['connected'] is! bool ||
-        result['message'] is! String ||
-        (result['host'] != null && result['host'] is! String)) {
-      throw const FormatException('Invalid joinCameraWifi response');
+    return _parseNetworkResult(result, 'Invalid joinCameraWifi response');
+  }
+
+  Map<String, Object?> _parseNetworkResult(Object? result, String message) {
+    if (result is! Map || result['connected'] is! bool) {
+      throw FormatException(message);
+    }
+    if (result['message'] != null && result['message'] is! String) {
+      throw FormatException(message);
+    }
+    if (result['host'] != null && result['host'] is! String) {
+      throw FormatException(message);
+    }
+    for (final key in const [
+      'originalWifiRetained',
+      'localOnlyConcurrency',
+      'fallback',
+      'internetAvailable',
+      'restoreFailed',
+    ]) {
+      final value = result[key];
+      if (value != null && value is! bool) throw FormatException(message);
+    }
+    for (final key in const ['routeMode', 'reason']) {
+      final value = result[key];
+      if (value != null && value is! String) throw FormatException(message);
+    }
+    final routeToken = result['routeToken'];
+    if (routeToken != null && (routeToken is! int || routeToken < 0)) {
+      throw FormatException(message);
     }
     return Map<String, Object?>.from(result);
   }
@@ -144,10 +228,35 @@ class TransferBackground {
   }
 
   Future<void> _handleCall(MethodCall call) async {
+    if (call.method == 'networkStatus') {
+      final route = _parseNetworkResult(
+        call.arguments,
+        'Invalid background transfer network status',
+      );
+      if (!_disposed) _networkRoutes.add(route);
+      return;
+    }
     if (call.method != 'event') {
       throw MissingPluginException(
         'Unknown background transfer callback: ${call.method}',
       );
+    }
+    if (call.arguments case final Map<Object?, Object?> payload) {
+      if (payload['event'] == 'networkLost') {
+        final token = payload['routeToken'];
+        if (token == null) {
+          if (!_disposed) {
+            _events.add(BackgroundTransferEvent.networkLost);
+          }
+        } else if (token is! int || token < 0) {
+          throw const FormatException(
+            'Invalid background transfer network loss',
+          );
+        } else if (!_disposed) {
+          _networkLosses.add(token);
+        }
+      }
+      return;
     }
     for (final event in BackgroundTransferEvent.values) {
       if (call.arguments == event.name) {
@@ -163,5 +272,7 @@ class TransferBackground {
     _disposed = true;
     _channel.setMethodCallHandler(null);
     await _events.close();
+    await _networkRoutes.close();
+    await _networkLosses.close();
   }
 }

@@ -35,6 +35,7 @@ env:
   FLUTTER_SUPPRESS_ANALYTICS: 'true'
   BUILD_NAME: ${{ inputs.version }}
   BUILD_NUMBER: ${{ inputs.build_number }}
+  PROJECT_CERT_SHA256: a1353154ca70fa3e9ca0acfe7a5f0cb96ef55c31d758bbfd0d06cada178a8938
 
 jobs:
   android:
@@ -80,26 +81,43 @@ jobs:
             -storepass ci-validation-only -keypass ci-validation-only \
             -alias ci-validation -keyalg RSA -keysize 2048 -validity 1 \
             -dname 'CN=CI validation only' -noprompt
-      - name: Build and verify release-mode APK
+      - name: Build and verify universal and ABI-split release-mode APKs
         env:
           DISTRIBUTION_BUILD: ${{ inputs.signed }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          suffix=android.apk
+          validation_suffix=""
           if [[ "$DISTRIBUTION_BUILD" != true ]]; then
             export ANDROID_KEYSTORE_PASSWORD=ci-validation-only
             export ANDROID_KEY_PASSWORD=ci-validation-only
             export ANDROID_KEY_ALIAS=ci-validation
-            suffix=android-validation.apk
+            validation_suffix="-validation"
           fi
-          flutter build apk --release --build-name "$BUILD_NAME" --build-number "$BUILD_NUMBER"
-          python3 tool/check_release_apk.py build/app/outputs/flutter-apk/app-release.apk
-          signers=("$ANDROID_HOME"/build-tools/*/apksigner)
-          "${signers[-1]}" verify --verbose --print-certs build/app/outputs/flutter-apk/app-release.apk
           mkdir -p dist
-          cp build/app/outputs/flutter-apk/app-release.apk "dist/camport-$BUILD_NAME-$suffix"
+          flutter build apk --release --build-name "$BUILD_NAME" --build-number "$BUILD_NUMBER"
+          cp build/app/outputs/flutter-apk/app-release.apk \
+            "dist/camport-$BUILD_NAME-android$validation_suffix.apk"
+          flutter build apk --release --split-per-abi --build-name "$BUILD_NAME" --build-number "$BUILD_NUMBER"
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            src="build/app/outputs/flutter-apk/app-$abi-release.apk"
+            test -s "$src"
+            cp "$src" "dist/camport-$BUILD_NAME-$abi$validation_suffix.apk"
+          done
+          test "$(find dist -maxdepth 1 -name '*.apk' -type f | wc -l)" -eq 4
+          python3 tool/check_release_apk.py --abi-layout dist/*.apk
+          verify_args=(
+            --version "$BUILD_NAME"
+            --build-number "$BUILD_NUMBER"
+          )
+          if [[ "$DISTRIBUTION_BUILD" == true ]]; then
+            verify_args+=(--expected-signer-digest "$PROJECT_CERT_SHA256")
+          else
+            verify_args+=(--validation)
+          fi
+          python3 tool/verify_release_apks.py "${verify_args[@]}" dist/*.apk
+          ls -lh dist
       - name: Remove temporary key
         if: always()
         run: |

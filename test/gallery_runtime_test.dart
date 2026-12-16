@@ -39,6 +39,9 @@ class _CameraBackground extends TransferBackground {
     : super(channel: const MethodChannel('test/gallery-runtime-background'));
 
   @override
+  Future<Map<String, Object?>?> setCameraRouteActive(bool active) async => null;
+
+  @override
   Future<Map<String, Object?>> prepareNetwork() async => {
     'connected': true,
     'host': '192.168.1.1',

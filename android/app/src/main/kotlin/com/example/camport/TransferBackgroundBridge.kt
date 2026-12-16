@@ -10,7 +10,6 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
-import android.util.Log
 import android.widget.Toast
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodCall
@@ -23,6 +22,7 @@ class TransferBackgroundBridge(private val app: CameraTransferApplication) : Met
     private var channel: MethodChannel? = null
     private var activity = WeakReference<MainActivity>(null)
     private var resumed = false
+    private var visible = false
     private var closingTask = false
     private var pendingStart: MethodChannel.Result? = null
     private var startToken = 0L
@@ -33,6 +33,10 @@ class TransferBackgroundBridge(private val app: CameraTransferApplication) : Met
     private var pendingJoinArgs: JoinArgs? = null
     private var joinPermissionRequest: Pair<Int, List<String>>? = null
     private var nextLocalPermissionRequestCode = 5_000
+    private var pageRouteRequested = false
+    private var lastPrepareHost: String? = null
+    private var lastPrepareSsid: String? = null
+    private var lastPrepareHidden: Boolean = false
 
     private class JoinArgs(
         val ssid: String,
@@ -42,8 +46,14 @@ class TransferBackgroundBridge(private val app: CameraTransferApplication) : Met
     )
     internal var service: CameraTransferService? = null
         private set
-    private val network = TransferNetwork(app) {
-        emit("networkLost")
+    private val network = TransferNetwork(app, { route ->
+        channel?.invokeMethod("networkStatus", route)
+    }) { token ->
+        pageRouteRequested = false
+        lastPrepareHost = null
+        lastPrepareSsid = null
+        lastPrepareHidden = false
+        channel?.invokeMethod("event", mapOf("event" to "networkLost", "routeToken" to token))
         failStart("network_lost", "Camera Wi-Fi was lost; reconnect before resuming")
         stopRuntime()
     }
@@ -71,13 +81,39 @@ class TransferBackgroundBridge(private val app: CameraTransferApplication) : Met
     }
 
     fun activityResumed(value: MainActivity, valueResumed: Boolean) {
-        if (activity.get() === value) resumed = valueResumed
+        if (activity.get() !== value) return
+        resumed = valueResumed
+        if (valueResumed) {
+            visible = true
+            network.resumeForeground()
+            if (pageRouteRequested && localNetworkPermissionFailure() == null &&
+                network.setCameraRouteActive(
+                    true,
+                    lastPrepareHost,
+                    lastPrepareSsid,
+                    lastPrepareHidden,
+                )?.get("connected") == false) {
+                failStart("camera_route_unavailable", "Camera route is unavailable; reconnect before resuming")
+            }
+        }
+    }
+
+    fun activityStopped(value: MainActivity) {
+        if (activity.get() !== value) return
+        resumed = false
+        visible = false
+        if (pendingJoin != null || joinPermissionRequest != null ||
+            pendingNetworkPrepare != null || localPermissionRequest != null) {
+            return
+        }
+        network.suspendForeground()
     }
 
     fun detachActivity(value: MainActivity, finishing: Boolean) {
         if (activity.get() !== value) return
         activity.clear()
         resumed = false
+        visible = false
         if (finishing) taskRemoved()
         else if (closingTask) scheduleClosedEngineCleanup()
     }
@@ -106,11 +142,46 @@ class TransferBackgroundBridge(private val app: CameraTransferApplication) : Met
                     stopRuntime()
                     result.success(null)
                 }
-                "prepareNetwork" -> prepareNetwork(result)
+                "prepareNetwork" -> {
+                    lastPrepareHost = call.argument<String>("expectedHost")
+                    lastPrepareSsid = call.argument<String>("expectedSsid")
+                    lastPrepareHidden = call.argument<Boolean>("expectedHidden") ?: false
+                    prepareNetwork(result)
+                }
+                "localOnlyConcurrencySupported" -> result.success(network.localOnlyConcurrencySupported)
+                "setCameraRouteActive" -> {
+                    val active = call.argument<Boolean>("active")
+                        ?: throw IllegalArgumentException("active is required")
+                    pageRouteRequested = active
+                    val description = if (!active) {
+                        network.setCameraRouteActive(false)
+                        null
+                    } else if (visible && localNetworkPermissionFailure() == null) {
+                        val expectedHost =
+                            call.argument<String>("expectedHost") ?: lastPrepareHost
+                        val expectedSsid =
+                            call.argument<String>("expectedSsid") ?: lastPrepareSsid
+                        val expectedHidden =
+                            call.argument<Boolean>("expectedHidden") ?: lastPrepareHidden
+                        network.setCameraRouteActive(
+                            true,
+                            expectedHost,
+                            expectedSsid,
+                            expectedHidden,
+                        )
+                    } else {
+                        null
+                    }
+                    result.success(description)
+                }
                 "releaseNetwork" -> {
                     check(service == null && pendingStart == null) { "Stop the active transfer before releasing Wi-Fi" }
                     cancelNetworkPreparation("已取消网络准备并断开相机会话。")
                     cancelJoin("已取消连接相机 Wi-Fi 并断开相机会话。")
+                    pageRouteRequested = false
+                    lastPrepareHost = null
+                    lastPrepareSsid = null
+                    lastPrepareHidden = false
                     network.release()
                     result.success(null)
                 }
@@ -230,10 +301,20 @@ class TransferBackgroundBridge(private val app: CameraTransferApplication) : Met
             val failure = localNetworkPermissionFailure()
             if (failure != null) {
                 result.success(failure)
+            } else if (!visible && service == null && pendingStart == null) {
+                result.success(joinDenied(null, "foregroundRequired", "请回到前台继续连接相机。"))
             } else {
-                result.success(network.prepare(
-                    explicit = true, canReplace = service == null && pendingStart == null,
-                ))
+                val route = network.prepare(
+                    explicit = true,
+                    canReplace = service == null && pendingStart == null,
+                    expectedHost = lastPrepareHost,
+                    expectedSsid = lastPrepareSsid,
+                    expectedHidden = lastPrepareHidden,
+                )
+                if (route["connected"] == true) {
+                    if (lastPrepareHost == null) lastPrepareHost = route["host"] as? String
+                }
+                result.success(route)
             }
         } catch (_: SecurityException) {
             result.success(localNetworkDenied(
@@ -250,7 +331,9 @@ class TransferBackgroundBridge(private val app: CameraTransferApplication) : Met
         require(!ssid.isNullOrBlank()) { "ssid is required" }
         val password = call.argument<String>("password") ?: ""
         val security = call.argument<String>("security") ?: "nopass"
-        require(security == "WPA" || security == "nopass") { "security must be 'WPA' or 'nopass'" }
+        require(security == "WPA" || security == "WEP" || security == "nopass") {
+            "security must be 'WPA', 'WEP' or 'nopass'"
+        }
         require(security != "WPA" || password.isNotBlank()) { "password is required for WPA" }
         val hidden = call.argument<Boolean>("hidden") ?: false
         if (Build.VERSION.SDK_INT < 29) {
@@ -309,17 +392,24 @@ class TransferBackgroundBridge(private val app: CameraTransferApplication) : Met
     }
 
     private fun startJoin(args: JoinArgs, result: MethodChannel.Result) {
-        Log.i("CameraTransfer", "Starting camera Wi-Fi network request")
+        lastPrepareHost = null
+        lastPrepareSsid = args.ssid
+        lastPrepareHidden = args.hidden
         pendingJoin = result
         pendingJoinArgs = args
         network.joinCameraWifi(args.ssid, args.password, args.security, args.hidden) { description ->
             val pending = pendingJoin
             pendingJoin = null
             pendingJoinArgs = null
-            Log.i(
-                "CameraTransfer",
-                "Camera Wi-Fi request completed connected=${description["connected"]} gateway=${description["host"] ?: "unknown"}",
-            )
+            if (description["connected"] == true) {
+                lastPrepareHost = description["host"] as? String
+                lastPrepareSsid = args.ssid
+                lastPrepareHidden = args.hidden
+            } else {
+                lastPrepareHost = null
+                lastPrepareSsid = null
+                lastPrepareHidden = false
+            }
             pending?.success(description)
         }
     }
@@ -330,7 +420,6 @@ class TransferBackgroundBridge(private val app: CameraTransferApplication) : Met
         pendingJoin = result
         pendingJoinArgs = args
         joinPermissionRequest = code to permissions
-        Log.i("CameraTransfer", "Requesting Wi-Fi permissions count=${permissions.size}")
         try {
             activity.get()!!.requestPermissions(permissions.toTypedArray(), code)
         } catch (_: RuntimeException) {
@@ -399,8 +488,29 @@ class TransferBackgroundBridge(private val app: CameraTransferApplication) : Met
         check(activity.get() != null && resumed && !closingTask) {
             "Start camera transfer while the app is visible, before returning to the background"
         }
-        val route = network.prepare(explicit = false)
-        check(route["connected"] == true) { route["message"].toString() }
+        val route = try {
+            network.prepare(
+                explicit = true,
+                canReplace = service == null && pendingStart == null,
+                expectedHost = lastPrepareHost,
+                expectedSsid = lastPrepareSsid,
+                expectedHidden = lastPrepareHidden,
+            )
+        } catch (error: RuntimeException) {
+            network.releaseAfterTransfer()
+            throw error
+        }
+        if (route["connected"] != true) {
+            network.releaseAfterTransfer()
+            throw IllegalStateException(route["message"].toString())
+        }
+        try {
+            network.setServiceActive(true)
+        } catch (error: RuntimeException) {
+            network.releaseAfterTransfer()
+            throw error
+        }
+        if (route["host"] is String) lastPrepareHost = route["host"] as String
         pendingStart = result
         val token = ++startToken
         main.postDelayed(startDeadline, 15_000)
@@ -424,6 +534,7 @@ class TransferBackgroundBridge(private val app: CameraTransferApplication) : Met
             return
         }
         service = value
+        network.setServiceActive(true, "service_started")
         main.removeCallbacks(startDeadline)
         val host = activity.get()
         if (Build.VERSION.SDK_INT >= 33 &&
@@ -455,16 +566,13 @@ class TransferBackgroundBridge(private val app: CameraTransferApplication) : Met
                 app.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED
             }
             if (stillMissing.isNotEmpty()) {
-                Log.w("CameraTransfer", "Wi-Fi permissions denied count=${stillMissing.size}")
                 result.success(joinDenied(
                     stillMissing.joinToString(","), "permissionDenied",
                     "连接相机 Wi-Fi 所需权限未获允许（${stillMissing.joinToString(", ")}）；请在系统应用设置中允许后重试。应用未自动连接相机或切换 Wi-Fi。",
                 ))
             } else if (Build.VERSION.SDK_INT in 29..32 && !locationEnabled()) {
-                Log.w("CameraTransfer", "Wi-Fi permissions granted but location service is disabled")
                 result.success(joinDenied(null, "locationDisabled", "连接相机 Wi-Fi 需要开启系统定位服务；请在系统设置中开启定位后重试。"))
             } else {
-                Log.i("CameraTransfer", "Wi-Fi permissions granted")
                 startJoin(args, result)
             }
             return
@@ -535,8 +643,10 @@ class TransferBackgroundBridge(private val app: CameraTransferApplication) : Met
     }
 
     internal fun serviceStopped(value: CameraTransferService) {
-        if (service === value) service = null
-        network.releaseAfterTransfer()
+        if (service === value) {
+            service = null
+            network.releaseAfterTransfer()
+        }
     }
 
     internal fun serviceDestroyed(value: CameraTransferService) {
@@ -559,6 +669,10 @@ class TransferBackgroundBridge(private val app: CameraTransferApplication) : Met
         cancelJoin("Dart 引擎已停止；相机 Wi-Fi 连接已取消，下次打开应用后可重新扫码。")
         localPermissionRequest = null
         joinPermissionRequest = null
+        pageRouteRequested = false
+        lastPrepareHost = null
+        lastPrepareSsid = null
+        lastPrepareHidden = false
         failStart("engine_stopped", "The Dart engine stopped; resume the persisted queue on next launch")
         try {
             stopRuntime()
@@ -574,6 +688,10 @@ class TransferBackgroundBridge(private val app: CameraTransferApplication) : Met
         localPermissionRequest = null
         joinPermissionRequest = null
         permissionInFlight = false
+        pageRouteRequested = false
+        lastPrepareHost = null
+        lastPrepareSsid = null
+        lastPrepareHidden = false
         if (service != null || pendingStart != null) emit("pauseRequested")
         failStart("task_closed", "The application task was closed")
         try {
@@ -605,9 +723,15 @@ class TransferBackgroundBridge(private val app: CameraTransferApplication) : Met
     }
 
     private fun stopRuntime() {
-        service?.finishTransfer()
-        app.stopService(Intent(app, CameraTransferService::class.java))
-        network.releaseAfterTransfer()
+        try {
+            service?.finishTransfer()
+        } finally {
+            try {
+                app.stopService(Intent(app, CameraTransferService::class.java))
+            } finally {
+                network.releaseAfterTransfer()
+            }
+        }
     }
 
     companion object {

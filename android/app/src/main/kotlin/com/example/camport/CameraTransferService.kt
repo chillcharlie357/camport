@@ -13,7 +13,6 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
-import android.util.Log
 
 /** Protects the Application's existing Dart engine; contains no transfer worker. */
 class CameraTransferService : Service() {
@@ -166,10 +165,16 @@ class CameraTransferService : Service() {
         wifiLock = null
         val wake = wakeLock
         wakeLock = null
-        runCatching { if (wifi?.isHeld == true) wifi.release() }
-            .onFailure { Log.w("CameraTransfer", "Could not release Wi-Fi lock", it) }
-        runCatching { if (wake?.isHeld == true) wake.release() }
-            .onFailure { Log.w("CameraTransfer", "Could not release wake lock", it) }
+        try {
+            if (wifi?.isHeld == true) wifi.release()
+        } catch (_: RuntimeException) {
+            // Best-effort cleanup: the other lock must still be released.
+        }
+        try {
+            if (wake?.isHeld == true) wake.release()
+        } catch (_: RuntimeException) {
+            // Best-effort cleanup during service teardown.
+        }
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {

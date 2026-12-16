@@ -19,6 +19,13 @@ class RuntimeBackground extends TransferBackground {
     : super(channel: const MethodChannel('test/runtime-background'));
   var starts = 0;
   var protected = false;
+  final routeChanges = <bool>[];
+  @override
+  Future<Map<String, Object?>?> setCameraRouteActive(bool active) async {
+    routeChanges.add(active);
+    return null;
+  }
+
   @override
   Future<void> start({required int pendingFiles}) async {
     starts++;

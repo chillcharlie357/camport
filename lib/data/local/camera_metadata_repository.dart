@@ -1,5 +1,7 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:crypto/crypto.dart';
 
@@ -33,12 +35,39 @@ abstract interface class CameraMetadataStore {
 /// Atomic, schema-checked JSON snapshots. A corrupt file is ignored instead of
 /// being allowed to break the calendar; the camera scan then rebuilds it.
 final class FileCameraMetadataStore implements CameraMetadataStore {
-  FileCameraMetadataStore({required this.directory});
+  FileCameraMetadataStore({
+    required this.directory,
+    this.maxTotalBytes = defaultMaxTotalBytes,
+    this.maxEntryBytes = defaultMaxEntryBytes,
+    DateTime Function()? now,
+  }) : _now = now ?? DateTime.now {
+    if (maxTotalBytes <= 0) {
+      throw ArgumentError.value(maxTotalBytes, 'maxTotalBytes');
+    }
+    if (maxEntryBytes <= 0) {
+      throw ArgumentError.value(maxEntryBytes, 'maxEntryBytes');
+    }
+    if (maxEntryBytes > maxTotalBytes) {
+      throw ArgumentError.value(
+        maxEntryBytes,
+        'maxEntryBytes',
+        'Cannot exceed maxTotalBytes',
+      );
+    }
+  }
 
   static const int _schemaVersion = 2;
-  static const int _maxBytes = 64 * 1024 * 1024;
-  static final _pending = <String, Object>{};
+  static const int _maxTouchMs = 8640000000000000;
+  static const int defaultMaxTotalBytes = 128 * 1024 * 1024;
+  static const int defaultMaxEntryBytes = 64 * 1024 * 1024;
+  static final _managedName = RegExp(r'^[0-9a-f]{64}\.json$');
+  static final _locks = <String, Future<void>>{};
   final Directory directory;
+  final int maxTotalBytes;
+  final int maxEntryBytes;
+  final DateTime Function() _now;
+  bool _observed = false;
+  int _lastTouchMs = 0;
 
   String _key(String cameraId) =>
       sha256.convert(utf8.encode(cameraId)).toString();
@@ -46,23 +75,188 @@ final class FileCameraMetadataStore implements CameraMetadataStore {
   File _file(String cameraId) =>
       File('${directory.path}/${_key(cameraId)}.json');
 
+  Future<T> _serialized<T>(Future<T> Function() action) {
+    final key = directory.absolute.path;
+    final previous = _locks[key] ?? Future<void>.value();
+    final result = previous.then((_) => action());
+    final tail = result.then<void>(
+      (_) {},
+      onError: (Object _, StackTrace _) {},
+    );
+    _locks[key] = tail;
+    unawaited(
+      tail.then((_) {
+        if (identical(_locks[key], tail)) _locks.remove(key);
+      }),
+    );
+    return result;
+  }
+
+  Future<void> _observeExisting() async {
+    if (_observed) return;
+    _observed = true;
+    try {
+      await for (final entity in directory.list(followLinks: false)) {
+        if (entity is! File ||
+            !_managedName.hasMatch(entity.uri.pathSegments.last)) {
+          continue;
+        }
+        try {
+          final stat = await entity.stat();
+          final touched = stat.modified.millisecondsSinceEpoch;
+          _lastTouchMs = max(_lastTouchMs, touched);
+        } on FileSystemException {
+          // A disappearing cache entry is a miss, not a fatal store error.
+        }
+      }
+    } on FileSystemException {
+      // The store creates its directory on the first write.
+    }
+  }
+
+  Future<int> _diskTouchFloor(File target) async {
+    var latest = 0;
+    try {
+      latest = (await target.stat()).modified.millisecondsSinceEpoch;
+    } on FileSystemException {
+      // A missing target is normal before the first write.
+    }
+    try {
+      await for (final entity in directory.list(followLinks: false)) {
+        if (entity is! File ||
+            !_managedName.hasMatch(entity.uri.pathSegments.last)) {
+          continue;
+        }
+        try {
+          final modified = await entity.stat();
+          latest = max(latest, modified.modified.millisecondsSinceEpoch);
+        } on FileSystemException {
+          // Skip entries that vanished while sampling.
+        }
+      }
+    } on FileSystemException {
+      // Keep the target's persisted timestamp if the directory is unavailable.
+    }
+    return latest;
+  }
+
+  int _nextTouchMs(int diskFloor) {
+    final current = _now().toUtc().millisecondsSinceEpoch;
+    final latest = max(_lastTouchMs, diskFloor);
+    final next = current > latest
+        ? current
+        : latest < _maxTouchMs
+        ? latest + 1
+        : latest;
+    _lastTouchMs = next;
+    return next;
+  }
+
+  Future<void> _touch(File file) async {
+    final stamp = _nextTouchMs(await _diskTouchFloor(file));
+    try {
+      await file.setLastModified(
+        DateTime.fromMillisecondsSinceEpoch(stamp, isUtc: true),
+      );
+    } on FileSystemException {
+      // Only the persisted mtime can guarantee cross-instance recency order.
+    }
+  }
+
+  Future<void> _deleteManaged(File file) async {
+    try {
+      if (await FileSystemEntity.type(file.path, followLinks: false) ==
+          FileSystemEntityType.file) {
+        await file.delete();
+      }
+    } on FileSystemException {
+      // A stale cache is harmless; the next scan rewrites it.
+    }
+  }
+
+  Future<void> _enforceBudget({String? protectedPath}) async {
+    final entries = <({File file, String path, int bytes, int access})>[];
+    var total = 0;
+    try {
+      await for (final entity in directory.list(followLinks: false)) {
+        if (entity is! File ||
+            !_managedName.hasMatch(entity.uri.pathSegments.last)) {
+          continue;
+        }
+        final path = entity.absolute.path;
+        try {
+          final stat = await entity.stat();
+          if (stat.size > maxEntryBytes && path != protectedPath) {
+            await _deleteManaged(entity);
+            continue;
+          }
+          entries.add((
+            file: entity,
+            path: path,
+            bytes: stat.size,
+            access: stat.modified.millisecondsSinceEpoch,
+          ));
+          total += stat.size;
+        } on FileSystemException {
+          // Skip entries that vanished while scanning.
+        }
+      }
+    } on FileSystemException {
+      return;
+    }
+    if (total <= maxTotalBytes) return;
+    entries.sort((left, right) => left.access.compareTo(right.access));
+    for (final entry in entries) {
+      if (total <= maxTotalBytes) break;
+      if (entry.path == protectedPath) continue;
+      try {
+        if (await FileSystemEntity.type(entry.file.path, followLinks: false) !=
+            FileSystemEntityType.file) {
+          continue;
+        }
+        await entry.file.delete();
+        total -= entry.bytes;
+      } on FileSystemException {
+        // Continue evicting other snapshots if one cannot be removed.
+      }
+    }
+  }
+
   @override
   Future<CameraMetadataSnapshot?> read(String cameraId) async {
     if (cameraId.isEmpty) return null;
-    final file = _file(cameraId);
-    try {
-      final type = await FileSystemEntity.type(file.path, followLinks: false);
-      if (type != FileSystemEntityType.file) return null;
-      if (await file.length() > _maxBytes) return null;
-      final decoded = jsonDecode(await file.readAsString());
-      return _decode(decoded, cameraId);
-    } on FormatException {
-      return null;
-    } on FileSystemException {
-      return null;
-    } on TypeError {
-      return null;
-    }
+    return _serialized(() async {
+      await _observeExisting();
+      final file = _file(cameraId);
+      try {
+        final type = await FileSystemEntity.type(file.path, followLinks: false);
+        if (type != FileSystemEntityType.file) return null;
+        if (await file.length() > maxEntryBytes) {
+          await _deleteManaged(file);
+          return null;
+        }
+        final decoded = jsonDecode(await file.readAsString());
+        final snapshot = _decode(decoded, cameraId);
+        if (snapshot == null) {
+          await _deleteManaged(file);
+        } else {
+          await _touch(file);
+        }
+        await _enforceBudget(protectedPath: file.absolute.path);
+        return snapshot;
+      } on FormatException {
+        await _deleteManaged(file);
+        await _enforceBudget();
+        return null;
+      } on FileSystemException {
+        await _enforceBudget();
+        return null;
+      } on TypeError {
+        await _deleteManaged(file);
+        await _enforceBudget();
+        return null;
+      }
+    });
   }
 
   @override
@@ -83,22 +277,32 @@ final class FileCameraMetadataStore implements CameraMetadataStore {
     }
     data['checksum'] = _checksum(data);
     final encoded = utf8.encode(jsonEncode(data));
-    if (encoded.length > _maxBytes) {
+    if (encoded.length > maxEntryBytes || encoded.length > maxTotalBytes) {
       throw FileSystemException('Metadata snapshot is too large', target.path);
     }
-    final key = target.absolute.path;
-    final token = _pending[key] = Object();
-    Directory? staging;
-    try {
+    return _serialized(() async {
+      await _observeExisting();
       await directory.create(recursive: true);
-      staging = await directory.createTemp('metadata-');
-      final part = File('${staging.path}/snapshot.part');
-      await part.writeAsBytes(encoded, flush: true);
-      if (_pending[key] == token) await part.rename(target.path);
-    } finally {
-      if (_pending[key] == token) _pending.remove(key);
-      if (staging != null) await staging.delete(recursive: true);
-    }
+      final type = await FileSystemEntity.type(target.path, followLinks: false);
+      if (type != FileSystemEntityType.notFound &&
+          type != FileSystemEntityType.file) {
+        throw FileSystemException(
+          'Metadata snapshot target is not a regular file',
+          target.path,
+        );
+      }
+      Directory? staging;
+      try {
+        staging = await directory.createTemp('metadata-');
+        final part = File('${staging.path}/snapshot.part');
+        await part.writeAsBytes(encoded, flush: true);
+        await part.rename(target.path);
+        await _touch(target);
+        await _enforceBudget(protectedPath: target.absolute.path);
+      } finally {
+        if (staging != null) await staging.delete(recursive: true);
+      }
+    });
   }
 
   String _checksum(Map<String, Object?> data) =>
@@ -107,13 +311,10 @@ final class FileCameraMetadataStore implements CameraMetadataStore {
   @override
   Future<void> delete(String cameraId) async {
     if (cameraId.isEmpty) return;
-    final file = _file(cameraId);
-    _pending.remove(file.absolute.path);
-    try {
-      if (await file.exists()) await file.delete();
-    } on FileSystemException {
-      // A stale snapshot is harmless; the next successful scan replaces it.
-    }
+    return _serialized(() async {
+      await _observeExisting();
+      await _deleteManaged(_file(cameraId));
+    });
   }
 
   Map<String, Object?> _encode(CameraMetadataSnapshot snapshot) => {

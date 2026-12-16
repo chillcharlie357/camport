@@ -18,6 +18,18 @@ TAG_PATTERN = re.compile(
     r"(?:\.(?P<channel_number>\d+))?)?$"
 )
 PRERELEASE_CHANNELS = {"test", "beta", "rc", "alpha"}
+ANDROID_SPLIT_ABIS = ("arm64-v8a", "armeabi-v7a", "x86_64")
+ANDROID_RECOMMENDED_ABI = "arm64-v8a"
+# Flutter adds up to 4000 to split APK version codes (x86_64).
+MAX_BUILD_NUMBER = 2_100_000_000 - 4_000
+
+
+def android_package_names(version):
+    """Stable distribution file names for the universal and split APKs."""
+    return [
+        f"camport-{version}-android.apk",
+        *(f"camport-{version}-{abi}.apk" for abi in ANDROID_SPLIT_ABIS),
+    ]
 
 
 def parse_tag(tag):
@@ -58,7 +70,11 @@ def gh_command(*args):
         )
         if (
             args[0] == "api"
-            and ("/releases/tags/" in path or "/git/ref/tags/" in path)
+            and (
+                "/releases/tags/" in path
+                or "/git/ref/tags/" in path
+                or "/commits/" in path
+            )
             and "(HTTP 404)" in result.stderr
         ):
             return None
@@ -91,6 +107,20 @@ def tag_commit(repo, tag, gh):
     raise ValueError("Too many nested annotated tags")
 
 
+def commitish_commit(repo, commitish, gh):
+    if not isinstance(commitish, str) or not commitish:
+        return None
+    if re.fullmatch(r"[0-9a-f]{40}", commitish):
+        return commitish
+    commit = gh("api", f"repos/{repo}/commits/{quote(commitish, safe='')}")
+    if not isinstance(commit, dict):
+        return None
+    sha = commit.get("sha")
+    if isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{40}", sha):
+        return sha
+    return None
+
+
 def find_release(repo, tag, gh=gh_command):
     """Return a published or draft release for ``tag``, if one exists."""
     published = gh("api", f"repos/{repo}/releases/tags/{tag}")
@@ -114,14 +144,49 @@ def await_assets(repo, release_id, expected, gh=gh_command, attempts=12, delay=5
     """Wait until uploaded release assets are visible on the release id."""
     for _ in range(attempts):
         release = gh("api", f"repos/{repo}/releases/{release_id}")
-        if release and {asset["name"] for asset in release.get("assets", [])} == expected:
+        assets = (release or {}).get("assets", [])
+        names = [asset.get("name") for asset in assets]
+        present = set(names)
+        metadata_ready = all(
+            type(asset.get("size")) is int
+            and asset["size"] > 0
+            and isinstance(asset.get("digest"), str)
+            and re.fullmatch(r"sha256:[0-9a-f]{64}", asset["digest"])
+            for asset in assets
+        )
+        if (
+            release
+            and present == expected
+            and len(names) == len(expected)
+            and metadata_ready
+        ):
             return release
         time.sleep(delay)
     release = gh("api", f"repos/{repo}/releases/{release_id}")
-    present = {asset["name"] for asset in (release or {}).get("assets", [])}
-    raise ValueError(
-        f"Draft assets are incomplete: missing {sorted(expected - present)}"
+    assets = (release or {}).get("assets", [])
+    names = [asset.get("name") for asset in assets]
+    present = set(names)
+    missing = sorted(expected - present)
+    unexpected = sorted(present - expected)
+    metadata_ready = all(
+        type(asset.get("size")) is int
+        and asset["size"] > 0
+        and isinstance(asset.get("digest"), str)
+        and re.fullmatch(r"sha256:[0-9a-f]{64}", asset["digest"])
+        for asset in assets
     )
+    if (
+        not release
+        or missing
+        or unexpected
+        or len(assets) != len(expected)
+        or not metadata_ready
+    ):
+        raise ValueError(
+            "Draft assets do not match the expected release set: "
+            f"missing {missing}, unexpected {unexpected}"
+        )
+    return release
 
 
 def release_title(metadata):
@@ -136,6 +201,9 @@ def release_title(metadata):
 
 def release_body(metadata, sha, build_number):
     channel = "stable" if not metadata["prerelease"] else "pre-release"
+    version = metadata["version"]
+    recommended = f"camport-{version}-{ANDROID_RECOMMENDED_ABI}.apk"
+    universal = f"camport-{version}-android.apk"
     if metadata["prerelease"]:
         distribution = (
             "Android test/pre-release APK signed with the project release key. "
@@ -149,6 +217,11 @@ def release_body(metadata, sha, build_number):
         f"Build number: `{build_number}`\n\n"
         f"Channel: `{metadata['channel']}` ({channel})\n\n"
         f"{distribution}\n\n"
+        f"Recommended download for most Android phones: `{recommended}` "
+        f"(`{ANDROID_RECOMMENDED_ABI}`).\n\n"
+        f"Compatibility fallback: `{universal}` (universal APK with all ABIs).\n\n"
+        "The split APKs use Flutter's ABI-specific versionCode offset; install "
+        "one APK per device and keep the same signing key when upgrading.\n\n"
         "Automated builds verify packaging and signing; they do not by "
         "themselves constitute camera compatibility or hardware acceptance."
     )
@@ -179,14 +252,15 @@ def create_release(repo, metadata, sha, build_number, gh=gh_command):
 
 
 def replace_assets(repo, release, directory, names, gh=gh_command):
+    # Only drafts (or newly created releases) reach this function. Delete every
+    # existing attachment, including unexpected leftovers, before reuploading.
     for asset in release.get("assets", []):
-        if asset.get("name") in names:
-            gh(
-                "api",
-                "--method",
-                "DELETE",
-                f"repos/{repo}/releases/assets/{asset['id']}",
-            )
+        gh(
+            "api",
+            "--method",
+            "DELETE",
+            f"repos/{repo}/releases/assets/{asset['id']}",
+        )
     for name in sorted(names):
         gh(
             "api",
@@ -200,27 +274,130 @@ def replace_assets(repo, release, directory, names, gh=gh_command):
         )
 
 
+def build_release_metadata(directory, metadata, sha, build_number):
+    """Build release metadata without mutating the local asset directory."""
+    info = {
+        "tag": metadata["tag"],
+        "platform": metadata["platform"],
+        "version": metadata["version"],
+        "channel": metadata["channel"],
+        "channel_number": metadata["channel_number"],
+        "prerelease": metadata["prerelease"],
+        "build_number": build_number,
+        "commit": sha,
+        "android": "release signed",
+        "android_abi_splits": {
+            "recommended": ANDROID_RECOMMENDED_ABI,
+            "universal": f"camport-{metadata['version']}-android.apk",
+            "splits": {
+                abi: f"camport-{metadata['version']}-{abi}.apk"
+                for abi in ANDROID_SPLIT_ABIS
+            },
+        },
+    }
+    info_bytes = (json.dumps(info, indent=2) + "\n").encode("utf-8")
+    checksummed = sorted(
+        set(android_package_names(metadata["version"])) | {"BUILD-INFO.json"}
+    )
+    lines = []
+    for name in checksummed:
+        if name == "BUILD-INFO.json":
+            value = hashlib.sha256(info_bytes).hexdigest()
+        else:
+            value = digest(directory / name)
+        lines.append(f"{value}  {name}\n")
+    return {
+        "BUILD-INFO.json": info_bytes,
+        "SHA256SUMS.txt": "".join(lines).encode("utf-8"),
+    }
+
+
+def validate_release_assets(
+    release, directory, expected, *, published, generated=None
+):
+    """Refuse to advertise assets that do not match the local files."""
+    state = "Published" if published else "Uploaded"
+    assets = release.get("assets", [])
+    generated = generated or {}
+    names = [asset.get("name") for asset in assets]
+    if len(names) != len(set(names)) or set(names) != expected:
+        raise ValueError(
+            f"{state} release is incomplete or has unexpected assets; "
+            "refusing to publish it"
+        )
+    for asset in assets:
+        name = asset["name"]
+        if name in generated:
+            local_bytes = generated[name]
+            local_size = len(local_bytes)
+            local_digest = f"sha256:{hashlib.sha256(local_bytes).hexdigest()}"
+        else:
+            local = directory / name
+            if not local.is_file():
+                raise ValueError(f"Missing local asset for verification: {name}")
+            local_size = local.stat().st_size
+            local_digest = f"sha256:{digest(local)}"
+        size = asset.get("size")
+        if type(size) is not int or size <= 0:
+            raise ValueError(
+                f"{state} release asset {name} must have a positive integer size"
+            )
+        if size != local_size:
+            raise ValueError(
+                f"{state} release asset {name} size differs from the local file"
+            )
+        digest_value = asset.get("digest")
+        if not isinstance(digest_value, str) or not re.fullmatch(
+            r"sha256:[0-9a-f]{64}", digest_value
+        ):
+            raise ValueError(
+                f"{state} release asset {name} must include a valid SHA-256 digest"
+            )
+        if digest_value != local_digest:
+            raise ValueError(
+                f"{state} release asset {name} SHA-256 digest differs from the local file"
+            )
+
+
 def publish(directory, tag, sha, repo, build_number=None, gh=gh_command):
     metadata = parse_tag(tag)
     if metadata["platform"] != "android":
         raise ValueError("Only Android tags publish release assets")
     if not re.fullmatch(r"[0-9a-f]{40}", sha):
         raise ValueError("Invalid commit SHA")
-    if build_number is not None and (
-        type(build_number) is not int or not 1 <= build_number <= 2_100_000_000
-    ):
+    if type(build_number) is not int or not 1 <= build_number <= MAX_BUILD_NUMBER:
         raise ValueError("Invalid build number")
+    if not directory.is_dir():
+        raise ValueError(f"Release directory does not exist: {directory}")
 
-    package_names = {f"camport-{metadata['version']}-android.apk"}
+    package_names = set(android_package_names(metadata["version"]))
     generated = {"SHA256SUMS.txt", "BUILD-INFO.json"}
-    found = {path.name for path in directory.iterdir()}
-    if not package_names <= found or found - package_names - generated:
-        raise ValueError("Release requires exactly the Android package")
-    if any(
-        path.is_symlink() or not path.is_file() or path.stat().st_size == 0
-        for path in directory.iterdir()
-    ):
-        raise ValueError("Release assets must be nonempty regular files")
+    entries = sorted(directory.iterdir(), key=lambda path: path.name)
+    names = [path.name for path in entries]
+    if len({name.casefold() for name in names}) != len(names):
+        raise ValueError("Release assets contain duplicate file names")
+    found = set(names)
+    missing = package_names - found
+    unexpected = found - package_names - generated
+    if missing or unexpected:
+        details = []
+        if missing:
+            details.append(f"missing {sorted(missing)}")
+        if unexpected:
+            details.append(f"unexpected {sorted(unexpected)}")
+        raise ValueError(
+            "Release requires the universal and three split APKs: "
+            + "; ".join(details)
+        )
+    bad = sorted(
+        path.name
+        for path in entries
+        if path.is_symlink()
+        or not path.is_file()
+        or path.stat().st_size == 0
+    )
+    if bad:
+        raise ValueError(f"Release assets must be nonempty regular files: {bad}")
 
     commit = tag_commit(repo, tag, gh)
     if commit is None:
@@ -230,48 +407,46 @@ def publish(directory, tag, sha, repo, build_number=None, gh=gh_command):
 
     expected = package_names | generated
     release = find_release(repo, tag, gh)
+    generated_files = build_release_metadata(
+        directory, metadata, sha, build_number
+    )
+    generated_files = {name: generated_files[name] for name in generated}
     if release:
-        if release["target_commitish"] != sha:
+        target_commitish = release.get("target_commitish")
+        if (
+            target_commitish != sha
+            and commitish_commit(repo, target_commitish, gh) != sha
+        ):
             raise ValueError("Existing release targets a different commit")
         if not release["draft"]:
-            if {asset["name"] for asset in release["assets"]} != expected:
-                raise ValueError(
-                    "Published release is incomplete; refusing to overwrite it"
-                )
+            validate_release_assets(
+                release,
+                directory,
+                expected,
+                published=True,
+                generated=generated_files,
+            )
             print(f"{tag} already published; assets unchanged")
             return
 
-    (directory / "BUILD-INFO.json").write_text(
-        json.dumps(
-            {
-                "tag": tag,
-                "platform": metadata["platform"],
-                "version": metadata["version"],
-                "channel": metadata["channel"],
-                "channel_number": metadata["channel_number"],
-                "prerelease": metadata["prerelease"],
-                "build_number": build_number,
-                "commit": sha,
-                "android": "release signed",
-            },
-            indent=2,
-        )
-        + "\n",
-        encoding="utf-8",
-    )
-    checksummed = sorted(package_names | {"BUILD-INFO.json"})
-    (directory / "SHA256SUMS.txt").write_text(
-        "".join(
-            f"{digest(directory / name)}  {name}\n"
-            for name in checksummed
-        ),
-        encoding="utf-8",
-    )
-
+    for name, payload in generated_files.items():
+        (directory / name).write_bytes(payload)
     if not release:
         release = create_release(repo, metadata, sha, build_number, gh=gh)
     replace_assets(repo, release, directory, expected, gh=gh)
-    await_assets(repo, release["id"], expected, gh=gh)
+    uploaded = await_assets(repo, release["id"], expected, gh=gh)
+    validate_release_assets(
+        uploaded,
+        directory,
+        expected,
+        published=False,
+        generated=generated_files,
+    )
+    current_commit = tag_commit(repo, tag, gh)
+    if current_commit is None:
+        raise ValueError("Release tag disappeared before publication")
+    if current_commit != sha:
+        raise ValueError("Release tag moved before publication")
     make_latest = "false" if metadata["prerelease"] else "legacy"
     gh(
         "api",
@@ -301,7 +476,7 @@ def prepare():
     if not re.fullmatch(r"[0-9a-f]{40}", sha):
         raise ValueError("Invalid commit SHA")
     run_number = int(os.environ["GITHUB_RUN_NUMBER"])
-    if not 1 <= run_number <= 2_100_000_000:
+    if not 1 <= run_number <= MAX_BUILD_NUMBER:
         raise ValueError("Invalid release run number")
 
     outputs = {
@@ -331,10 +506,12 @@ if __name__ == "__main__":
         prepare()
     else:
         build_number = os.environ.get("RELEASE_BUILD_NUMBER")
+        if not build_number or not build_number.isdigit():
+            parser.error("RELEASE_BUILD_NUMBER must be a positive integer")
         publish(
             args.assets,
             os.environ["RELEASE_TAG"],
             os.environ["RELEASE_SHA"],
             os.environ["GITHUB_REPOSITORY"],
-            int(build_number) if build_number else None,
+            int(build_number),
         )

@@ -265,15 +265,15 @@ void main() {
         expect(find.bySemanticsLabel('2025-11-12 · 2 个文件'), findsOneWidget);
         expect(find.bySemanticsLabel('2025-11-11 · 2 个文件'), findsOneWidget);
 
+        final stalled = camera.handshake = Completer<void>();
         background.interruptions.add(BackgroundTransferEvent.networkLost);
         await _untilVisible(tester, find.text('离线缓存'));
         expect(find.textContaining('缓存可能已过期'), findsOneWidget);
         expect(find.textContaining('共 4 个文件'), findsOneWidget);
         expect(camera.originalRequests, isEmpty);
-        await _back(tester);
-        await _tap(tester, find.text('Sony ZV-E10'));
-        await _untilVisible(tester, find.text('相机日历'));
-        await _untilVisible(tester, find.text('已连接').first);
+        camera.handshake = null;
+        stalled.complete();
+        await _untilVisible(tester, find.text('已连接'));
         await _untilVisible(tester, find.textContaining('共 4 个文件'));
         expect(background.joins, 2);
         expect(camera.originalRequests, isEmpty);

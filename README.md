@@ -39,11 +39,35 @@ the first release.
   in-flight attempt so a late result never opens the gallery; failures offer
   retry or a fresh QR scan.
 - QR-code Wi-Fi provisioning for Sony `W1:` and standard `WIFI:` codes, joining
-  the camera access point through Android's `WifiNetworkSpecifier`.
+  the camera access point through Android's `WifiNetworkSpecifier`; WEP camera
+  networks are rejected with a prompt to reconnect from system Wi-Fi settings.
+- Camera Wi-Fi uses a process-scoped route: CamPort joins the camera AP through
+  `WifiNetworkSpecifier`, then binds only its own process with
+  `ConnectivityManager.bindProcessToNetwork` and restores the previous binding
+  when released. It never submits a persistent `WifiNetworkSuggestion` or
+  changes the system default network. The route is released when leaving the
+  camera flow, cancelling, disconnecting, backgrounding without an active
+  transfer, or closing the runtime; a foreground-service transfer keeps it
+  until the transfer finishes. Where the device or ROM can run both networks,
+  other apps keep the original Wi-Fi. Where it cannot, the same flow continues
+  and reports `routeMode=fallback` / `originalWifiRetained=false` with the
+  explicit notice “正在使用相机网络，暂时无法上网” instead of pretending both
+  networks are online.
 - SSDP discovery limited to the local network; arbitrary address scanning is not
   performed.
 - Saved-camera reconnect from a credential store, with camera identity
   verification before a session or transfer queue is reused.
+- After the camera sleeps and drops the native network or PTP/IP session,
+  CamPort automatically reconnects in the foreground without a new QR scan:
+  it tries immediately once, then retries at an injectable 2-minute interval up
+  to 3 more times, and returning to the foreground triggers an immediate
+  attempt without resetting the retry count. Only a manual retry, a new
+  connection, or a successful reconnect resets the budget. Reconnection reads
+  the credential store, rejoins Wi-Fi, rediscovers the camera, and re-verifies
+  its identity during the PTP handshake (single endpoints included); WEP and
+  unverified manual records never auto-join Wi-Fi. Exhausted or terminal
+  failures stop automatic retries while keeping the offline snapshot and
+  manual retry/QR-scan entries.
 - Disconnecting keeps the saved camera record and Wi-Fi credential. Forgetting a
   camera requires confirmation and removes only that camera's connection record
   and credential; imported originals and their completed queue jobs remain.
@@ -66,13 +90,17 @@ the first release.
   calibration keeps the last complete snapshot, and full rebuild asks for
   confirmation first. Cached dates stay browsable offline while new imports
   and preview saves are disabled until reconnection. The calendar and gallery
-  follow the active light/dark theme and portrait/landscape layouts.
+  follow the active light/dark theme and portrait/landscape layouts. Metadata
+  snapshots are bounded to 128 MiB total and 64 MiB per camera with
+  least-recently-used eviction; only CamPort-managed files are counted, and
+  corrupt or oversized snapshots are discarded without touching unknown files.
 - **Full gallery** opens at the selected date and groups entries by capture
   date. It scrolls vertically only and pages in both directions like a database
   cursor, de-duplicating overlapping pages and stopping cleanly on a repeated
   cursor. Only visible thumbnails and the next row are requested, with a bounded
-  scheduler, a 32 MiB memory LRU, and a bounded disk cache; importing drops
-  thumbnail concurrency to one. Rotation and returning from the preview keep
+  scheduler, a 32 MiB memory LRU, and a 64 MiB disk cache (2 MiB per entry,
+  7-day expiry); importing drops thumbnail concurrency to one. Rotation and
+  returning from the preview keep
   the scrolled photo anchored; changing time order, merge, or page size does
   too. Browsing never requests original files.
 - **Single-photo preview** opens from the gallery and prefetches neighboring
@@ -185,6 +213,18 @@ the first release.
   already read instead of reading the file twice. A camera identity mismatch
   never resumes the queue, and permission loss or an
   unconfirmed publication is never reported as success.
+- Temporary `.part` files from paused, failed, or cancelled jobs are retained
+  for 7 days from their last activity (UTC milliseconds; legacy jobs fall back
+  to `.part` mtime) and cleaned automatically only when the queue loads or the
+  app starts. The import queue shows temporary-file usage and offers a
+  confirmed manual cleanup that is not limited to 7 days. Cleanup uses one
+  protection matrix: active, queued/connecting/copying, verified-pending-
+  publish, publishing/unknown-publish, published, and imported originals are
+  never deleted; only managed CamPort `.part` files and orphan CamPort `.part`
+  files in the CamPort staging directory are eligible. Cleanup keeps the job
+  record and resets temporary path, progress, and verification so a later
+  retry recreates `.part`. Media remains regular files with atomic JSON
+  queue/metadata state; no SQLite database is introduced.
 - Import detail shows the actual system-returned save location, retry count,
   latest error, publication and verification results, and local SHA-256.
   Shared-storage jobs can be re-verified, and completed decodable JPEG/PNG
@@ -237,11 +277,23 @@ widget and unit tests; device acceptance for those V4 gallery interactions is
 still pending. The global dark-theme switch is tracked in #61, and the V4
 preview redesign is tracked separately.
 
+V5 process-scoped camera routing, foreground auto-reconnect after camera sleep,
+bounded thumbnail/metadata storage, 7-day `.part` retention with manual
+cleanup, and universal plus ABI-split releases are covered by Flutter, mock
+camera, and Python release-pipeline tests. Physical Android + first-generation
+ZV-E10 acceptance for parallel Wi-Fi behavior, original Wi-Fi restoration, and
+sleep auto-reconnect is still pending; see
+[V5 acceptance](docs/wiki/V5-Acceptance.md).
+
 ## Verified on device
 
 The V4 acceptance record covers the connected Flutter journey and exact mock
 camera original-file requests, with the first-generation ZV-E10 and Android V4
 run pending. See [V4 acceptance](docs/wiki/V4-Acceptance.md).
+
+The V5 acceptance record lists local automation, release verification, and the
+pending Android + first-generation ZV-E10 device matrix. See
+[V5 acceptance](docs/wiki/V5-Acceptance.md).
 
 On 2026-12-16, a physical Android 17 tablet installed the debug APK and
 confirmed the v4 home screen in light/dark and portrait/landscape with no
@@ -282,6 +334,9 @@ See [pure-JPEG preview research](docs/research/zve10-jpeg-only.md) for details.
   prefetching.
 - Metadata snapshots keep calendar counts available across reconnects.
 - A persistent transfer queue coordinates Android background transfer.
+- Native `TransferNetwork` / `CameraRoutePolicy` own the process-scoped camera
+  route, while Dart `AppRuntime` owns credential-based foreground reconnect,
+  bounded cache retention, and temporary-file cleanup.
 
 ## Project metadata
 
@@ -376,6 +431,15 @@ and channel come from the tag; the Android build number comes from the workflow
 run number. A rerun reuses the same draft and is idempotent once published. An
 existing tag pointing at a different commit fails instead of overwriting.
 
+Android releases publish four same-version, same-signer APKs:
+`camport-<version>-android.apk` (universal fallback),
+`camport-<version>-arm64-v8a.apk` (recommended for most phones),
+`camport-<version>-armeabi-v7a.apk`, and
+`camport-<version>-x86_64.apk`, plus `BUILD-INFO.json` and
+`SHA256SUMS.txt`. The split APKs keep Flutter's ABI-specific `versionCode`
+offsets while sharing one `versionName`; upgrade with the same signing key and
+install one APK per device.
+
 ```sh
 git tag android-v0.1.8
 git push origin android-v0.1.8
@@ -392,6 +456,8 @@ git push origin android-v0.1.8-beta.1
 - [Requirements and acceptance criteria](docs/requirements/sony-camera-requirements-and-acceptance.md)
 - [Reconnect, gallery, and import specification](docs/requirements/android-reconnect-gallery-import-spec.md)
 - [Architecture decision records](docs/adr/)
+- [V5 acceptance](docs/wiki/V5-Acceptance.md)
+- [Android camera Wi-Fi routing research](docs/research/android-wifi-routing.md)
 - [Structured diagnostics and log schema](docs/observability/README.md)
 - [Sony PTP/IP protocol notes](docs/research/sony-ptpip-protocol.md)
 - [Wiki](docs/wiki/Home.md): features, roadmap, connection, and compatibility.

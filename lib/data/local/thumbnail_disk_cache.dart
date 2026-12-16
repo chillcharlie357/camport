@@ -21,7 +21,7 @@ import 'package:crypto/crypto.dart';
 class ThumbnailDiskCache {
   ThumbnailDiskCache({
     required Directory directory,
-    this.maxBytes = 256 * 1024 * 1024,
+    this.maxBytes = 64 * 1024 * 1024,
     this.maxEntryBytes = 2 * 1024 * 1024,
     this.maxAge = const Duration(days: 7),
     DateTime Function()? now,

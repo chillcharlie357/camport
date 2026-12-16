@@ -16,6 +16,8 @@ CamPort 在 Debug/Profile 构建中输出带 `CAMPORT_EVENT ` 前缀的 JSON Lin
 
 完整事件目录与字段白名单见仓库中的 `docs/observability/log-schema.json`，设计说明见 `docs/observability/README.md`。
 
+v5 的相机网络事件包括 `network.prepared`、`network.prepare.failed`、`network.released`、`network.release.failed`、`network.route_mismatch`、`network.joined` 与 `network.join.failed`；`join.failed` 的 `reason` 区分 `timeout`、`unavailable`、`wepUnsupported`、`route_mismatch` 等。休眠自动重连耗尽或终止失败（身份不匹配、凭据缺失、WEP 等）时发送 `connection.failed`，带 `fields.source=auto_reconnect`、`fields.retries` 和 `stage=auto_reconnect`；回前台触发的立即重试也计入 `retries`。进程路由模式（`parallel`/`cellular`/`other`/`fallback`）与“暂时无法上网”提示由原生返回给 Dart 并显示在界面，不新增日志事件；临时文件清理同样通过队列返回值与界面反馈呈现。
+
 ## 采集与摘要
 
 ```sh
@@ -77,6 +79,7 @@ USB 调试连接的是手机，不是相机。抓日志前先看 `scripts/device
 | 非零偏移返回 `0x2009` | 同次 `preview.range` 是否已有 offset 0 成功、对象元信息是否一致 | 直接记成文件消失并删缓存。`GetPartialObject` 的分段支持可能独立于文件存在性 |
 | 返图后带回了更小的数量 | 重连后的 `gallery.scan.*` 与当前快照是否完整 | 把尚未完成的扫描结果写成新快照。首扫较早的 8 个文件和完整元信息是两件事 |
 | 已保存相机仍要求扫码 | `network.*`、`session.ready` 的耗时，手机当前 Wi-Fi，凭证保存是否失败 | 把系统 45 秒 Wi-Fi 确认超时、未批准请求或仍连接日常 Wi-Fi，误判成相机协议拒绝 |
+| 相机休眠后没有自动恢复 | `connection.failed` 的 `source=auto_reconnect`、`retries` 与 `error.stage=auto_reconnect`，以及此前 `network.join.failed`/`session.failed` | 自动重连只在前台运行：连接丢失后立即尝试一次，失败后默认每 2 分钟重试、最多再重试 3 次；退后台会取消，回前台立即触发下一次尝试但不重置计数。不要用模拟测试结果代替真机结论 |
 
 覆盖安装调试包后，先确认新进程和日志时间。`logcat` 可能仍保留上个进程的成功事件。若 `network.joined` 带 `connected=false`，随后出现 `CameraWifiUnavailableException`，先核对相机是否仍停在发送到智能手机的等待画面，手机能否看到相机热点。仅凭该异常无法区分热点不可见与系统未批准连接。
 

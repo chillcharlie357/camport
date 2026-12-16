@@ -1,9 +1,11 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:camport/app/app_runtime.dart';
 import 'package:camport/app/camera_transfer_app.dart';
 import 'package:camport/data/adapters/camera_session_factory.dart';
+import 'package:camport/data/dev_log.dart';
 import 'package:camport/data/local/gallery_preferences.dart';
 import 'package:camport/data/sony/sony_discovery.dart';
 import 'package:camport/data/sony/sony_qr.dart';
@@ -82,6 +84,11 @@ class FlowBackground extends TransferBackground {
   FlowBackground() : super(channel: const MethodChannel('test/qr-flow'));
   Completer<Map<String, Object?>>? joining;
   Completer<Map<String, Object?>>? preparing;
+  Map<String, Object?>? routeResponse;
+  String? expectedHost;
+  String? expectedSsid;
+  bool? expectedHidden;
+  final routeCalls = <bool>[];
   int joins = 0;
   int preparations = 0;
   int releases = 0;
@@ -118,7 +125,30 @@ class FlowBackground extends TransferBackground {
   }
 
   @override
+  void configureCameraNetwork({
+    String? expectedHost,
+    String? expectedSsid,
+    bool expectedHidden = false,
+  }) {
+    this.expectedHost = expectedHost;
+    this.expectedSsid = expectedSsid;
+    this.expectedHidden = expectedHidden;
+  }
+
+  @override
+  Future<Map<String, Object?>?> setCameraRouteActive(bool active) async {
+    routeCalls.add(active);
+    return routeResponse;
+  }
+
+  @override
   Future<void> releaseNetwork() async => releases++;
+  @override
+  Future<void> update({
+    required String filename,
+    required int bytes,
+    int? total,
+  }) async {}
   @override
   Future<void> start({required int pendingFiles}) async {}
   @override
@@ -144,11 +174,13 @@ class FlowFactory implements CameraSessionFactory {
     ),
   ];
   bool transportLost = false;
+  bool verifyIdentity = true;
   int downloads = 0;
   int searches = 0;
   int failuresBeforeFound = 0;
   int failuresBeforeHandshake = 0;
   final connects = <CameraProfile>[];
+  final sessions = <FlowSession>[];
   Completer<void>? handshake;
   Completer<void>? discovery;
   Object? connectError;
@@ -165,7 +197,11 @@ class FlowFactory implements CameraSessionFactory {
   }
 
   @override
-  CameraSession create({required Uint8List guid}) => FlowSession(this);
+  CameraSession create({required Uint8List guid}) {
+    final session = FlowSession(this);
+    sessions.add(session);
+    return session;
+  }
 }
 
 class FlowManualFactory implements CameraSessionFactory {
@@ -189,14 +225,23 @@ class FlowManualFactory implements CameraSessionFactory {
   Future<List<CameraProfile>> discover() async => const [];
 
   @override
-  CameraSession create({required Uint8List guid}) => FlowSession(inner);
+  CameraSession create({required Uint8List guid}) {
+    final session = FlowSession(inner);
+    inner.sessions.add(session);
+    return session;
+  }
 }
 
 class FlowSession
-    implements CameraSession, CameraMetadataSource, CameraMetadataIdentity {
+    implements
+        CameraSession,
+        CameraSessionLossListener,
+        CameraMetadataSource,
+        CameraMetadataIdentity {
   FlowSession(this.factory);
   final FlowFactory factory;
   CameraProfile? _profile;
+  void Function(Object error)? _lossHandler;
   @override
   bool get connected => _profile != null && !factory.transportLost;
   @override
@@ -219,14 +264,30 @@ class FlowSession
       connectionKind: target.connectionKind,
       connectionConfiguration: {
         ...target.connectionConfiguration,
-        'identityVerified': 'true',
+        'identityVerified': '${factory.verifyIdentity}',
       },
     );
     return _profile!;
   }
 
   @override
-  Future<void> close() async => _profile = null;
+  void setSessionLossHandler(void Function(Object error)? handler) {
+    _lossHandler = handler;
+  }
+
+  void reportTransportLoss([
+    Object error = const SocketException('camera went to sleep'),
+  ]) {
+    factory.transportLost = true;
+    _lossHandler?.call(error);
+  }
+
+  @override
+  Future<void> close() async {
+    _lossHandler = null;
+    _profile = null;
+  }
+
   @override
   Future<CameraCapabilities> discoverCapabilities() async =>
       const CameraCapabilities(
@@ -288,7 +349,10 @@ void main() {
   late FlowCredentials credentials;
   late AppRuntime runtime;
 
-  Future<void> openRuntime({bool usePlatformStore = false}) async {
+  Future<void> openRuntime({
+    bool usePlatformStore = false,
+    Duration autoReconnectDelay = const Duration(minutes: 2),
+  }) async {
     background = FlowBackground();
     factory = FlowFactory();
     runtime = AppRuntime(
@@ -302,6 +366,7 @@ void main() {
         FlowManualFactory(factory),
       ]),
       connectionRetryDelay: Duration.zero,
+      autoReconnectDelay: autoReconnectDelay,
     );
     await runtime.ready;
   }
@@ -488,6 +553,7 @@ void main() {
     final scanned = CameraQrDecoder.decode(raw)!;
     final joining = background.joining = Completer<Map<String, Object?>>();
     final attempt = runtime.connectFromQr(scanned);
+    await Future<void>.delayed(Duration.zero);
     joining.completeError(PlatformException(code: 'join', message: raw));
     await expectLater(attempt, throwsA(isA<CameraWifiUnavailableException>()));
     expect(runtime.error.toString(), isNot(contains(scanned.password)));
@@ -734,7 +800,7 @@ void main() {
   );
 
   test(
-    'resume restores a dropped protocol session without a Wi-Fi event',
+    'resume reconnects a dropped protocol session from the saved credential',
     () async {
       await runtime.connectFromQr(credential);
       runtime.didChangeAppLifecycleState(AppLifecycleState.paused);
@@ -746,7 +812,8 @@ void main() {
         await Future<void>.delayed(const Duration(milliseconds: 2));
       }
       expect(runtime.connected, isTrue);
-      expect(factory.searches, 1);
+      expect(background.joins, 2);
+      expect(factory.searches, 2);
     },
   );
 
@@ -818,63 +885,312 @@ void main() {
       await tester.pumpWidget(
         MaterialApp(home: ConnectScreen(runtime: runtime)),
       );
-      factory.failuresBeforeHandshake = 2;
-      await tester.runAsync(() async {
-        background.interruptions.add(BackgroundTransferEvent.networkLost);
-        await Future<void>.delayed(Duration.zero);
-        runtime.didChangeAppLifecycleState(AppLifecycleState.resumed);
-        for (var i = 0; i < 100 && runtime.connectionStage != null; i++) {
+      factory.failuresBeforeHandshake = 8;
+      Future<void> waitForRetries(int retries) async {
+        for (var i = 0; i < 400; i++) {
+          if (!runtime.autoReconnectInFlight &&
+              runtime.autoReconnectRetries == retries) {
+            break;
+          }
           await Future<void>.delayed(const Duration(milliseconds: 2));
         }
+        expect(runtime.autoReconnectRetries, retries);
+      }
+
+      await tester.runAsync(() async {
+        background.interruptions.add(BackgroundTransferEvent.networkLost);
+        await waitForRetries(1);
+      });
+      for (var retry = 2; retry <= 3; retry++) {
+        await tester.runAsync(() async {
+          runtime.didChangeAppLifecycleState(AppLifecycleState.resumed);
+          await waitForRetries(retry);
+        });
+      }
+      await tester.runAsync(() async {
         runtime.didChangeAppLifecycleState(AppLifecycleState.resumed);
+        for (var i = 0; i < 400 && !runtime.autoReconnectExhausted; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 2));
+        }
       });
       await tester.pumpAndSettle();
+      expect(runtime.autoReconnectExhausted, isTrue);
+      expect(runtime.connected, isFalse);
+      expect(factory.searches, 5);
+      expect(factory.failuresBeforeHandshake, 0);
       expect(
         find.textContaining('temporary handshake failure'),
         findsOneWidget,
       );
       expect(find.text('重试连接'), findsOneWidget);
-      expect(runtime.connected, isFalse);
-      expect(factory.failuresBeforeHandshake, 0);
-      expect(factory.searches, 1);
+
+      await tester.runAsync(() async {
+        await tester.tap(find.text('重试连接'));
+        for (var i = 0; i < 400 && !runtime.connected; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 2));
+        }
+      });
+      await tester.pumpAndSettle();
+      expect(runtime.connected, isTrue);
+      expect(runtime.autoReconnectExhausted, isFalse);
+      expect(find.byType(CameraCalendarScreen), findsOneWidget);
     },
   );
 
-  test('a second scan cannot interrupt an automatic reconnect', () async {
+  test('a new scan supersedes an in-flight automatic reconnect', () async {
     await runtime.connectFromQr(credential);
+    final stale = factory.handshake = Completer<void>();
     background.interruptions.add(BackgroundTransferEvent.networkLost);
-    await Future<void>.delayed(Duration.zero);
-    final pending = factory.handshake = Completer<void>();
-    runtime.didChangeAppLifecycleState(AppLifecycleState.resumed);
-    await Future<void>.delayed(Duration.zero);
-    try {
-      await expectLater(runtime.connectFromQr(credential), throwsStateError);
-      expect(runtime.connectionStage, CameraConnectionStage.connecting);
-    } finally {
-      pending.complete();
-      for (var i = 0; i < 100 && runtime.connecting; i++) {
-        await Future<void>.delayed(const Duration(milliseconds: 2));
-      }
+    for (var i = 0; i < 200 && !runtime.autoReconnectInFlight; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 2));
+    }
+    expect(runtime.autoReconnectInFlight, isTrue);
+    expect(runtime.autoReconnectPending, isTrue);
+    factory.handshake = null;
+    final result = await runtime.connectFromQr(credential);
+    expect(runtime.connected, isTrue);
+    expect(result.id, camera.id);
+    expect(runtime.autoReconnectPending, isFalse);
+    stale.complete();
+    for (var i = 0; i < 200 && runtime.connecting; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 2));
     }
     expect(runtime.connected, isTrue);
+    expect(runtime.profile?.id, camera.id);
+    expect(runtime.error, isNull);
   });
 
   test(
     'returning to the app retries an idle camera after Wi-Fi loss',
     () async {
       await runtime.connectFromQr(credential);
+      runtime.didChangeAppLifecycleState(AppLifecycleState.paused);
       background.interruptions.add(BackgroundTransferEvent.networkLost);
       for (var i = 0; i < 100 && runtime.connected; i++) {
         await Future<void>.delayed(const Duration(milliseconds: 1));
       }
       expect(runtime.connected, isFalse);
+      expect(background.joins, 1);
       runtime.didChangeAppLifecycleState(AppLifecycleState.resumed);
       for (var i = 0; i < 100 && !runtime.connected; i++) {
         await Future<void>.delayed(const Duration(milliseconds: 1));
       }
+      expect(runtime.connected, isTrue);
+      expect(background.joins, 2);
       expect(runtime.profile?.displayName, 'Sony ZV-E10');
     },
   );
+
+  test('finishing a background transfer releases the camera route and reconnects on resume', () async {
+    Future<void> waitFor(bool Function() ready, {String? reason}) async {
+      for (var i = 0; i < 400 && !ready(); i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 2));
+      }
+      expect(ready(), isTrue, reason: reason);
+    }
+
+    await runtime.connectFromQr(credential);
+    await runtime.queue.add(
+      cameraId: camera.id,
+      files: [factory.files.single],
+      destination: runtime.importDirectory,
+    );
+    final prepared = background.preparing = Completer<Map<String, Object?>>();
+    final preparationsBefore = background.preparations;
+    final run = runtime.queue.start();
+    await waitFor(
+      () =>
+          background.preparations == preparationsBefore + 1 &&
+          runtime.queue.isRunning,
+      reason: 'expected the transfer to prepare the camera network',
+    );
+    runtime.didChangeAppLifecycleState(AppLifecycleState.paused);
+    final releasesBefore = background.releases;
+    prepared.complete({
+      'connected': true,
+      'message': '已绑定相机 Wi-Fi',
+      'host': '192.168.122.1',
+    });
+    background.preparing = null;
+    await run;
+    await waitFor(
+      () =>
+          !runtime.queue.isRunning &&
+          runtime.queue.jobs.single.state == TransferState.completed,
+      reason: 'expected the background transfer to finish',
+    );
+    await waitFor(
+      () => !runtime.connected && background.releases > releasesBefore,
+      reason: 'expected the finished transfer to release the camera route',
+    );
+    expect(runtime.autoReconnectPending, isTrue);
+    final joinsBefore = background.joins;
+    runtime.didChangeAppLifecycleState(AppLifecycleState.resumed);
+    await waitFor(
+      () => runtime.connected && background.joins == joinsBefore + 1,
+      reason: 'expected returning to the app to reconnect the saved camera',
+    );
+    expect(runtime.profile?.id, camera.id);
+  });
+
+  test(
+    'the foreground reconnect timer retries until the camera returns',
+    () async {
+      await runtime.close();
+      await openRuntime(autoReconnectDelay: const Duration(milliseconds: 20));
+      await runtime.connectFromQr(credential);
+      expect(background.joins, 1);
+      factory.failuresBeforeHandshake = 2;
+      background.interruptions.add(BackgroundTransferEvent.networkLost);
+      for (var i = 0; i < 200 && runtime.connected; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 2));
+      }
+      expect(runtime.connected, isFalse);
+      for (var i = 0; i < 400 && !runtime.connected; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 2));
+      }
+      for (var i = 0; i < 200 && runtime.autoReconnectPending; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 2));
+      }
+      expect(runtime.connected, isTrue);
+      expect(runtime.autoReconnectPending, isFalse);
+      expect(runtime.autoReconnectRetries, 0);
+      expect(factory.searches, 3);
+      expect(background.joins, 3);
+    },
+  );
+
+  test(
+    'losing the network during auto reconnect stops with a diagnostic',
+    () async {
+      await runtime.close();
+      await openRuntime(autoReconnectDelay: const Duration(milliseconds: 2));
+      await runtime.connectFromQr(credential);
+      expect(factory.connects, hasLength(1));
+
+      final output = <String>[];
+      final previousPrint = debugPrint;
+      debugPrint = (message, {wrapWidth}) => output.add('$message');
+      final hold = factory.handshake = Completer<void>();
+      try {
+        background.interruptions.add(BackgroundTransferEvent.networkLost);
+        for (var i = 0; i < 400 && factory.connects.length < 2; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 2));
+        }
+        expect(factory.connects, hasLength(2));
+        expect(runtime.autoReconnectInFlight, isTrue);
+        for (var attempt = 1; attempt <= 4; attempt++) {
+          background.interruptions.add(BackgroundTransferEvent.networkLost);
+          if (attempt < 4) {
+            for (
+              var i = 0;
+              i < 400 && factory.connects.length < attempt + 2;
+              i++
+            ) {
+              await Future<void>.delayed(const Duration(milliseconds: 2));
+            }
+            expect(factory.connects, hasLength(attempt + 2));
+            expect(runtime.autoReconnectInFlight, isTrue);
+          } else {
+            for (var i = 0; i < 400 && !runtime.autoReconnectExhausted; i++) {
+              await Future<void>.delayed(const Duration(milliseconds: 2));
+            }
+            expect(runtime.autoReconnectExhausted, isTrue);
+          }
+        }
+        expect(runtime.autoReconnectRetries, 3);
+        expect(runtime.connected, isFalse);
+
+        final events = output
+            .map((line) {
+              final start = line.indexOf(DiagnosticEvent.prefix);
+              if (start < 0) return null;
+              return jsonDecode(
+                line.substring(start + DiagnosticEvent.prefix.length),
+              ) as Map<String, dynamic>;
+            })
+            .whereType<Map<String, dynamic>>()
+            .toList();
+        final failed = events
+            .where(
+              (event) =>
+                  event['event'] == DiagnosticEvents.connectionFailed &&
+                  (event['fields'] as Map<String, dynamic>?)?['source'] ==
+                      'auto_reconnect',
+            )
+            .toList();
+        expect(failed, isNotEmpty);
+        expect(failed.last['fields']['retries'], 3);
+        expect(failed.last['error']['stage'], 'auto_reconnect');
+      } finally {
+        debugPrint = previousPrint;
+        factory.handshake = null;
+        if (!hold.isCompleted) hold.complete();
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+    },
+  );
+
+  test(
+    'WEP credentials stop automatic reconnect before joining Wi-Fi',
+    () async {
+      await runtime.connectFromQr(credential);
+      await credentials.saveSecret(
+        camera.id,
+        jsonEncode({
+          'ssid': credential.ssid,
+          'password': credential.password,
+          'security': 'WEP',
+        }),
+      );
+      background.interruptions.add(BackgroundTransferEvent.networkLost);
+      for (var i = 0; i < 400 && !runtime.autoReconnectExhausted; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 2));
+      }
+      expect(runtime.autoReconnectExhausted, isTrue);
+      expect(runtime.connected, isFalse);
+      expect(runtime.autoReconnectError, contains('WEP'));
+      expect(runtime.autoReconnectRetries, 0);
+      expect(background.joins, 1);
+      expect(factory.searches, 1);
+    },
+  );
+
+  test('an unverified manual record retries only its saved address', () async {
+    factory.cameraId = 'manual-1';
+    factory.verifyIdentity = false;
+    final manual = CameraProfile(
+      id: 'manual-1',
+      displayName: 'Manual camera',
+      connectionKind: ConnectionKind.cameraAccessPoint,
+      connectionConfiguration: const {'host': '192.168.122.1', 'port': '15740'},
+    );
+    await runtime.connectProfile(manual);
+    expect(runtime.profile?.id, 'manual-1');
+    expect(background.preparations, 1);
+    background.interruptions.add(BackgroundTransferEvent.networkLost);
+    for (
+      var i = 0;
+      i < 400 &&
+          (runtime.connectionEpoch < 3 ||
+              !runtime.connected ||
+              runtime.autoReconnectPending);
+      i++
+    ) {
+      await Future<void>.delayed(const Duration(milliseconds: 2));
+    }
+    expect(runtime.connected, isTrue);
+    expect(runtime.autoReconnectPending, isFalse);
+    expect(runtime.profile?.id, 'manual-1');
+    expect(
+      runtime.profile?.connectionConfiguration['identityVerified'],
+      'false',
+    );
+    expect(factory.connects, hasLength(2));
+    expect(background.joins, 0);
+    expect(factory.searches, 0);
+    expect(background.preparations, 2);
+  });
 
   test(
     'saved camera reconnects from its stored credential after restart',
@@ -1577,6 +1893,102 @@ void main() {
       expect(runtime.profile, isNull);
       expect(runtime.savedProfiles.map((profile) => profile.id), [camera.id]);
       expect(await File(job.destinationPath).exists(), isFalse);
+    },
+  );
+
+  test('overlapping camera routes release only with the last owner', () async {
+    await runtime.connectFromQr(credential);
+    final releasesBefore = background.releases;
+
+    final first = runtime.acquireCameraRoute();
+    await waitFor(
+      () => background.routeCalls.contains(true),
+      reason: 'expected the camera page to request the process route',
+    );
+    final callsAfterAcquire = background.routeCalls.length;
+
+    final second = runtime.acquireCameraRoute();
+    runtime.releaseCameraRoute(first);
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(runtime.connected, isTrue);
+    expect(background.releases, releasesBefore);
+    expect(background.routeCalls.length, callsAfterAcquire);
+
+    runtime.releaseCameraRoute(second);
+    await waitFor(
+      () => !runtime.connected && background.releases == releasesBefore + 1,
+      reason: 'expected the last page owner to release the camera route',
+    );
+    expect(runtime.cameraNetworkNotice, isNull);
+  });
+
+  test(
+    'fallback camera route reports the offline notice until parallel',
+    () async {
+      await runtime.connectFromQr(credential);
+      background.routeResponse = {
+        'connected': true,
+        'message': '已绑定相机 Wi-Fi',
+        'routeMode': 'fallback',
+        'originalWifiRetained': false,
+        'internetAvailable': false,
+        'localOnlyConcurrency': false,
+        'fallback': true,
+      };
+      final token = runtime.acquireCameraRoute();
+      await waitFor(
+        () => runtime.cameraNetworkNotice == '正在使用相机网络，暂时无法上网',
+        reason: 'expected the fallback route to explain offline access',
+      );
+      expect(background.routeCalls, contains(true));
+
+      background.routeResponse = {
+        'connected': true,
+        'message': '已绑定相机 Wi-Fi',
+        'routeMode': 'parallel',
+        'originalWifiRetained': true,
+        'internetAvailable': true,
+        'localOnlyConcurrency': true,
+        'fallback': false,
+      };
+      runtime.didChangeAppLifecycleState(AppLifecycleState.resumed);
+      await waitFor(
+        () => runtime.cameraNetworkNotice == null,
+        reason: 'expected a parallel route to clear the offline notice',
+      );
+
+      background.routeResponse = {
+        'connected': true,
+        'message': '已绑定相机 Wi-Fi',
+        'routeMode': 'fallback',
+        'originalWifiRetained': false,
+        'internetAvailable': false,
+      };
+      runtime.didChangeAppLifecycleState(AppLifecycleState.resumed);
+      await waitFor(
+        () => runtime.cameraNetworkNotice == '正在使用相机网络，暂时无法上网',
+        reason: 'expected capability-only fallback to show the offline notice',
+      );
+
+      background.routeResponse = {
+        'connected': true,
+        'message': '已绑定相机 Wi-Fi',
+        'routeMode': 'fallback',
+        'originalWifiRetained': true,
+        'internetAvailable': false,
+        'fallback': true,
+      };
+      runtime.didChangeAppLifecycleState(AppLifecycleState.resumed);
+      await waitFor(
+        () => runtime.cameraNetworkNotice == '正在使用相机网络，暂时无法上网',
+        reason: 'expected fallback without validated internet to stay offline',
+      );
+
+      runtime.releaseCameraRoute(token);
+      await waitFor(
+        () => !runtime.connected,
+        reason: 'expected leaving the page to disconnect the idle camera',
+      );
     },
   );
 }

@@ -86,7 +86,9 @@ final class PrivateImportDestination implements ImportDestination {
   Future<bool> isPublished(TransferJob job) async {
     // A private rename consumes staging. While it exists a same-name file
     // could belong to someone else, even if its bytes happen to match.
-    if (job.commitPending && await File(job.temporaryPath!).exists()) {
+    if (job.commitPending &&
+        job.temporaryPath != null &&
+        await File(job.temporaryPath!).exists()) {
       return false;
     }
     final file = File(job.destinationPath);

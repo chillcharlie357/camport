@@ -23,6 +23,8 @@ class ReverifyBackground extends TransferBackground {
     : super(channel: const MethodChannel('test/reverify-background'));
 
   @override
+  Future<Map<String, Object?>?> setCameraRouteActive(bool active) async => null;
+  @override
   Future<void> start({required int pendingFiles}) async {}
   @override
   Future<void> stop() async {}

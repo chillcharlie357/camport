@@ -47,6 +47,71 @@ final class TransferQueueAddResult {
   bool get isEmpty => jobs.isEmpty;
 }
 
+final class TemporaryTransferSummary {
+  const TemporaryTransferSummary({
+    required this.totalBytes,
+    required this.cleanableBytes,
+    required this.protectedBytes,
+    required this.trackedFileCount,
+    required this.cleanableJobCount,
+    required this.orphanFileCount,
+    required this.orphanBytes,
+    this.cleanupScope,
+  });
+
+  static const empty = TemporaryTransferSummary(
+    totalBytes: 0,
+    cleanableBytes: 0,
+    protectedBytes: 0,
+    trackedFileCount: 0,
+    cleanableJobCount: 0,
+    orphanFileCount: 0,
+    orphanBytes: 0,
+  );
+
+  final int totalBytes;
+  final int cleanableBytes;
+  final int protectedBytes;
+  final int trackedFileCount;
+  final int cleanableJobCount;
+  final int orphanFileCount;
+  final int orphanBytes;
+  final TemporaryCleanupScope? cleanupScope;
+
+  bool get hasFiles => trackedFileCount > 0 || orphanFileCount > 0;
+  bool get hasCleanable => cleanableJobCount > 0 || orphanFileCount > 0;
+}
+
+final class TemporaryCleanupScope {
+  const TemporaryCleanupScope._({
+    required this._jobPartials,
+    required this._orphanPartials,
+  });
+
+  final Map<String, String> _jobPartials;
+  final Set<String> _orphanPartials;
+}
+
+final class TemporaryCleanupResult {
+  const TemporaryCleanupResult({
+    required this.removedFiles,
+    required this.removedJobPartials,
+    required this.removedOrphans,
+    required this.freedBytes,
+    required this.failures,
+  });
+
+  final int removedFiles;
+  final int removedJobPartials;
+  final int removedOrphans;
+  final int freedBytes;
+  final List<String> failures;
+
+  bool get hasFailures => failures.isNotEmpty;
+  String? get errorMessage =>
+      failures.isEmpty ? null : '部分临时文件无法清理：${failures.join('；')}';
+}
+
 bool transferJobIsActive(TransferJob job) =>
     job.state.isInFlight || job.state == TransferState.interrupted;
 
@@ -123,9 +188,14 @@ final class TransferQueue extends ChangeNotifier {
     this.onStart,
     this.onStop,
     this.onProgress,
-  }) {
+    DateTime Function()? now,
+  }) : _now = now ?? _utcNow {
     ready = _load();
   }
+
+  static const temporaryRetention = Duration(days: 7);
+
+  static DateTime _utcNow() => DateTime.now().toUtc();
 
   final Directory directory;
   final Future<CameraAdapter> Function(TransferJob) resolveAdapter;
@@ -133,6 +203,7 @@ final class TransferQueue extends ChangeNotifier {
   final Future<void> Function(int pending)? onStart;
   final Future<void> Function()? onStop;
   final Future<void> Function(TransferJob)? onProgress;
+  final DateTime Function() _now;
   late final Future<void> ready;
   final List<TransferJob> _jobs = [];
   Future<void> _writes = Future<void>.value();
@@ -145,6 +216,7 @@ final class TransferQueue extends ChangeNotifier {
   bool _closed = false;
   bool _running = false;
   String? _recoveryWarning;
+  String? _temporaryCleanupWarning;
 
   List<TransferJob> get jobs => List.unmodifiable(_jobs);
   bool get isRunning => _running;
@@ -152,6 +224,7 @@ final class TransferQueue extends ChangeNotifier {
   /// A backup was used; corrupt files are retained for diagnosis. If all copies
   /// are corrupt, [ready] throws instead of silently starting an empty queue.
   String? get recoveryWarning => _recoveryWarning;
+  String? get temporaryCleanupWarning => _temporaryCleanupWarning;
 
   File get _state => File('${directory.path}/queue.json');
   File get _backup => File('${directory.path}/queue.json.bak');
@@ -199,6 +272,20 @@ final class TransferQueue extends ChangeNotifier {
       kind == 'appPrivate'
       ? File(destinationPath).parent.path
       : '${directory.absolute.path}/staging';
+
+  String _temporaryPathFor(String kind, String destinationPath, String id) =>
+      '${_stagingDirectory(kind, destinationPath)}/.camera-$id.part';
+
+  String _canonicalTemporaryPath(TransferJob job) =>
+      _temporaryPathFor(job.targetKind, job.destinationPath, job.id);
+
+  bool _isExactManagedPartial(TransferJob job) {
+    final path = job.temporaryPath;
+    if (path == null) return false;
+    return _normalizedPath(path) ==
+            _normalizedPath(_canonicalTemporaryPath(job)) &&
+        _basename(path) == '.camera-${job.id}.part';
+  }
 
   Future<List<TransferJob>> add({
     required String cameraId,
@@ -281,6 +368,7 @@ final class TransferQueue extends ChangeNotifier {
           occupied,
         );
         occupied.add(path.toLowerCase());
+        final createdAt = _now().toUtc();
         additions.add(
           TransferJob(
             id: id,
@@ -298,12 +386,12 @@ final class TransferQueue extends ChangeNotifier {
             targetKind: selected.kind,
             targetId: selected.identity,
             publishState: PublishState.pending,
-            temporaryPath:
-                '${_stagingDirectory(selected.kind, path)}/.camera-$id.part',
+            temporaryPath: _temporaryPathFor(selected.kind, path, id),
             state: TransferState.queued,
             bytesTransferred: 0,
             totalBytes: file.byteLength,
             attemptCount: 0,
+            lastActivityAt: createdAt,
           ),
         );
         affected.add(additions.last);
@@ -436,6 +524,7 @@ final class TransferQueue extends ChangeNotifier {
       final next = job.copyWith(
         state: TransferState.interrupted,
         lastError: 'Paused; partial retained for resume',
+        lastActivityAt: _now(),
       );
       await _save(_with(next));
       _replace(next);
@@ -489,7 +578,14 @@ final class TransferQueue extends ChangeNotifier {
     await _exclusive(() async {
       final job = _job(jobId);
       if (job.state == TransferState.completed || _active?.id == jobId) return;
-      final next = job.copyWith(state: TransferState.queued, clearError: true);
+      final next = job.copyWith(
+        state: TransferState.queued,
+        temporaryPath: job.temporaryPath == null
+            ? _canonicalTemporaryPath(job)
+            : null,
+        lastActivityAt: _now(),
+        clearError: true,
+      );
       await _save(_with(next));
       _replace(next);
       assert(
@@ -502,6 +598,265 @@ final class TransferQueue extends ChangeNotifier {
       );
       _notify();
     });
+  }
+
+  /// Current managed `.part` occupation. [cleanableBytes] includes paused,
+  /// failed, and cancelled pending jobs plus orphan CamPort partials that only
+  /// an explicit user cleanup may remove.
+  Future<TemporaryTransferSummary> temporarySummary() async {
+    _checkOpen();
+    await ready;
+    return _computeTemporarySummary(List<TransferJob>.of(_jobs));
+  }
+
+  Future<TemporaryTransferSummary> _computeTemporarySummary(
+    List<TransferJob> jobs,
+  ) async {
+    var totalBytes = 0;
+    var cleanableBytes = 0;
+    var protectedBytes = 0;
+    var trackedFileCount = 0;
+    var cleanableJobCount = 0;
+    final identities = await _temporaryPathIdentities(jobs);
+    final destinationIdentities = await _destinationPathIdentities(jobs);
+    final referenceCounts = <String, int>{};
+    for (final identity in identities.values) {
+      referenceCounts[identity] = (referenceCounts[identity] ?? 0) + 1;
+    }
+    final confirmedJobs = <String, String>{};
+    for (final job in jobs) {
+      final path = job.temporaryPath;
+      if (path == null) continue;
+      final identity = identities[job.id]!;
+      final cleanable =
+          _isJobCleanable(job) &&
+          referenceCounts[identity] == 1 &&
+          !destinationIdentities.contains(identity);
+      if (cleanable) confirmedJobs[job.id] = identity;
+      if (await FileSystemEntity.type(path, followLinks: false) !=
+          FileSystemEntityType.file) {
+        continue;
+      }
+      int length;
+      try {
+        length = await File(path).length();
+      } on FileSystemException {
+        continue;
+      }
+      trackedFileCount++;
+      totalBytes += length;
+      if (cleanable) {
+        cleanableJobCount++;
+        cleanableBytes += length;
+      } else {
+        protectedBytes += length;
+      }
+    }
+    final orphans = await _findOrphanPartials({
+      ...referenceCounts.keys,
+      ...destinationIdentities,
+    }, jobs: jobs);
+    final orphanBytes = orphans.fold<int>(
+      0,
+      (sum, partial) => sum + partial.bytes,
+    );
+    totalBytes += orphanBytes;
+    cleanableBytes += orphanBytes;
+    return TemporaryTransferSummary(
+      totalBytes: totalBytes,
+      cleanableBytes: cleanableBytes,
+      protectedBytes: protectedBytes,
+      trackedFileCount: trackedFileCount,
+      cleanableJobCount: cleanableJobCount,
+      orphanFileCount: orphans.length,
+      orphanBytes: orphanBytes,
+      cleanupScope: TemporaryCleanupScope._(
+        jobPartials: Map.unmodifiable(confirmedJobs),
+        orphanPartials: Set.unmodifiable({
+          for (final orphan in orphans) orphan.identity,
+        }),
+      ),
+    );
+  }
+
+  /// Deletes only cleanable CamPort partials after explicit confirmation.
+  /// Protected, in-flight, publishing, and completed jobs are never touched.
+  Future<TemporaryCleanupResult> cleanupTemporaryFiles({
+    TemporaryCleanupScope? scope,
+  }) async {
+    _checkOpen();
+    await ready;
+    return _exclusive(() async {
+      _checkOpen();
+      final now = _now().toUtc();
+      final failures = <String>[];
+      final cleaned = <String, TransferJob>{};
+      final identities = await _temporaryPathIdentities(_jobs);
+      final destinationIdentities = await _destinationPathIdentities(_jobs);
+      final referenceCounts = <String, int>{};
+      for (final identity in identities.values) {
+        referenceCounts[identity] = (referenceCounts[identity] ?? 0) + 1;
+      }
+      var removedFiles = 0;
+      var removedJobPartials = 0;
+      var removedOrphans = 0;
+      var freedBytes = 0;
+      for (final job in List<TransferJob>.of(_jobs)) {
+        if (!_isJobCleanable(job)) continue;
+        final identity = identities[job.id];
+        if (identity == null || referenceCounts[identity] != 1) continue;
+        if (destinationIdentities.contains(identity)) continue;
+        if (scope != null && scope._jobPartials[job.id] != identity) continue;
+        final path = job.temporaryPath!;
+        final type = await FileSystemEntity.type(path, followLinks: false);
+        if (type == FileSystemEntityType.notFound) {
+          cleaned[job.id] = _cleanedTemporaryJob(job, now);
+          removedJobPartials++;
+          continue;
+        }
+        if (type != FileSystemEntityType.file) continue;
+        try {
+          final length = await File(path).length();
+          await File(path).delete();
+          removedFiles++;
+          removedJobPartials++;
+          freedBytes += length;
+          cleaned[job.id] = _cleanedTemporaryJob(job, now);
+        } on FileSystemException catch (error) {
+          failures.add('${_basename(path)}：${error.message}');
+        }
+      }
+      final orphans = await _findOrphanPartials({
+        ...referenceCounts.keys,
+        ...destinationIdentities,
+      });
+      for (final orphan in orphans) {
+        if (scope != null && !scope._orphanPartials.contains(orphan.identity)) {
+          continue;
+        }
+        try {
+          await File(orphan.path).delete();
+          removedFiles++;
+          removedOrphans++;
+          freedBytes += orphan.bytes;
+        } on FileSystemException catch (error) {
+          failures.add('${_basename(orphan.path)}：${error.message}');
+        }
+      }
+      if (cleaned.isNotEmpty) {
+        final next = [for (final job in _jobs) cleaned[job.id] ?? job];
+        await _save(next);
+        _jobs
+          ..clear()
+          ..addAll(next);
+      }
+      _temporaryCleanupWarning = failures.isEmpty
+          ? null
+          : '部分临时文件无法清理：${failures.join('；')}';
+      _notify();
+      return TemporaryCleanupResult(
+        removedFiles: removedFiles,
+        removedJobPartials: removedJobPartials,
+        removedOrphans: removedOrphans,
+        freedBytes: freedBytes,
+        failures: List.unmodifiable(failures),
+      );
+    });
+  }
+
+  bool _isJobCleanable(TransferJob job) {
+    // Shared protection matrix for automatic and manual cleanup: only pending
+    // publish jobs with an exact managed `.part` are candidates. Active,
+    // queued, connecting/copying, verified-pending-publish, publishing or
+    // unknown-publish, published, shared-path and unverified partials stay
+    // protected. While the queue runs, interrupted jobs may be awaiting the
+    // bounded automatic retry and are protected until the run settles.
+    if (job.publishState != PublishState.pending ||
+        job.unverifiedPartial ||
+        (job.state != TransferState.interrupted &&
+            job.state != TransferState.failed &&
+            job.state != TransferState.cancelled) ||
+        !_isExactManagedPartial(job)) {
+      return false;
+    }
+    return !(_running && job.state == TransferState.interrupted);
+  }
+
+  TransferJob _cleanedTemporaryJob(TransferJob job, DateTime now) =>
+      job.copyWith(
+        clearTemporaryPath: true,
+        unverifiedPartial: false,
+        bytesTransferred: 0,
+        clearChecksum: true,
+        clearVerification: true,
+        lastActivityAt: now,
+        lastError: '临时文件已清理，重试时将重新传输',
+      );
+
+  Future<List<_OrphanPartial>> _findOrphanPartials(
+    Set<String> referenced, {
+    Iterable<TransferJob>? jobs,
+  }) async {
+    final targets = jobs ?? _jobs;
+    final directories = <String>{};
+    for (final candidate in <String>{
+      '${directory.absolute.path}/staging',
+      for (final job in targets.toList())
+        if (job.targetKind == 'appPrivate')
+          _stagingDirectory(job.targetKind, job.destinationPath),
+    }) {
+      directories.add(_normalizedPath(candidate));
+    }
+    final orphans = <_OrphanPartial>[];
+    final seen = <String>{};
+    for (final path in directories) {
+      if (await FileSystemEntity.type(path, followLinks: false) !=
+          FileSystemEntityType.directory) {
+        continue;
+      }
+      try {
+        await for (final entry in Directory(path).list(followLinks: false)) {
+          final name = _basename(entry.path);
+          if (!_isManagedPartialName(name)) continue;
+          if (await FileSystemEntity.type(entry.path, followLinks: false) !=
+              FileSystemEntityType.file) {
+            continue;
+          }
+          final identity = await _pathIdentity(entry.path);
+          if (referenced.contains(identity) || !seen.add(identity)) continue;
+          try {
+            final length = await File(entry.path).length();
+            orphans.add(_OrphanPartial(entry.path, identity, length));
+          } on FileSystemException {
+            continue;
+          }
+        }
+      } on FileSystemException {
+        continue;
+      }
+    }
+    return orphans;
+  }
+
+  Future<Map<String, String>> _temporaryPathIdentities(
+    Iterable<TransferJob> jobs,
+  ) async {
+    final identities = <String, String>{};
+    for (final job in jobs) {
+      final path = job.temporaryPath;
+      if (path != null) identities[job.id] = await _pathIdentity(path);
+    }
+    return identities;
+  }
+
+  Future<Set<String>> _destinationPathIdentities(
+    Iterable<TransferJob> jobs,
+  ) async {
+    final identities = <String>{};
+    for (final job in jobs) {
+      identities.add(await _pathIdentity(job.destinationPath));
+    }
+    return identities;
   }
 
   Future<void> cancel(String jobId) async {
@@ -521,7 +876,9 @@ final class TransferQueue extends ChangeNotifier {
       }
       final next = job.copyWith(
         state: TransferState.cancelled,
+        unverifiedPartial: false,
         lastError: 'User cancelled; partial retained for retry',
+        lastActivityAt: _now(),
       );
       await _save(_with(next));
       _replace(next);
@@ -704,11 +1061,11 @@ final class TransferQueue extends ChangeNotifier {
       _completeJobRequests();
       rethrow;
     } finally {
+      _running = false;
       try {
         if (hooksStarted) await onStop?.call();
       } finally {
         final continueRun = !_closed && (_wanted || _jobRequests.isNotEmpty);
-        _running = false;
         if (!continueRun) _wanted = false;
         _runner = null;
         if (pending > 0) {
@@ -753,10 +1110,14 @@ final class TransferQueue extends ChangeNotifier {
           return;
         }
         job = job.copyWith(
+          temporaryPath: job.temporaryPath == null
+              ? _canonicalTemporaryPath(job)
+              : null,
           state: job.publishState == PublishState.verified
               ? TransferState.copying
               : TransferState.connecting,
           attemptCount: job.attemptCount + 1,
+          lastActivityAt: _now(),
           clearError: true,
         );
         await _save(_with(job));
@@ -793,7 +1154,8 @@ final class TransferQueue extends ChangeNotifier {
         await partial.parent.create(recursive: true);
         await _exclusive(() async {
           active.check();
-          job = _job(id).copyWith(state: TransferState.copying);
+          job = _job(id)
+              .copyWith(state: TransferState.copying, lastActivityAt: _now());
           await _save(_with(job));
           _replace(job);
           _notify();
@@ -818,6 +1180,21 @@ final class TransferQueue extends ChangeNotifier {
       } finally {
         await handle.close();
       }
+      if (job.publishState == PublishState.pending) {
+        await _exclusive(() async {
+          active.check();
+          final current = _job(id);
+          if (current.publishState == PublishState.pending) {
+            final marked = current.copyWith(
+              unverifiedPartial: true,
+              lastActivityAt: _now(),
+            );
+            await _save(_with(marked));
+            _replace(marked);
+            _notify();
+          }
+        });
+      }
       active.check();
       final checksum = await active.wait(_hash(partial, active: active));
       active.check();
@@ -832,7 +1209,9 @@ final class TransferQueue extends ChangeNotifier {
         var next = _job(id).copyWith(
           checksum: checksum,
           publishState: PublishState.verified,
+          unverifiedPartial: false,
           bytesTransferred: job.totalBytes,
+          lastActivityAt: _now(),
         );
         await _save(_with(next));
         _replace(next);
@@ -855,6 +1234,7 @@ final class TransferQueue extends ChangeNotifier {
             clearMediaStoreUri: true,
             destinationPath: path,
             fileName: _basename(path),
+            lastActivityAt: _now(),
           );
           await _save(_with(next));
           _replace(next);
@@ -915,14 +1295,23 @@ final class TransferQueue extends ChangeNotifier {
       await _exclusive(() async {
         final job = recovered;
         final count = await _partialLength(job);
+        final hasPartial = await _partialExists(job);
+        final nextState = active.cancelled
+            ? TransferState.cancelled
+            : cleanupError != null
+            ? TransferState.failed
+            : aborted || transient
+            ? TransferState.interrupted
+            : TransferState.failed;
         final next = job.copyWith(
-          state: active.cancelled
-              ? TransferState.cancelled
-              : cleanupError != null
-              ? TransferState.failed
-              : aborted || transient
-              ? TransferState.interrupted
-              : TransferState.failed,
+          state: nextState,
+          unverifiedPartial:
+              nextState != TransferState.cancelled &&
+              (nextState == TransferState.interrupted ||
+                  job.unverifiedPartial) &&
+              job.publishState == PublishState.pending &&
+              hasPartial &&
+              count == job.totalBytes,
           bytesTransferred: count,
           lastError: cleanupError != null
               ? 'Download cancellation failed; batch stopped; partial retained: $cleanupError'
@@ -931,6 +1320,7 @@ final class TransferQueue extends ChangeNotifier {
               : aborted
               ? 'Paused; partial retained for resume'
               : _describe(error),
+          lastActivityAt: _now(),
         );
         await _save(_with(next));
         _replace(next);
@@ -1000,7 +1390,8 @@ final class TransferQueue extends ChangeNotifier {
                 active.check();
                 final bytes = await _partialLength(job);
                 active.check();
-                final next = _job(job.id).copyWith(bytesTransferred: bytes);
+                final next = _job(job.id)
+                    .copyWith(bytesTransferred: bytes, lastActivityAt: _now());
                 await _save(_with(next));
                 if (!active.aborted) {
                   _replace(next);
@@ -1054,8 +1445,13 @@ final class TransferQueue extends ChangeNotifier {
     return File(job.temporaryPath!).length();
   }
 
+  Future<bool> _partialExists(TransferJob job) async =>
+      job.temporaryPath != null &&
+      await FileSystemEntity.type(job.temporaryPath!, followLinks: false) ==
+          FileSystemEntityType.file;
+
   Future<TransferJob> _published(TransferJob job) async {
-    if (job.targetKind != 'appPrivate') {
+    if (job.targetKind != 'appPrivate' && job.temporaryPath != null) {
       // Copy-based targets can leave a private staging file after publication.
       final partial = File(job.temporaryPath!);
       try {
@@ -1069,6 +1465,7 @@ final class TransferQueue extends ChangeNotifier {
       verification: job.isSharedStorage ? PublicationStatus.matched : null,
       bytesTransferred: job.totalBytes,
       publishState: PublishState.published,
+      lastActivityAt: _now(),
       clearError: true,
     );
   }
@@ -1105,7 +1502,7 @@ final class TransferQueue extends ChangeNotifier {
           return await _published(job);
         }
         if (job.state == TransferState.completed ||
-            !await File(job.temporaryPath!).exists()) {
+            !await _partialExists(job)) {
           return job.copyWith(
             state: TransferState.failed,
             publishState: PublishState.pending,
@@ -1136,28 +1533,39 @@ final class TransferQueue extends ChangeNotifier {
           lastError: _verificationFailureReason(check),
         );
       }
+      final hasPartial = await _partialExists(job);
       final partialLength = await _partialLength(job);
-      if (job.publishState == PublishState.verified &&
-          !await File(job.temporaryPath!).exists()) {
+      if (job.publishState == PublishState.verified && !hasPartial) {
         return job.copyWith(
           state: TransferState.failed,
           publishState: PublishState.pending,
+          unverifiedPartial: false,
           bytesTransferred: 0,
           clearChecksum: true,
           lastError: '暂存文件已丢失，请连接相机后重试',
         );
       }
+      if (job.temporaryPath == null && job.state.isResumableFailure) {
+        return job.copyWith(bytesTransferred: 0, unverifiedPartial: false);
+      }
+      final nextState = partialLength > job.totalBytes
+          ? TransferState.failed
+          : job.state == TransferState.copying ||
+                job.state == TransferState.connecting
+          ? TransferState.interrupted
+          : job.state;
       return job.copyWith(
         bytesTransferred: partialLength,
         publishState: job.commitPending
             ? PublishState.verified
             : job.publishState,
-        state: partialLength > job.totalBytes
-            ? TransferState.failed
-            : job.state == TransferState.copying ||
-                  job.state == TransferState.connecting
-            ? TransferState.interrupted
-            : job.state,
+        state: nextState,
+        unverifiedPartial:
+            nextState != TransferState.cancelled &&
+            (nextState == TransferState.interrupted || job.unverifiedPartial) &&
+            job.publishState == PublishState.pending &&
+            hasPartial &&
+            partialLength == job.totalBytes,
         lastError: partialLength > job.totalBytes
             ? 'Partial length exceeds expected original length; preserved without appending'
             : null,
@@ -1250,19 +1658,29 @@ final class TransferQueue extends ChangeNotifier {
     if (loaded == null) return;
     final recovered = <TransferJob>[];
     for (var job in loaded) {
-      if (job.temporaryPath == null) {
-        job = job.copyWith(
-          temporaryPath:
-              '${_stagingDirectory(job.targetKind, job.destinationPath)}/.camera-${job.targetKind == 'appPrivate' ? _newId() : job.id}.part',
-        );
-      }
       if (job.fileName.isEmpty) {
         job = job.copyWith(fileName: _safeName(_basename(job.destinationPath)));
       }
+      if (job.lastActivityAt == null && job.temporaryPath != null) {
+        if (await FileSystemEntity.type(
+              job.temporaryPath!,
+              followLinks: false,
+            ) ==
+            FileSystemEntityType.file) {
+          try {
+            final modified = (await File(job.temporaryPath!).stat()).modified;
+            job = job.copyWith(lastActivityAt: modified.toUtc());
+          } on FileSystemException {
+            // Keep the nullable activity time; the next manual cleanup can
+            // still report the file without guessing its age.
+          }
+        }
+      }
       recovered.add(await _reconcile(job));
     }
-    await _save(recovered);
-    _jobs.addAll(recovered);
+    final retained = await _autoCleanExpired(recovered);
+    await _save(retained);
+    _jobs.addAll(retained);
     assert(
       devLog(
         () => DiagnosticEvent(
@@ -1273,13 +1691,60 @@ final class TransferQueue extends ChangeNotifier {
                   operationId: DiagnosticIds.create('queue_recovery'),
                 ),
           fields: {
-            'count': recovered.length,
+            'count': retained.length,
             'source': _recoveryWarning == null ? 'primary' : 'backup',
           },
         ),
       ),
     );
     _notify();
+  }
+
+  Future<List<TransferJob>> _autoCleanExpired(List<TransferJob> jobs) async {
+    // Automatic retention runs only when the queue loads (app start). It
+    // applies the 7-day age threshold and never touches orphans; explicit
+    // confirmed cleanup does not require the age threshold and also covers
+    // orphan CamPort partials under the same protection matrix.
+    final now = _now().toUtc();
+    final failures = <String>[];
+    final retained = <TransferJob>[];
+    for (var job in jobs) {
+      if (!_isJobCleanable(job)) {
+        retained.add(job);
+        continue;
+      }
+      final path = job.temporaryPath!;
+      if (await FileSystemEntity.type(path, followLinks: false) !=
+          FileSystemEntityType.file) {
+        retained.add(job);
+        continue;
+      }
+      var lastActivity = job.lastActivityAt?.toUtc();
+      if (lastActivity == null) {
+        try {
+          lastActivity = (await File(path).stat()).modified.toUtc();
+          job = job.copyWith(lastActivityAt: lastActivity);
+        } on FileSystemException {
+          retained.add(job);
+          continue;
+        }
+      }
+      if (now.difference(lastActivity) < temporaryRetention) {
+        retained.add(job);
+        continue;
+      }
+      try {
+        await File(path).delete();
+        retained.add(_cleanedTemporaryJob(job, now));
+      } on FileSystemException catch (error) {
+        failures.add('${_basename(path)}：${error.message}');
+        retained.add(job);
+      }
+    }
+    if (failures.isNotEmpty) {
+      _temporaryCleanupWarning = '部分临时文件无法清理：${failures.join('；')}';
+    }
+    return retained;
   }
 
   Future<void> _save(List<TransferJob> jobs) async {
@@ -1360,6 +1825,22 @@ final class TransferQueue extends ChangeNotifier {
       '${DateTime.now().microsecondsSinceEpoch}-${List.generate(4, (_) => Random.secure().nextInt(1 << 32).toRadixString(16)).join()}';
   static String _basename(String path) =>
       path.replaceAll('\\', '/').split('/').last;
+  static String _normalizedPath(String path) =>
+      File(path).absolute.uri.normalizePath().toFilePath();
+  static Future<String> _pathIdentity(String path) async {
+    final normalized = _normalizedPath(path);
+    try {
+      final parent = await File(normalized).parent.resolveSymbolicLinks();
+      return _normalizedPath('$parent/${_basename(normalized)}');
+    } on FileSystemException {
+      return normalized;
+    }
+  }
+
+  static bool _isManagedPartialName(String name) =>
+      name.startsWith('.camera-') &&
+      name.endsWith('.part') &&
+      name.length > '.camera-.part'.length;
 
   static String _safeName(String name) {
     var value = _basename(name)
@@ -1450,6 +1931,13 @@ final class _JobRunRequest {
   _JobRunRequest(this.id);
   final String id;
   final Completer<void> done = Completer<void>();
+}
+
+final class _OrphanPartial {
+  const _OrphanPartial(this.path, this.identity, this.bytes);
+  final String path;
+  final String identity;
+  final int bytes;
 }
 
 final class _Aborted implements Exception {
