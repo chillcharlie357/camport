@@ -26,7 +26,8 @@ PACKAGE_PATTERN = re.compile(
 )
 SIGNER_COUNT_PATTERN = re.compile(r"^Number of signers:\s*(\d+)\s*$")
 SIGNER_DIGEST_PATTERN = re.compile(
-    r"^Signer #(\d+) certificate SHA-256 digest:\s*([0-9a-f]{64})\s*$"
+    r"^(?P<label>.+?) certificate SHA-256 digest:\s*"
+    r"(?P<digest>[0-9a-fA-F]{64})\s*$"
 )
 
 
@@ -189,25 +190,35 @@ def verify_signers(apks, apksigner, expected_digest=None, *, run=subprocess.run)
                 f"{apk.name}: apksigner verification failed: {detail}"
             )
         declared_count = None
-        signer_digests = {}
+        signer_digests = set()
         for line in result.stdout.splitlines():
-            count_match = SIGNER_COUNT_PATTERN.match(line.strip())
+            stripped = line.strip()
+            count_match = SIGNER_COUNT_PATTERN.match(stripped)
             if count_match:
                 declared_count = int(count_match.group(1))
                 continue
-            digest_match = SIGNER_DIGEST_PATTERN.match(line.strip())
+            digest_match = SIGNER_DIGEST_PATTERN.match(stripped)
             if digest_match:
-                signer_digests[int(digest_match.group(1))] = digest_match.group(2)
+                label = digest_match.group("label").casefold()
+                if "source stamp" in label:
+                    continue
+                signer_digests.add(digest_match.group("digest").lower())
         if declared_count is not None and declared_count != 1:
             raise ValueError(
                 f"{apk.name}: expected exactly one signer, found {declared_count}"
             )
-        if set(signer_digests) != {1}:
+        if not signer_digests:
+            sample = " | ".join(result.stdout.strip().splitlines()[:12])
             raise ValueError(
-                f"{apk.name}: expected exactly one signer certificate, "
-                f"found {sorted(signer_digests)}"
+                f"{apk.name}: no signer certificate SHA-256 digest found in "
+                f"apksigner output: {sample or '<empty>'}"
             )
-        digest = signer_digests[1]
+        if len(signer_digests) != 1:
+            raise ValueError(
+                f"{apk.name}: expected exactly one signer certificate, found "
+                f"{len(signer_digests)} distinct certificates"
+            )
+        digest = next(iter(signer_digests))
         if expected is not None and digest != expected:
             raise ValueError(
                 f"{apk.name}: signer digest {digest} does not match "

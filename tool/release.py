@@ -68,16 +68,28 @@ def gh_command(*args):
             (value for value in args[1:] if str(value).startswith("repos/")),
             "",
         )
-        if (
-            args[0] == "api"
-            and (
+        if args[0] == "api" and "(HTTP 404)" in result.stderr:
+            if (
                 "/releases/tags/" in path
                 or "/git/ref/tags/" in path
                 or "/commits/" in path
-            )
-            and "(HTTP 404)" in result.stderr
-        ):
-            return None
+            ):
+                return None
+            if "/releases/assets/" in path:
+                method_index = next(
+                    (
+                        index
+                        for index, value in enumerate(args)
+                        if value == "--method"
+                    ),
+                    None,
+                )
+                if (
+                    method_index is not None
+                    and method_index + 1 < len(args)
+                    and str(args[method_index + 1]).upper() == "DELETE"
+                ):
+                    return None
         raise RuntimeError(result.stderr.strip() or "gh command failed")
     if args[0] == "api":
         output = result.stdout.strip()

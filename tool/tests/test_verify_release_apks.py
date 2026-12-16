@@ -131,12 +131,41 @@ class VerifyReleaseApksTests(unittest.TestCase):
             run=lambda command, **kwargs: completed(signer_output()),
         )
 
+    def test_signers_accept_varied_labels_case_and_repeated_certificate(self):
+        output = "\n".join(
+            (
+                "Verifies",
+                "Number of signers: 1",
+                "Signer (minSdkVersion=24, maxSdkVersion=35) "
+                "certificate SHA-256 digest: " + DIGEST.upper(),
+                "Signer (minSdkVersion=24, maxSdkVersion=35) "
+                "certificate SHA-256 digest: " + DIGEST,
+                "Source Stamp Signer certificate SHA-256 digest: " + OTHER_DIGEST,
+            )
+        )
+        common, results = verify_signers(
+            [Path("a.apk")],
+            "/bin/apksigner",
+            expected_digest=DIGEST,
+            run=lambda command, **kwargs: completed(output + "\n"),
+        )
+        self.assertEqual(common, DIGEST)
+        self.assertEqual(results, {"a.apk": DIGEST})
+
     def test_signers_reject_multiple_mismatched_or_missing_signer(self):
         apk = [Path("a.apk")]
         cases = (
             ("one signer", signer_output(count=2, signers=[DIGEST, OTHER_DIGEST])),
             ("one signer", signer_output(count=2, signers=[DIGEST])),
             ("one signer", signer_output(count=0, signers=[])),
+            (
+                "one signer",
+                signer_output(count=1, signers=[DIGEST, OTHER_DIGEST]),
+            ),
+            (
+                "no signer certificate",
+                "Verifies\nNumber of signers: 1\nSigner #1 certificate DN: CN=Test\n",
+            ),
         )
         for message, output in cases:
             with (

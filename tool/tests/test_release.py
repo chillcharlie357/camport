@@ -1,5 +1,6 @@
 import hashlib
 import json
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -9,6 +10,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 from tool.release import (
     android_package_names,
     digest,
+    gh_command,
     parse_tag,
     prepare,
     publish,
@@ -332,6 +334,30 @@ class ReleaseTests(unittest.TestCase):
                 "camport-0.1.8-x86_64.apk",
             ],
         )
+
+    def test_gh_command_treats_missing_asset_delete_as_idempotent(self):
+        not_found = subprocess.CompletedProcess(
+            [], 1, "", "gh: Not Found (HTTP 404)\n"
+        )
+        with patch(
+            "tool.release.subprocess.run", return_value=not_found
+        ) as run:
+            result = gh_command(
+                "api",
+                "--method",
+                "DELETE",
+                "repos/owner/repo/releases/assets/9",
+            )
+        self.assertIsNone(result)
+        run.assert_called_once()
+        with patch("tool.release.subprocess.run", return_value=not_found):
+            with self.assertRaisesRegex(RuntimeError, "404"):
+                gh_command(
+                    "api",
+                    "--method",
+                    "DELETE",
+                    "repos/owner/repo/releases/9",
+                )
 
     def test_missing_split_unknown_and_empty_assets_are_rejected(self):
         with tempfile.TemporaryDirectory() as temp:
