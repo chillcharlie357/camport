@@ -34,14 +34,14 @@ Android + 第一代 ZV-E10 真机验证的矩阵。**模拟测试、本地构建
 ## 本地自动化验证
 
 2026-12-16 在最终工作区运行 `scripts/check.sh` 全部通过，日志为
-`output/logs/check-20261216-205529-96406.log`：
+`output/logs/check-20261216-214124-27700.log`：
 
 | 检查 | 结果 |
 | --- | --- |
 | Dart Format | `Formatted 135 files (0 changed)` |
 | Flutter Analyze | `No issues found!` |
 | Flutter tests | `00:32 +765 ~4: All tests passed!` |
-| Python tests | `Ran 69 tests in 1.345s`（`OK`） |
+| Python tests | `Ran 71 tests in 3.131s`（`OK`） |
 
 另外验证：
 
@@ -65,33 +65,50 @@ Android + 第一代 ZV-E10 真机验证的矩阵。**模拟测试、本地构建
 ### 本地 release 构建基线
 
 本地构建产物位于临时目录，使用临时本地签名密钥（不是项目正式发布密钥），用于
-核对包体与 ABI 布局；正式发布以 GitHub Actions 构建为准。日志：
-`output/logs/v5-release-verify.log`、`output/logs/v5-release-build.log`。
+核对包体与 ABI 布局；正式发布以 GitHub Actions 构建为准。本轮使用版本
+`0.1.9`、构建号 `99999` 构建四包，并通过
+`tool/verify_release_apks.py --version 0.1.9 --build-number 99999` 校验包名、
+`versionName`、ABI `versionCode` 偏移与一致性签名；日志为
+`output/logs/v5-local-release-verify.log`。
 
 | 产物 | 体积 | ABI 内容 |
 | --- | ---: | --- |
-| `camport-0.1.0-android.apk`（通用） | 76,593,881 B（约 76.6 MB） | `armeabi-v7a`、`arm64-v8a`、`x86_64` |
-| `camport-0.1.0-arm64-v8a.apk` | 28,358,268 B（约 28.4 MB） | `arm64-v8a` |
-| `camport-0.1.0-armeabi-v7a.apk` | 24,375,534 B（约 24.4 MB） | `armeabi-v7a` |
-| `camport-0.1.0-x86_64.apk` | 30,963,319 B（约 31.0 MB） | `x86_64` |
+| `camport-0.1.9-android.apk`（通用） | 76,610,273 B（约 76.6 MB） | `armeabi-v7a`、`arm64-v8a`、`x86_64` |
+| `camport-0.1.9-arm64-v8a.apk` | 28,358,272 B（约 28.4 MB） | `arm64-v8a` |
+| `camport-0.1.9-armeabi-v7a.apk` | 24,391,918 B（约 24.4 MB） | `armeabi-v7a` |
+| `camport-0.1.9-x86_64.apk` | 30,963,323 B（约 31.0 MB） | `x86_64` |
 
-四个包均通过 `tool/check_release_apk.py --abi-layout` 与
-`apksigner verify`，临时签名证书一致；该基线早于最终 Kotlin 小补丁，正式
-构建与签名由 tag 触发的 GitHub Actions 重新产出。
+四个包临时签名证书 SHA-256 均为
+`6dd2d199704412308204a90d37172c3eddcd050db88b04c3fb889d1ff0e1c4d7`；
+正式构建与项目发布签名由 tag 触发的 GitHub Actions 重新产出。
 
 ## GitHub Actions 与发布
 
-发布状态：**待推送 `android-v0.1.9` tag 后补充实际 run、Release URL 与附件
-校验结果。** 流水线由 `android-*` tag 触发，使用项目发布签名证书
-SHA-256 `a1353154ca70fa3e9ca0acfe7a5f0cb96ef55c31d758bbfd0d06cada178a8938`，
-预期发布六个附件：
+发布状态：**已发布并核对完成。** `android-v0.1.9` 指向 commit
+`7929a103f7a6768220e31787b67cc3447359c469`，GitHub Actions Release 运行
+#11 成功（commit `7929a10`，build number `11`，stable、非 draft、非
+pre-release、Latest）：
 
-- `camport-0.1.9-android.apk`
-- `camport-0.1.9-armeabi-v7a.apk`
-- `camport-0.1.9-arm64-v8a.apk`
-- `camport-0.1.9-x86_64.apk`
-- `BUILD-INFO.json`
-- `SHA256SUMS.txt`
+- [Release 运行 #11](https://github.com/chillcharlie357/camport/actions/runs/49810963190)
+- [android-v0.1.9 Release](https://github.com/chillcharlie357/camport/releases/tag/android-v0.1.9)
+
+流水线由 `android-*` tag 触发，使用项目发布签名证书 SHA-256
+`a1353154ca70fa3e9ca0acfe7a5f0cb96ef55c31d758bbfd0d06cada178a8938`，
+发布并核对了六个附件：
+
+| 附件 | 大小 | SHA-256 |
+| --- | ---: | --- |
+| `camport-0.1.9-android.apk` | 73.1 MB | `256a446c07d7edd5238c957c4953820164c4289e0d480c549b55839a9ebe09c1` |
+| `camport-0.1.9-arm64-v8a.apk` | 27 MB | `d56f447719706efb193a11686a588950d5b63718a098bd24bc73f289a5084afb` |
+| `camport-0.1.9-armeabi-v7a.apk` | 23.3 MB | `a23660fc679914321087a25d2d7ded41adced1a7021a427084d47ca77f6e250f` |
+| `camport-0.1.9-x86_64.apk` | 29.5 MB | `f5083a88f642a1a55ba8308fb38ac02869d8db28cf311235dacdb7d4234f6272` |
+| `BUILD-INFO.json` | 536 B | `85d40915143efc0e531a9d87f66f694287ac0272400105ccb6bb0d97b52e8105` |
+| `SHA256SUMS.txt` | 455 B | `3d2a3ec559f7171211530395a75c8ff85a3c7e52da269443de38419b32c12702` |
+
+`BUILD-INFO.json` 的 tag、版本、通道、prerelease、build number、commit 与
+Android release 签名信息已核对；`SHA256SUMS.txt` 中五个文件的摘要与 GitHub
+Release 页面展示一致。四个 APK 已在流水线中通过包名、版本、ABI `versionCode`
+偏移、单一且一致的发布签名及项目签名指纹校验。
 
 ## 真机验收矩阵（待实测）
 
