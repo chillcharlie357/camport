@@ -318,7 +318,10 @@ void main() {
           final panel = find.byKey(photoPreviewInfoPanelKey);
           final canvas = tester.getRect(_canvas);
           final info = tester.getRect(panel);
-          expect(tester.widget<ColoredBox>(_canvas).color, Colors.black);
+          expect(
+            tester.widget<ColoredBox>(_canvas).color,
+            photoPreviewCanvasColor,
+          );
           expect(
             landscape ? info.left : info.top,
             greaterThanOrEqualTo(landscape ? canvas.right : canvas.bottom),
@@ -584,14 +587,14 @@ void main() {
   ) async {
     final camera = _GestureCamera(_photos(24));
     await openGallery(tester, adapter: camera, cameraName: '相机');
-    final target = find.byKey(const ValueKey('preview-11'));
+    final target = find.byKey(const ValueKey('preview-20'));
     expect(target.hitTestable(), findsNothing);
     await tester.tap(find.byKey(const ValueKey('preview-0')));
     await tester.pumpAndSettle();
-    for (var page = 0; page < 11; page++) {
+    for (var page = 0; page < 20; page++) {
       await _swipe(tester, const Offset(-260, 0));
     }
-    expect(_image('SHOT_11.JPG', '缩略图'), findsOneWidget);
+    expect(_image('SHOT_20.JPG', '缩略图'), findsOneWidget);
     final previewHeroMode = tester.widget<HeroMode>(
       find
           .ancestor(of: find.byType(Hero), matching: find.byType(HeroMode))

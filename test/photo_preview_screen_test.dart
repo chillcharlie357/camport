@@ -1,6 +1,7 @@
 import 'package:camport/data/local/gallery_preferences.dart';
 import 'package:camport/domain/models/camera_file.dart';
 import 'package:camport/features/gallery/photo_preview_layout.dart';
+import 'package:camport/features/gallery/format_filter_row.dart';
 import 'package:camport/features/gallery/preview_import_result.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -12,6 +13,13 @@ import 'gallery_thumbnail_test.dart' show ThumbnailListingAdapter;
 
 Future<void> swipe(WidgetTester tester, double distance) async {
   await tester.dragFrom(const Offset(195, 300), Offset(distance, 0));
+  await tester.pumpAndSettle();
+}
+
+Future<void> openPreviewFilters(WidgetTester tester) async {
+  await tester.tap(find.byTooltip('显示设置'));
+  await tester.pumpAndSettle();
+  await tester.tap(find.text('筛选与显示'));
   await tester.pumpAndSettle();
 }
 
@@ -30,19 +38,19 @@ void main() {
         return PreviewImportResult.empty;
       },
     );
-    expect(camera.requests, isNot(contains('10')));
+    expect(camera.requests, isNot(contains('20')));
     await tester.tap(find.byKey(const ValueKey('preview-2')));
     await tester.pumpAndSettle();
-    for (var page = 3; page <= 10; page++) {
-      await tester.timedDragFrom(
-        const Offset(320, 280),
+    for (var page = 3; page <= 20; page++) {
+      await tester.timedDrag(
+        find.byType(PageView),
         const Offset(-265, 0),
         const Duration(milliseconds: 450),
       );
       await tester.pumpAndSettle();
     }
-    expect(camera.requests, contains('10'));
-    expect(find.bySemanticsLabel('DSC_10.JPG 缩略图'), findsOneWidget);
+    expect(camera.requests, contains('20'));
+    expect(find.bySemanticsLabel('DSC_20.JPG 缩略图'), findsOneWidget);
     await tester.tap(find.byTooltip('放大查看'));
     await tester.pumpAndSettle();
     expect(imported, isEmpty);
@@ -112,7 +120,12 @@ void main() {
         preferences.setTimeOrder(order);
         await tester.pumpAndSettle();
         await openFilters(tester);
-        await tester.tap(find.widgetWithText(ListTile, 'JPEG'));
+        await tester.tap(
+          find.descendant(
+            of: find.byType(GalleryDisplaySheet),
+            matching: find.text('JPEG'),
+          ),
+        );
         await tester.tap(find.byTooltip('关闭筛选'));
         await tester.pumpAndSettle();
         final newest = order == GalleryTimeOrder.newestFirst;
@@ -151,7 +164,7 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text('2026-11-10'), findsOneWidget);
         expect(find.text(newest ? '最新优先' : '最早优先'), findsOneWidget);
-        expect(find.text('JPEG · 合并显示'), findsOneWidget);
+        expect(find.textContaining('合并显示'), findsOneWidget);
         await tester.tap(find.text('导入'));
         await tester.pumpAndSettle();
         await tester.tap(find.text('加入导入队列'));
@@ -171,7 +184,7 @@ void main() {
     await openGallery(tester, adapter: camera);
     await tester.tap(find.byKey(const ValueKey('preview-first')));
     await tester.pumpAndSettle();
-    await openFilters(tester);
+    await openPreviewFilters(tester);
     await tester.tap(find.text('PNG'));
     await tester.tap(find.byTooltip('关闭筛选'));
     await tester.pumpAndSettle();

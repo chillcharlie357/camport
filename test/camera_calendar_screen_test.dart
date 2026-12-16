@@ -11,6 +11,7 @@ import 'package:camport/features/gallery/camera_file_tile.dart';
 import 'package:camport/features/gallery/camera_calendar_controller.dart';
 import 'package:camport/features/gallery/camera_calendar_screen.dart';
 import 'package:camport/features/gallery/camera_thumbnail.dart';
+import 'package:camport/features/gallery/format_filter_row.dart';
 import 'package:camport/features/gallery/gallery_screen.dart';
 import 'package:camport/features/gallery/gallery_selection_bar.dart';
 import 'package:camport/features/gallery/photo_preview_screen.dart';
@@ -111,8 +112,38 @@ void _usePhoneViewport(
 }
 
 Future<void> _scrollCalendar(WidgetTester tester, double dy) async {
-  await tester.drag(find.byType(CustomScrollView), Offset(0, dy));
+  await tester.drag(find.byType(SingleChildScrollView), Offset(0, dy));
   await tester.pumpAndSettle();
+}
+
+Future<void> _chooseFormat(WidgetTester tester, String label) async {
+  final shortcut = find.text('筛选与显示');
+  await tester.ensureVisible(shortcut);
+  await tester.tap(shortcut);
+  await tester.pumpAndSettle();
+  await tester.tap(
+    find.descendant(
+      of: find.byType(GalleryDisplaySheet),
+      matching: find.text(label),
+    ),
+  );
+  await tester.tap(find.byTooltip('关闭筛选'));
+  await tester.pumpAndSettle();
+}
+
+Future<void> _expectSyncDisabled(WidgetTester tester) async {
+  await tester.tap(find.byTooltip('更多'));
+  await _pumpRoute(tester);
+  expect(
+    tester
+        .widget<PopupMenuItem<String>>(
+          find.widgetWithText(PopupMenuItem<String>, '立即同步'),
+        )
+        .enabled,
+    isFalse,
+  );
+  await tester.binding.handlePopRoute();
+  await _pumpRoute(tester);
 }
 
 String _syncTimeLabel(DateTime value) {
@@ -123,7 +154,7 @@ String _syncTimeLabel(DateTime value) {
   if (local.year == now.year &&
       local.month == now.month &&
       local.day == now.day) {
-    return '今天 $time';
+    return time;
   }
   return '${local.month}月${local.day}日 $time';
 }
@@ -247,12 +278,12 @@ void main() {
       );
 
       expect(controller.totalCount, 12);
-      await tester.pageBack();
+      await tester.binding.handlePopRoute();
       await _pumpRoute(tester);
       expect(
         find.descendant(
           of: find.byType(CameraCalendarScreen),
-          matching: find.text('12 个文件'),
+          matching: find.text('共 12 个文件 · 全部格式'),
         ),
         findsOneWidget,
       );
@@ -339,7 +370,7 @@ void main() {
       expect(_textIn<GalleryScreen>('已选 1 个文件'), findsOneWidget);
       expect(find.textContaining('来自'), findsNothing);
 
-      await tester.pageBack();
+      await tester.binding.handlePopRoute();
       await _pumpRoute(tester);
       expect(_textIn<CameraCalendarScreen>('已选 1 个文件'), findsOneWidget);
 
@@ -418,10 +449,10 @@ void main() {
       expect(find.byType(PhotoPreviewScreen), findsOneWidget);
       expect(controller.files, hasLength(25));
 
-      await tester.pageBack();
+      await tester.binding.handlePopRoute();
       await _pumpRoute(tester);
       expect(find.byType(GalleryScreen), findsOneWidget);
-      expect(find.text('全部格式 · 25 个文件'), findsOneWidget);
+      expect(find.textContaining('25 项 · 25 个文件 ·'), findsOneWidget);
 
       final scrollable = find
           .descendant(
@@ -496,7 +527,7 @@ void main() {
     await _pumpRoute(tester);
     await tester.tap(find.byKey(const ValueKey('select-first')));
     await tester.pump();
-    await tester.pageBack();
+    await tester.binding.handlePopRoute();
     await _pumpRoute(tester);
 
     await tester.tap(_dayButton(secondDate));
@@ -508,10 +539,10 @@ void main() {
     await tester.pump();
     expect(_textIn<PhotoPreviewScreen>('已选 2 个文件'), findsOneWidget);
     expect(find.textContaining('来自'), findsNothing);
-    await tester.pageBack();
+    await tester.binding.handlePopRoute();
     await _pumpRoute(tester);
     expect(_textIn<GalleryScreen>('已选 2 个文件'), findsOneWidget);
-    await tester.pageBack();
+    await tester.binding.handlePopRoute();
     await _pumpRoute(tester);
     expect(_textIn<CameraCalendarScreen>('已选 2 个文件'), findsOneWidget);
 
@@ -611,19 +642,14 @@ void main() {
         isNotNull,
       );
       expect(find.textContaining('缓存可能已过期'), findsOneWidget);
-      expect(find.textContaining('缓存仍可查看'), findsOneWidget);
-      expect(
-        tester
-            .widget<IconButton>(find.widgetWithIcon(IconButton, Icons.sync))
-            .onPressed,
-        isNull,
-      );
+      expect(find.text('离线缓存'), findsOneWidget);
+      await _expectSyncDisabled(tester);
       expect(tester.widget<FilledButton>(importButton).onPressed, isNull);
 
       await tester.tap(_dayButton(secondDate));
       await _pumpRoute(tester);
       expect(find.byType(GalleryScreen), findsOneWidget);
-      expect(find.textContaining('连接中断 · 缓存仍可查看'), findsOneWidget);
+      expect(find.textContaining('· 离线缓存'), findsOneWidget);
       expect(find.byKey(const ValueKey('preview-second')), findsOneWidget);
       expect(tester.widget<FilledButton>(importButton).onPressed, isNull);
 
@@ -631,12 +657,11 @@ void main() {
       await _pumpRoute(tester);
       expect(find.byType(PhotoPreviewScreen), findsOneWidget);
       expect(find.text('查看并保存原图'), findsNothing);
-      expect(find.textContaining('未连接相机，无法导入原片'), findsOneWidget);
-      await tester.pageBack();
+      await tester.binding.handlePopRoute();
       await _pumpRoute(tester);
       expect(find.byType(GalleryScreen), findsOneWidget);
 
-      await tester.pageBack();
+      await tester.binding.handlePopRoute();
       await _pumpRoute(tester);
 
       connected = true;
@@ -699,39 +724,47 @@ void main() {
         _dateKey(singleDate): 1,
         'unknown': 1,
       });
-      expect(find.text('全部 4'), findsOneWidget);
-      expect(find.text('RAW 2'), findsOneWidget);
-      expect(find.text('JPEG 2'), findsOneWidget);
-      expect(find.text('全部文件 · 4'), findsOneWidget);
-      expect(find.text('未知日期 · 1'), findsOneWidget);
+      expect(controller.filters.first.count, 4);
       expect(
-        find.descendant(of: _dayButton(shotDate), matching: find.text('2')),
+        controller.filters
+            .singleWhere((filter) => filter.format == CameraFileFormat.raw)
+            .count,
+        2,
+      );
+      expect(
+        controller.filters
+            .singleWhere((filter) => filter.format == CameraFileFormat.jpeg)
+            .count,
+        2,
+      );
+      expect(find.textContaining('共 4 个文件 ·'), findsOneWidget);
+      expect(find.text('未知日期'), findsOneWidget);
+      expect(
+        find.descendant(of: _dayButton(shotDate), matching: find.text('2 个')),
         findsOneWidget,
       );
 
-      await tester.tap(find.text('JPEG 2'));
-      await tester.pump();
+      await _chooseFormat(tester, 'JPEG');
       expect(controller.totalCount, 2);
       expect(controller.countsByDay, {
         _dateKey(shotDate): 1,
         _dateKey(singleDate): 1,
       });
-      expect(find.text('全部文件 · 2'), findsOneWidget);
-      expect(find.text('未知日期 · 1'), findsNothing);
+      expect(find.textContaining('共 2 个文件 ·'), findsOneWidget);
+      expect(find.text('未知日期'), findsNothing);
       expect(
-        find.descendant(of: _dayButton(shotDate), matching: find.text('1')),
+        find.descendant(of: _dayButton(shotDate), matching: find.text('1 个')),
         findsOneWidget,
       );
 
-      await tester.tap(find.text('RAW 2'));
-      await tester.pump();
+      await _chooseFormat(tester, 'RAW');
       expect(controller.totalCount, 2);
       expect(controller.countsByDay, {_dateKey(shotDate): 1, 'unknown': 1});
-      expect(find.text('未知日期 · 1'), findsOneWidget);
-      expect(find.text('全部文件 · 2'), findsOneWidget);
+      expect(find.text('未知日期'), findsOneWidget);
+      expect(find.textContaining('共 2 个文件 ·'), findsOneWidget);
 
       await _scrollCalendar(tester, -220);
-      await tester.tap(find.text('未知日期 · 1'));
+      await tester.tap(find.text('未知日期'));
       await _pumpRoute(tester);
       expect(find.byType(GalleryScreen), findsOneWidget);
       expect(find.textContaining('未知日期', findRichText: true), findsOneWidget);
@@ -740,18 +773,17 @@ void main() {
         findsOneWidget,
       );
       expect(find.byKey(const ValueKey('preview-jpeg')), findsNothing);
-      expect(find.text('2 项 · 2 个文件'), findsOneWidget);
-      await tester.pageBack();
+      expect(find.textContaining('2 项 · 2 个文件 ·'), findsOneWidget);
+      await tester.binding.handlePopRoute();
       await _pumpRoute(tester);
 
       await _scrollCalendar(tester, 400);
-      await tester.tap(find.text('全部 4'));
-      await tester.pump();
+      await _chooseFormat(tester, '全部');
       await _scrollCalendar(tester, -220);
-      await tester.tap(find.text('全部文件 · 4'));
+      await tester.tap(find.text('全部文件'));
       await _pumpRoute(tester);
       expect(find.byType(GalleryScreen), findsOneWidget);
-      expect(find.text('4 项 · 4 个文件'), findsOneWidget);
+      expect(find.textContaining('4 项 · 4 个文件 ·'), findsOneWidget);
       expect(find.byKey(const ValueKey('preview-raw')), findsOneWidget);
       expect(find.byKey(const ValueKey('preview-jpeg')), findsOneWidget);
     },
@@ -793,12 +825,12 @@ void main() {
         () => controller.hasSnapshot && !controller.isScanning,
       );
       await tester.pump();
-      expect(find.text('${now.year}年${now.month}月'), findsOneWidget);
+      expect(find.text('${now.year} 年 ${now.month} 月'), findsOneWidget);
 
       await tester.tap(find.byTooltip('上个月'));
       await tester.pumpAndSettle();
       expect(
-        find.text('${previousMonth.year}年${previousMonth.month}月'),
+        find.text('${previousMonth.year} 年 ${previousMonth.month} 月'),
         findsOneWidget,
       );
       expect(
@@ -808,7 +840,7 @@ void main() {
       expect(
         find.descendant(
           of: _dayButton(previousMonth),
-          matching: find.text('2'),
+          matching: find.text('2 个'),
         ),
         findsOneWidget,
       );
@@ -817,7 +849,7 @@ void main() {
       await _pumpRoute(tester);
       expect(find.byType(GalleryScreen), findsOneWidget);
       final anchoredHeader = find.textContaining(
-        '${previousMonth.year}年${previousMonth.month}月15日',
+        '${previousMonth.month} 月 15 日',
         findRichText: true,
       );
       expect(anchoredHeader, findsOneWidget);
@@ -825,10 +857,7 @@ void main() {
       expect(tester.getTopLeft(anchoredHeader).dy, lessThan(250));
       expect(
         find
-            .textContaining(
-              '${later.year}年${later.month}月20日',
-              findRichText: true,
-            )
+            .textContaining('${later.month} 月 20 日', findRichText: true)
             .hitTestable(),
         findsNothing,
       );
@@ -841,10 +870,10 @@ void main() {
         findsOneWidget,
       );
 
-      await tester.pageBack();
+      await tester.binding.handlePopRoute();
       await _pumpRoute(tester);
       expect(
-        find.text('${previousMonth.year}年${previousMonth.month}月'),
+        find.text('${previousMonth.year} 年 ${previousMonth.month} 月'),
         findsOneWidget,
       );
       expect(
@@ -854,7 +883,7 @@ void main() {
       expect(
         find.descendant(
           of: _dayButton(previousMonth),
-          matching: find.text('2'),
+          matching: find.text('2 个'),
         ),
         findsOneWidget,
       );
@@ -890,13 +919,16 @@ void main() {
       () => controller.hasSnapshot && !controller.isScanning,
     );
     await tester.pump();
-    expect(find.text('${now.year}年${now.month}月'), findsOneWidget);
+    expect(find.text('${now.year} 年 ${now.month} 月'), findsOneWidget);
     expect(tester.widget<TextButton>(_dayButton(date)).onPressed, isNotNull);
 
     final nextMonth = DateTime(now.year, now.month + 1);
     await tester.tap(find.byTooltip('下个月'));
     await tester.pumpAndSettle();
-    expect(find.text('${nextMonth.year}年${nextMonth.month}月'), findsOneWidget);
+    expect(
+      find.text('${nextMonth.year} 年 ${nextMonth.month} 月'),
+      findsOneWidget,
+    );
     final dayButtons = find.byWidgetPredicate(
       (widget) =>
           widget is TextButton &&
@@ -910,25 +942,28 @@ void main() {
       ),
       isEmpty,
     );
-    expect(find.text('全部文件 · 1'), findsOneWidget);
+    expect(find.textContaining('共 1 个文件 ·'), findsOneWidget);
 
     await tester.tap(find.byTooltip('上个月'));
     await tester.pumpAndSettle();
-    expect(find.text('${now.year}年${now.month}月'), findsOneWidget);
+    expect(find.text('${now.year} 年 ${now.month} 月'), findsOneWidget);
     expect(tester.widget<TextButton>(_dayButton(date)).onPressed, isNotNull);
 
-    await tester.tap(find.text('${now.year}年${now.month}月'));
+    await tester.tap(find.text('${now.year} 年 ${now.month} 月'));
     await tester.pumpAndSettle();
     expect(find.text('选择年份'), findsOneWidget);
     await tester.tap(find.byKey(ValueKey<int>(now.year - 1)));
     await tester.pumpAndSettle();
     expect(find.text('选择年份'), findsNothing);
-    expect(find.text('${now.year - 1}年${now.month}月'), findsOneWidget);
+    expect(find.text('${now.year - 1} 年 ${now.month} 月'), findsOneWidget);
 
     final afterYear = DateTime(now.year - 1, now.month + 1);
     await tester.tap(find.byTooltip('下个月'));
     await tester.pumpAndSettle();
-    expect(find.text('${afterYear.year}年${afterYear.month}月'), findsOneWidget);
+    expect(
+      find.text('${afterYear.year} 年 ${afterYear.month} 月'),
+      findsOneWidget,
+    );
   });
 
   testWidgets(
@@ -980,16 +1015,11 @@ void main() {
         _dateKey(second.capturedAt!): 1,
       });
       expect(
-        find.textContaining('上次同步 ${_syncTimeLabel(savedAt)} · 待核实'),
+        find.textContaining('上次同步 ${_syncTimeLabel(savedAt)}'),
         findsOneWidget,
       );
       expect(find.byType(LinearProgressIndicator), findsOneWidget);
-      expect(
-        tester
-            .widget<IconButton>(find.widgetWithIcon(IconButton, Icons.sync))
-            .onPressed,
-        isNull,
-      );
+      await _expectSyncDisabled(tester);
 
       gate.completeError(StateError('incremental calibration failed'));
       await _pumpUntil(
@@ -1033,7 +1063,9 @@ void main() {
       expect(find.text('重试'), findsNothing);
       expect(find.textContaining('上次同步'), findsOneWidget);
 
-      await tester.tap(find.byTooltip('同步相机内容'));
+      await tester.tap(find.byTooltip('更多'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('立即同步'));
       await _pumpUntil(
         tester,
         () => adapter.refreshes == 3 && !controller.isScanning,
@@ -1086,7 +1118,7 @@ void main() {
       expect(store.writes, isEmpty);
       expect(find.text('扫描中 · 已发现 1 个文件'), findsOneWidget);
       expect(find.byType(LinearProgressIndicator), findsOneWidget);
-      expect(find.text('全部文件 · 1'), findsOneWidget);
+      expect(find.textContaining('共 1 个文件 ·'), findsOneWidget);
       expect(
         tester.widget<TextButton>(_dayButton(first.capturedAt!)).onPressed,
         isNotNull,
@@ -1106,10 +1138,10 @@ void main() {
       expect(controller.hasSnapshot, isFalse);
       expect(controller.countsByDay, {_dateKey(first.capturedAt!): 1});
       expect(store.writes, isEmpty);
-      expect(find.text('尚未同步'), findsOneWidget);
+      expect(find.textContaining('尚未同步'), findsOneWidget);
       expect(find.text('扫描中断，结果未完整'), findsOneWidget);
       expect(find.text('重试'), findsOneWidget);
-      expect(find.text('全部文件 · 1'), findsOneWidget);
+      expect(find.textContaining('共 1 个文件 ·'), findsOneWidget);
 
       adapter
         ..files = [first, second]
@@ -1133,7 +1165,7 @@ void main() {
       expect(find.text('扫描中断，结果未完整'), findsNothing);
       expect(find.text('重试'), findsNothing);
       expect(find.textContaining('上次同步'), findsOneWidget);
-      expect(find.text('全部文件 · 2'), findsOneWidget);
+      expect(find.textContaining('共 2 个文件 ·'), findsOneWidget);
       expect(
         tester.widget<TextButton>(_dayButton(second.capturedAt!)).onPressed,
         isNotNull,
@@ -1241,12 +1273,10 @@ void main() {
 
         final warningText = find.textContaining('缓存可能已过期');
         expect(warningText, findsOneWidget);
-        final warningBox = tester.widget<Container>(
-          find
-              .ancestor(of: warningText, matching: find.byType(Container))
-              .first,
+        final warningBox = tester.widget<Material>(
+          find.ancestor(of: warningText, matching: find.byType(Material)).first,
         );
-        final warningBg = (warningBox.decoration! as BoxDecoration).color!;
+        final warningBg = warningBox.color!;
         final warningFg = tester.widget<Text>(warningText).style!.color!;
         expect(
           warningBg.computeLuminance(),
@@ -1256,10 +1286,7 @@ void main() {
 
         final dayButton = tester.widget<TextButton>(_dayButton(date));
         final dayBg = dayButton.style!.backgroundColor!.resolve({})!;
-        expect(
-          dayBg.computeLuminance(),
-          brightness == Brightness.dark ? lessThan(0.25) : greaterThan(0.6),
-        );
+        expect(dayBg.computeLuminance(), lessThan(0.25));
         final dayNumber = find.descendant(
           of: _dayButton(date),
           matching: find.text('12'),
@@ -1268,7 +1295,7 @@ void main() {
         expect(_contrastRatio(dayFg, dayBg), greaterThanOrEqualTo(4.5));
         final dayCount = find.descendant(
           of: _dayButton(date),
-          matching: find.text('2'),
+          matching: find.text('2 个'),
         );
         final countFg = tester.widget<Text>(dayCount).style!.color!;
         expect(_contrastRatio(countFg, dayBg), greaterThanOrEqualTo(4.5));
@@ -1290,7 +1317,7 @@ void main() {
         await tester.tap(_dayButton(date));
         await _pumpRoute(tester);
         expect(find.byType(GalleryScreen), findsOneWidget);
-        final notice = find.text('连接中断 · 缓存仍可查看');
+        final notice = find.textContaining('· 离线缓存');
         expect(notice, findsOneWidget);
         final noticeColor = tester.widget<Text>(notice).style!.color!;
         final scaffoldBg = _schemeTheme(brightness).scaffoldBackgroundColor;
@@ -1308,11 +1335,31 @@ void main() {
           tileBg.computeLuminance(),
           brightness == Brightness.dark ? lessThan(0.25) : greaterThan(0.6),
         );
-        final fileName = tester.widget<Text>(
-          find.descendant(of: tile, matching: find.text('first.JPG')),
-        );
         expect(
-          _contrastRatio(fileName.style!.color!, tileBg),
+          find.descendant(of: tile, matching: find.text('first.JPG')),
+          findsNothing,
+        );
+        expect(find.bySemanticsLabel(RegExp(r'预览 first\.JPG')), findsOneWidget);
+        final label = tester.widget<Text>(
+          find.descendant(of: tile, matching: find.text('JPEG')),
+        );
+        final overlay = find.descendant(
+          of: tile,
+          matching: find.byWidgetPredicate(
+            (widget) =>
+                widget is DecoratedBox &&
+                widget.decoration is BoxDecoration &&
+                (widget.decoration as BoxDecoration).gradient != null,
+          ),
+        );
+        final gradient =
+            (tester.widget<DecoratedBox>(overlay).decoration as BoxDecoration)
+                .gradient!;
+        expect(
+          _contrastRatio(
+            label.style!.color!,
+            Color.alphaBlend(gradient.colors.last, tileBg),
+          ),
           greaterThanOrEqualTo(4.5),
         );
         final thumbnailBox = tester.widget<ColoredBox>(
@@ -1375,17 +1422,16 @@ void main() {
           await tester.pump();
           expect(tester.takeException(), isNull);
 
-          await _scrollCalendar(tester, -250);
           await tester.tap(_dayButton(date));
           await _pumpRoute(tester);
           expect(find.byType(GalleryScreen), findsOneWidget);
           expect(find.byType(CameraFileTile), findsWidgets);
           expect(tester.takeException(), isNull);
-          await tester.pageBack();
+          await tester.binding.handlePopRoute();
           await _pumpRoute(tester);
 
           await _scrollCalendar(tester, 500);
-          final monthLabel = find.text('${now.year}年${now.month}月');
+          final monthLabel = find.text('${now.year} 年 ${now.month} 月');
           await tester.tap(monthLabel);
           await tester.pumpAndSettle();
           expect(find.text('选择年份'), findsOneWidget);

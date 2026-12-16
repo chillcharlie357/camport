@@ -59,27 +59,31 @@ void main() {
 
   setUpAll(() async {
     final override = Platform.environment['CAMPORT_V4_VISUAL_FONT'];
-    final fonts = override == null
-        ? [
-            File('/System/Library/Fonts/STHeiti Light.ttc'),
-            File('/System/Library/Fonts/STHeiti Medium.ttc'),
-          ]
-        : [File(override)];
-    final faces = <ByteData>[];
-    for (final font in fonts) {
-      if (font.existsSync()) {
-        faces.add(ByteData.sublistView(await font.readAsBytes()));
-      }
-    }
-    if (faces.isEmpty) {
-      throw StateError('Set CAMPORT_V4_VISUAL_FONT to a Chinese TTF/OTF/TTC.');
-    }
-    for (final family in ['Roboto', 'FlutterTest']) {
+    Future<void> loadFamily(String family, List<String> paths) async {
+      final existing = paths.where((path) => File(path).existsSync()).toList();
+      if (existing.isEmpty) return;
       final loader = FontLoader(family);
-      for (final face in faces) {
-        loader.addFont(Future<ByteData>.value(face));
+      for (final path in existing) {
+        final bytes = await File(path).readAsBytes();
+        loader.addFont(Future<ByteData>.value(ByteData.sublistView(bytes)));
       }
       await loader.load();
+    }
+
+    final overridden = override
+        ?.split(Platform.isWindows ? ';' : ':')
+        .where((path) => path.isNotEmpty)
+        .toList();
+    final inter = overridden ?? ['assets/fonts/Inter-VF.ttf'];
+    final noto = overridden ?? ['assets/fonts/NotoSansSC-VF.ttf'];
+    if (overridden != null &&
+        overridden.every((path) => !File(path).existsSync())) {
+      throw StateError('Set CAMPORT_V4_VISUAL_FONT to a Chinese TTF/OTF/TTC.');
+    }
+    await loadFamily('Inter', inter);
+    await loadFamily('NotoSansSC', noto);
+    for (final family in ['Roboto', 'FlutterTest']) {
+      await loadFamily(family, [...inter, ...noto]);
     }
     await (FontLoader(
       'MaterialIcons',
@@ -146,8 +150,9 @@ void main() {
             ),
           );
           await tester.pumpAndSettle();
-          await shots.capture(1, find.text('导入相机照片'));
-          await _tap(tester, find.text('扫码连接'));
+          await shots.capture(1, find.text('连接你的相机'));
+          await shots.writeSingle(output, 'home-$mode.png', 1);
+          await _tap(tester, find.text('扫描相机二维码'));
           await shots.capture(2, find.text('无法启动相机'));
           await _back(tester);
           await _back(tester);
@@ -156,7 +161,7 @@ void main() {
           await _tap(tester, find.text('已连接相机 Wi-Fi？搜索相机'));
           await shots.capture(3, find.text('还没有找到相机'));
           await _tap(tester, find.text('重新搜索'));
-          await _waitFor(tester, find.text('2026年11月'));
+          await _waitFor(tester, find.text('2026 年 11 月'));
           await shots.capture(4, find.textContaining('上次同步'));
 
           await _tap(
@@ -187,7 +192,7 @@ void main() {
           await _tap(tester, find.byTooltip('关闭筛选'));
           await _tap(tester, find.text('导入'));
           await shots.capture(8, find.text('导入 2 个原始文件？'));
-          await _tap(tester, find.text('取消'));
+          await _tap(tester, find.byTooltip('取消'));
           expect(camera.downloads, 0);
 
           await _seedQueue(tester, runtime, camera);
@@ -210,7 +215,7 @@ void main() {
             await runtime.pauseTransfers();
             await runtime.disconnect();
           });
-          await shots.capture(12, find.text('缓存可能已过期，重新连接后会自动同步'));
+          await shots.capture(12, find.text('缓存可能已过期，重连后自动同步'));
           await shots.writeSheets(output, mode, portrait: portrait);
         } finally {
           shots.dispose();
@@ -267,7 +272,16 @@ Future<void> _tap(WidgetTester tester, Finder target) async {
 }
 
 Future<void> _back(WidgetTester tester) async {
-  await tester.pageBack();
+  final button =
+      [
+            find.byType(BackButton),
+            find.byTooltip('返回'),
+            find.byTooltip('Back'),
+            find.byTooltip('返回图库'),
+          ]
+          .map((finder) => finder.hitTestable())
+          .firstWhere((finder) => finder.evaluate().isNotEmpty);
+  await tester.tap(button);
   await _settle(tester);
 }
 

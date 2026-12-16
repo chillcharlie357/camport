@@ -238,7 +238,7 @@ void main() {
         final surface = tester.widget<ColoredBox>(
           find.byKey(photoPreviewCanvasSurfaceKey),
         );
-        expect(surface.color, const Color(0xFF000000));
+        expect(surface.color, const Color(0xFF08090A));
         final image = tester.widget<Image>(
           find.byKey(const ValueKey('compressed-preview-image')),
         );
@@ -299,8 +299,8 @@ void main() {
         final panel = _rectOf(tester, photoPreviewInfoPanelKey);
         expect(panel.left, greaterThanOrEqualTo(canvas.right - 0.01));
         expect(panel.right, closeTo(844, 0.5));
-        expect(panel.width, closeTo(844 * .4, 1));
-        expect(canvas.width, closeTo(844 * .6, 1));
+        expect(panel.width, closeTo(844 * 252 / 806, 1));
+        expect(canvas.width, closeTo(844 * 554 / 806, 1));
         expect(panel.top, closeTo(canvas.top, 0.5));
         final image = tester.widget<Image>(
           find.byKey(const ValueKey('compressed-preview-image')),
@@ -439,20 +439,23 @@ void main() {
     );
     expect(find.text('PAIR.JPG'), findsOneWidget);
     expect(find.text('1 / 2'), findsOneWidget);
-    expect(find.text('2026-11-12 16:32 · JPEG · 5.0 MB'), findsOneWidget);
+    expect(find.text('2026.11.12  16:32'), findsOneWidget);
+    expect(find.text('· 5.0 MB'), findsOneWidget);
     expect(_sourceLabel(tester), '压缩预览');
 
     await tester.tap(find.byKey(photoPreviewFormatTabKey('raw')));
     await tester.pumpAndSettle();
     expect(find.text('PAIR.ARW'), findsOneWidget);
     expect(find.text('1 / 2'), findsOneWidget);
-    expect(find.text('2026-11-12 16:32 · RAW · 24.0 MB'), findsOneWidget);
+    expect(find.text('2026.11.12  16:32'), findsOneWidget);
+    expect(find.text('· 24.0 MB'), findsOneWidget);
     expect(_sourceLabel(tester), '内嵌预览 · 非原片');
 
     await _swipeNext(tester);
     expect(find.text('OTHER.JPG'), findsOneWidget);
     expect(find.text('2 / 2'), findsOneWidget);
-    expect(find.text('未知拍摄时间 · JPEG · 8.0 MB'), findsOneWidget);
+    expect(find.text('未知拍摄时间'), findsOneWidget);
+    expect(find.text('· 8.0 MB'), findsOneWidget);
     expect(_sourceLabel(tester), '压缩预览');
     expect(harness.adapter.originalRequests, 0);
   });
@@ -623,7 +626,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byType(PhotoPreviewFormatTab), findsNothing);
       expect(_sourceLabel(tester), '同拍 RAW 内嵌预览');
-      expect(find.text('待下载'), findsOneWidget);
+      expect(find.byTooltip('下载当前格式'), findsOneWidget);
       await tester.tap(find.byKey(photoPreviewDownloadKey));
       await tester.pumpAndSettle();
       expect(imports, ['jpeg']);
@@ -999,7 +1002,7 @@ void main() {
     expect(find.text('PAIR.ARW'), findsOneWidget);
     expect(tester.widget<Checkbox>(checkbox).value, isTrue);
     expect(find.text('已选 2 个文件'), findsOneWidget);
-    expect(find.text('待下载'), findsOneWidget);
+    expect(find.byTooltip('下载当前格式'), findsOneWidget);
 
     await tester.tap(find.byKey(photoPreviewDownloadKey));
     await tester.pump();

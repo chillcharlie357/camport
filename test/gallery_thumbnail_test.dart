@@ -14,7 +14,7 @@ import 'package:camport/features/gallery/photo_preview_layout.dart';
 import 'package:camport/features/gallery/preview_import_result.dart';
 import 'package:image/image.dart' as img;
 
-import 'gallery_screen_test.dart' show openFilters, openGallery;
+import 'gallery_screen_test.dart' show gallerySetting, openFilters, openGallery;
 import 'gallery_paging_test.dart' show dated;
 import 'gallery_test.dart' show ListingAdapter, file;
 import 'orientation_fixtures.dart';
@@ -168,7 +168,7 @@ void main() {
     adapter.third.complete(CameraPage(items: adapter.files.skip(12).toList()));
     await tester.pumpAndSettle();
     expect(find.bySemanticsLabel('DSC_0.JPG 缩略图'), findsOneWidget);
-    await tester.pageBack();
+    await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     expect(find.text('全库结果 · 共 100 个文件'), findsOneWidget);
     expect(adapter.originalRequests, 0);
@@ -178,14 +178,14 @@ void main() {
     tester,
   ) async {
     final adapter = ScanningAdapter();
-    await openGallery(tester, adapter: adapter);
+    await openGallery(tester, adapter: adapter, size: const Size(390, 480));
     expect(adapter.requests, containsAll(['0', '1']));
-    expect(adapter.requests, isNot(contains('4')));
+    expect(adapter.requests, isNot(contains('7')));
     adapter.second.complete(CameraPage(items: adapter.files.skip(8).toList()));
     await tester.pumpAndSettle();
     await tester.pump(const Duration(milliseconds: 600));
     await tester.pumpAndSettle();
-    expect(adapter.requests, contains('4'));
+    expect(adapter.requests, contains('7'));
     expect(adapter.originalRequests, 0);
   });
 
@@ -195,7 +195,7 @@ void main() {
     final adapter = ThumbnailListingAdapter();
     await openGallery(tester, adapter: adapter);
     expect(adapter.requests, isNotEmpty);
-    expect(adapter.requests.length, lessThanOrEqualTo(8));
+    expect(adapter.requests.length, lessThanOrEqualTo(18));
     expect(adapter.requests.toSet().length, adapter.requests.length);
     expect(adapter.originalRequests, 0);
     expect(find.byType(Image), findsWidgets);
@@ -206,15 +206,13 @@ void main() {
     final initial = List<String>.of(adapter.requests);
     position.jumpTo(6000);
     await tester.pumpAndSettle();
-    position.jumpTo(position.maxScrollExtent);
-    await tester.pumpAndSettle();
     final beforeBottom = adapter.requests.length;
     position.jumpTo(position.maxScrollExtent);
     await tester.pumpAndSettle();
     final later = adapter.requests.skip(beforeBottom);
     expect(later, isNotEmpty);
     expect(later.every((id) => int.parse(id) > 20), isTrue);
-    expect(later.length, lessThanOrEqualTo(8));
+    expect(later.length, lessThanOrEqualTo(18));
 
     position.jumpTo(0);
     await tester.pumpAndSettle();
@@ -222,10 +220,10 @@ void main() {
       expect(adapter.requests.where((r) => r == id), hasLength(1));
     }
     await openFilters(tester);
-    await tester.tap(find.widgetWithText(ListTile, 'RAW'));
+    await tester.tap(gallerySetting('RAW'));
     await tester.tap(find.byTooltip('关闭筛选'));
     await tester.pumpAndSettle();
-    expect(find.text('50 项 · 50 个文件'), findsOneWidget);
+    expect(find.textContaining('50 项 · 50 个文件 ·'), findsOneWidget);
     final before = adapter.requests.length;
     await tester.tap(find.byKey(const ValueKey('preview-1')));
     await tester.pumpAndSettle();

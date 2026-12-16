@@ -7,12 +7,14 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:camport/app/app_runtime.dart';
+import 'package:camport/app/app_theme.dart';
 import 'package:camport/data/local/shared_storage.dart';
 import 'package:camport/domain/models/camera_file.dart';
 import 'package:camport/domain/models/transfer_job.dart';
 import 'package:camport/domain/models/transfer_progress.dart';
 import 'package:camport/domain/ports/camera_adapter.dart';
 import 'package:camport/domain/ports/import_destination.dart';
+import 'package:camport/features/gallery/gallery_import_dialog.dart';
 import 'package:camport/features/import_queue/import_queue_screen.dart';
 import 'package:camport/platform/transfer_background.dart';
 
@@ -563,18 +565,23 @@ void main() {
       MaterialApp(home: ImportQueueScreen(runtime: runtime)),
     );
     await tester.pump();
-    expect(find.text('待核实'), findsOneWidget);
+    expect(find.textContaining('待核实'), findsOneWidget);
+    await tester.tap(find.text(raw.name));
+    await tester.pumpAndSettle();
     expect(find.textContaining('无法访问'), findsOneWidget);
-    expect(find.text('重新核验'), findsOneWidget);
 
-    await tester.runAsync(() async {
-      storage.unavailable = false;
-      await runtime.queue.reverify(runtime.queue.jobs.single.id);
-    });
-    await tester.pump();
+    storage.unavailable = false;
+    final reverify = find.byKey(const Key('detail-reverify'));
+    await tester.ensureVisible(reverify);
+    await tester.tap(reverify);
+    await pumpUntil(
+      tester,
+      () => runtime.queue.jobs.single.verification == PublicationStatus.matched,
+    );
     expect(find.text('已完成'), findsOneWidget);
     expect(runtime.queue.jobs.single.verification, PublicationStatus.matched);
     expect(source.downloads, 1);
+    await closeWithPump(tester);
   });
 
   testWidgets(
@@ -599,7 +606,7 @@ void main() {
 
       expect(find.text('已完成 1 / 2'), findsOneWidget);
       expect(find.text('8.0 KB'), findsOneWidget);
-      expect(find.textContaining('还有 1 个文件未完成'), findsOneWidget);
+      expect(find.text('等待相机重新连接'), findsOneWidget);
       final overall = tester.widget<LinearProgressIndicator>(
         find.byKey(const Key('queue-overall-progress')),
       );
@@ -658,10 +665,10 @@ void main() {
         MaterialApp(home: ImportQueueScreen(runtime: runtime)),
       );
       await tester.pump();
-      expect(find.text('重新核验'), findsOneWidget);
       await tester.tap(find.text(job.fileName));
       await tester.pumpAndSettle();
 
+      expect(find.byKey(const Key('detail-reverify')), findsOneWidget);
       expect(find.text('内容不一致'), findsOneWidget);
       expect(find.text('最近错误'), findsOneWidget);
       expect(find.textContaining('内容'), findsWidgets);
@@ -691,6 +698,9 @@ void main() {
       );
       await tester.pump();
 
+      await tester.tap(find.text(job.fileName));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.byKey(Key('cancel-${job.id}')));
       await tester.tap(find.byKey(Key('cancel-${job.id}')));
       await tester.pumpAndSettle();
       expect(find.text('取消导入？'), findsOneWidget);
@@ -736,8 +746,12 @@ void main() {
       MaterialApp(home: ImportQueueScreen(runtime: runtime)),
     );
     await tester.pump();
-    expect(find.text('失败'), findsOneWidget);
+    expect(find.textContaining('失败'), findsOneWidget);
+    await tester.tap(find.text(raw.name));
+    await tester.pumpAndSettle();
     expect(find.textContaining('相机暂不可用'), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
 
     source.fail = false;
     await tester.tap(find.byKey(Key('retry-${job.id}')));
@@ -863,10 +877,13 @@ void main() {
       MaterialApp(home: ImportQueueScreen(runtime: runtime)),
     );
     await tester.pump();
-    expect(find.text('继续'), findsOneWidget);
-    expect(find.textContaining('还有 1 个文件未完成'), findsOneWidget);
+    final resume = find.byTooltip('继续全部任务');
+    final pause = find.byTooltip('暂停全部任务');
+    expect(resume, findsOneWidget);
+    expect(find.text('等待相机重新连接'), findsOneWidget);
+    expect(find.text('重连相机'), findsOneWidget);
 
-    await tester.tap(find.text('继续'));
+    await tester.tap(resume);
     await pumpUntil(
       tester,
       () =>
@@ -874,9 +891,9 @@ void main() {
           runtime.queue.jobs.single.state == TransferState.copying,
     );
     await tester.pump();
-    expect(find.text('暂停'), findsOneWidget);
+    expect(pause, findsOneWidget);
 
-    await tester.tap(find.text('暂停'));
+    await tester.tap(pause);
     await pumpUntil(
       tester,
       () =>
@@ -884,12 +901,12 @@ void main() {
           runtime.queue.jobs.single.state == TransferState.interrupted,
     );
     await tester.pump();
-    expect(find.text('已暂停'), findsOneWidget);
-    expect(find.text('继续'), findsOneWidget);
+    expect(find.textContaining('已暂停'), findsOneWidget);
+    expect(resume, findsOneWidget);
     expect(runtime.autoResume, isFalse);
 
     source.hold = false;
-    await tester.tap(find.text('继续'));
+    await tester.tap(resume);
     await pumpUntil(
       tester,
       () =>
@@ -916,10 +933,7 @@ void main() {
       );
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
-      for (final theme in [
-        ThemeData.light(useMaterial3: true),
-        ThemeData.dark(useMaterial3: true),
-      ]) {
+      for (final theme in [AppTheme.light, AppTheme.dark]) {
         for (final size in [const Size(390, 844), const Size(844, 390)]) {
           tester.view.physicalSize = size;
           tester.view.devicePixelRatio = 1;
@@ -932,6 +946,7 @@ void main() {
           await tester.pumpAndSettle();
           expect(tester.takeException(), isNull);
           expect(find.text('已完成 2 / 2'), findsOneWidget);
+          expect(find.text('已完成'), findsNWidgets(2));
           expect(
             find.byKey(const Key('queue-overall-progress')),
             findsOneWidget,
@@ -945,10 +960,105 @@ void main() {
           expect(find.text(job.mediaStoreUri!), findsOneWidget);
           expect(find.text('查看本机照片'), findsOneWidget);
           expect(find.byKey(const Key('detail-reverify')), findsOneWidget);
+          expect(find.text('本机 SHA-256'), findsOneWidget);
+          expect(find.text(job.checksum!), findsOneWidget);
           await tester.pageBack();
           await tester.pumpAndSettle();
         }
       }
     },
   );
+
+  testWidgets('large text keeps confirmation and job actions reachable', (
+    tester,
+  ) async {
+    final storage = FakeSharedStorage('${root.path}/shared-readable');
+    await tester.runAsync(() async {
+      await reopen(null, storage: storage);
+      await runtime.importFiles('camera-1', [jpeg]);
+      await waitCompleted();
+    });
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    tester.view.devicePixelRatio = 1;
+
+    for (final size in [const Size(320, 640), const Size(640, 320)]) {
+      tester.view.physicalSize = size;
+      GalleryImportChoice? choice;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.dark,
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(context)
+                .copyWith(textScaler: const TextScaler.linear(2)),
+            child: child!,
+          ),
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => TextButton(
+                onPressed: () async {
+                  choice = await showGalleryImportDialog(
+                    context,
+                    files: [raw],
+                    jobs: const [],
+                    hasSharedStorage: true,
+                  );
+                },
+                child: const Text('确认导入'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('确认导入'));
+      await tester.pumpAndSettle();
+      final dismiss = find.byTooltip('取消');
+      expect(dismiss.hitTestable(), findsOneWidget);
+      await tester.tap(dismiss);
+      await tester.pumpAndSettle();
+      expect(choice, isNull);
+      expect(dismiss, findsNothing);
+
+      await tester.tap(find.text('确认导入'));
+      await tester.pumpAndSettle();
+      final downloads = find.byKey(
+        const ValueKey('import-destination-downloads'),
+      );
+      await tester.ensureVisible(downloads);
+      await tester.pumpAndSettle();
+      await tester.tap(downloads);
+      await tester.pumpAndSettle();
+      final submit = find.text('加入导入队列');
+      await tester.ensureVisible(submit);
+      await tester.pumpAndSettle();
+      await tester.tap(submit);
+      await tester.pumpAndSettle();
+      expect(choice?.kind, SharedStorageImportDestination.downloads);
+      expect(tester.takeException(), isNull);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.dark,
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(context)
+                .copyWith(textScaler: const TextScaler.linear(2)),
+            child: child!,
+          ),
+          home: ImportQueueScreen(runtime: runtime),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final job = find.text(jpeg.name);
+      await tester.ensureVisible(job);
+      await tester.tap(job);
+      await tester.pumpAndSettle();
+      final openPhoto = find.byKey(const Key('open-local-photo'));
+      await tester.ensureVisible(openPhoto);
+      await tester.pumpAndSettle();
+      expect(openPhoto.hitTestable(), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+    }
+  });
 }

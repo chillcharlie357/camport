@@ -11,8 +11,10 @@ import 'package:camport/domain/models/camera_file.dart';
 import 'package:camport/domain/models/camera_page.dart';
 import 'package:camport/domain/models/transfer_progress.dart';
 import 'package:camport/domain/ports/camera_session.dart';
+import 'package:camport/domain/ports/camera_preview_source.dart';
 import 'package:camport/domain/ports/preview_range_source.dart';
 import 'package:camport/features/connection/connect_screen.dart';
+import 'package:camport/features/gallery/preview_histogram_widget.dart';
 import 'package:camport/platform/transfer_background.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -59,7 +61,8 @@ class _JourneyCamera extends FlowFactory {
   }
 
   final originalRequests = <String>[];
-  final thumbnail = portraitJpeg(width: 1500, height: 800);
+  final thumbnail = portraitJpeg(width: 480, height: 270);
+  final preview = portraitJpeg(width: 2400, height: 1350);
 
   late final originals = {
     for (final file in files)
@@ -76,7 +79,8 @@ class _JourneyCamera extends FlowFactory {
   CameraSession create({required Uint8List guid}) => _JourneySession(this);
 }
 
-class _JourneySession extends FlowSession implements PreviewRangeSource {
+class _JourneySession extends FlowSession
+    implements PreviewRangeSource, CameraPreviewSource {
   _JourneySession(this.camera) : super(camera);
 
   final _JourneyCamera camera;
@@ -93,6 +97,26 @@ class _JourneySession extends FlowSession implements PreviewRangeSource {
   @override
   Future<CameraFile> describeFile(String fileId) async =>
       camera.files.singleWhere((file) => file.id == fileId);
+
+  @override
+  PreviewDevice previewDevice(CameraFile file) => (
+    model: 'ZV-E10',
+    firmware: 'fixture',
+    mode: 'fixture',
+    format: file.format,
+  );
+
+  @override
+  List<PreviewMethod> verifiedPreviewMethods(PreviewDevice device) =>
+      device.format == CameraFileFormat.jpeg ? [PreviewMethod.cameraJpeg] : [];
+
+  @override
+  Future<Uint8List?> requestPreview(
+    CameraFile file,
+    PreviewMethod method, {
+    required int maxEdge,
+    required int maxBytes,
+  }) async => file.format == CameraFileFormat.jpeg ? camera.preview : null;
 
   @override
   Future<Uint8List?> loadThumbnail(String fileId) async => camera.thumbnail;
@@ -161,7 +185,15 @@ Future<void> _tap(WidgetTester tester, Finder target) async {
 }
 
 Future<void> _back(WidgetTester tester) async {
-  final button = find.byType(BackButton).hitTestable();
+  final button =
+      [
+            find.byType(BackButton),
+            find.byTooltip('返回'),
+            find.byTooltip('Back'),
+            find.byTooltip('返回图库'),
+          ]
+          .map((finder) => finder.hitTestable())
+          .firstWhere((finder) => finder.evaluate().isNotEmpty);
   final route = ModalRoute.of(tester.element(button))!;
   var exited = false;
   unawaited(route.completed.then((_) => exited = true));
@@ -175,6 +207,12 @@ Future<void> _back(WidgetTester tester) async {
 
 Finder _day(String date) => find.byKey(ValueKey('calendar-day-$date'));
 Finder _select(String id) => find.byKey(ValueKey('select-$id'));
+Finder _histogramSource(String label) => find.byWidgetPredicate(
+  (widget) =>
+      widget is Semantics &&
+      widget.key == previewHistogramSourceKey &&
+      widget.properties.value == label,
+);
 
 void main() {
   testWidgets(
@@ -228,22 +266,26 @@ void main() {
         expect(find.bySemanticsLabel('2025-11-11 · 2 个文件'), findsOneWidget);
 
         background.interruptions.add(BackgroundTransferEvent.networkLost);
-        await _untilVisible(tester, find.textContaining('连接中断'));
-        expect(find.text('缓存可能已过期，重新连接后会自动同步'), findsOneWidget);
-        expect(find.text('4 个文件'), findsOneWidget);
+        await _untilVisible(tester, find.text('离线缓存'));
+        expect(find.textContaining('缓存可能已过期'), findsOneWidget);
+        expect(find.textContaining('共 4 个文件'), findsOneWidget);
         expect(camera.originalRequests, isEmpty);
         await _back(tester);
         await _tap(tester, find.text('Sony ZV-E10'));
         await _untilVisible(tester, find.text('相机日历'));
-        await _untilVisible(tester, find.textContaining('已连接 ·'));
-        await _untilVisible(tester, find.text('全部 4'));
+        await _untilVisible(tester, find.text('已连接').first);
+        await _untilVisible(tester, find.textContaining('共 4 个文件'));
         expect(background.joins, 2);
         expect(camera.originalRequests, isEmpty);
 
-        await _tap(tester, find.text('JPEG 3'));
+        await _tap(tester, find.text('筛选与显示'));
+        await _tap(tester, find.text('JPEG'));
+        await _tap(tester, find.byTooltip('关闭筛选'));
         expect(find.bySemanticsLabel('2025-11-12 · 1 个文件'), findsOneWidget);
         expect(find.bySemanticsLabel('2025-11-11 · 2 个文件'), findsOneWidget);
-        await _tap(tester, find.text('全部 4'));
+        await _tap(tester, find.text('筛选与显示'));
+        await _tap(tester, find.text('全部'));
+        await _tap(tester, find.byTooltip('关闭筛选'));
 
         await _tap(tester, _day('2025-11-11'));
         await _untilVisible(tester, _select('older'));
@@ -264,8 +306,16 @@ void main() {
         await _tap(tester, find.text('RAW'));
         expect(find.text('PAIR.ARW'), findsOneWidget);
         await _tap(tester, find.text('JPEG'));
-        await _untilVisible(tester, find.text('RGB · 预览直方图'));
-        expect(find.text('基于相机缩略图'), findsOneWidget);
+        await _untilVisible(tester, _histogramSource('基于压缩预览'));
+        await _untilVisible(tester, find.byKey(previewHistogramChartKey));
+        expect(find.bySemanticsLabel('RGB · 预览直方图'), findsOneWidget);
+        expect(
+          tester
+              .widget<Semantics>(find.byKey(previewHistogramSourceKey))
+              .properties
+              .value,
+          '基于压缩预览',
+        );
         await _tap(tester, find.byTooltip('拍摄详情'));
         await _untilVisible(tester, find.text('E 16-50mm F3.5-5.6 OSS'));
         await _tap(tester, find.byTooltip('关闭拍摄详情'));
@@ -306,7 +356,7 @@ void main() {
         expect(find.textContaining('JPEG × 1'), findsOneWidget);
         expect(find.textContaining('RAW × 1'), findsOneWidget);
         expect(find.text('跳过 1 个已保存或已在队列的文件。'), findsOneWidget);
-        await _tap(tester, find.text('取消'));
+        await _tap(tester, find.byTooltip('取消'));
         expect(find.text('已选 3 个文件'), findsOneWidget);
         expect(camera.originalRequests, ['pair-jpeg']);
         await _tap(tester, find.text('导入'));

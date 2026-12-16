@@ -141,6 +141,7 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> _writes = Future.value();
   Future<void> _credentialWrites = Future.value();
   String? _lastProfileId;
+  final Map<String, DateTime> _lastConnectedAt = {};
   String? _cameraWifiGateway;
   int _generation = 0;
   int _discoveryGeneration = 0;
@@ -168,6 +169,7 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
   bool get connected => _adapter?.connected == true;
   CameraProfile? get profile => _adapter?.profile;
   CameraProfile? get lastProfile => _profiles[_lastProfileId];
+  DateTime? lastConnectedAt(String cameraId) => _lastConnectedAt[cameraId];
   List<CameraProfile> get savedProfiles => List.unmodifiable(_profiles.values);
   String? get thumbnailNamespace => _adapter?.cacheNamespace;
   bool get autoResume => _autoResume;
@@ -371,6 +373,13 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
       _guid = rawGuid;
       _autoResume = data['autoResume'] == true;
       _lastProfileId = data['lastProfileId'] as String?;
+      final connectedTimes = data['lastConnectedAt'];
+      if (connectedTimes is Map) {
+        for (final entry in connectedTimes.entries) {
+          final time = DateTime.tryParse('${entry.value}');
+          if (time != null) _lastConnectedAt['${entry.key}'] = time.toLocal();
+        }
+      }
       for (final raw in data['profiles'] as List<dynamic>) {
         final item = raw as Map<String, dynamic>;
         final config = Map<String, String>.from(item['config'] as Map);
@@ -417,6 +426,9 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
       'guid': base64Encode(_guid),
       'autoResume': _autoResume,
       'lastProfileId': _lastProfileId,
+      'lastConnectedAt': _lastConnectedAt.map(
+        (id, time) => MapEntry(id, time.toUtc().toIso8601String()),
+      ),
       'profiles': _profiles.values
           .map(
             (p) => {
@@ -487,16 +499,21 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
     if (old == null) return;
     _forgetting = true;
     final previousLast = _lastProfileId;
+    final previousConnectedAt = _lastConnectedAt[profileId];
     try {
       await _credentialWrites;
       await credentialStore.deleteSecret(profileId);
       _profiles.remove(profileId);
       if (_lastProfileId == profileId) _lastProfileId = null;
+      _lastConnectedAt.remove(profileId);
       _disposeCalendar(profileId);
       await _persist();
     } catch (_) {
       _profiles[profileId] = old;
       _lastProfileId = previousLast;
+      if (previousConnectedAt != null) {
+        _lastConnectedAt[profileId] = previousConnectedAt;
+      }
       throw StateError('未能清除相机记录或 Wi-Fi 凭据，请重试');
     } finally {
       _forgetting = false;
@@ -1281,6 +1298,7 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
     _opening = adapter;
     CameraProfile? previousProfile;
     final previousLastId = _lastProfileId;
+    final previousConnectedTimes = Map<String, DateTime>.from(_lastConnectedAt);
     try {
       final result = await adapter.connect(target);
       if (sessionRegistry.adapterId(result) !=
@@ -1294,6 +1312,7 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
       previousProfile = _profiles[result.id];
       _profiles[result.id] = result;
       _lastProfileId = result.id;
+      _lastConnectedAt[result.id] = DateTime.now().toLocal();
       try {
         await _persist();
       } catch (_) {
@@ -1303,6 +1322,9 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
           _profiles[result.id] = previousProfile;
         }
         _lastProfileId = previousLastId;
+        _lastConnectedAt
+          ..clear()
+          ..addAll(previousConnectedTimes);
         rethrow;
       }
       if (_closed || generation != _generation) throw StateError('连接已取消');

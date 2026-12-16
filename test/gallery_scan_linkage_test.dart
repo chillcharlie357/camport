@@ -111,7 +111,7 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('preview-dsc_2-arw')));
       await tester.pumpAndSettle();
       expect(find.text('1 / 2'), findsOneWidget);
-      expect(find.textContaining('· RAW ·'), findsOneWidget);
+      expect(find.text('RAW'), findsOneWidget);
 
       adapter.gates.single.complete(
         CameraPage(items: [shot('DSC_2', 'JPG', 11)]),
@@ -120,7 +120,7 @@ void main() {
 
       // The merged card now has both members, but the open member stays RAW.
       expect(find.text('1 / 2'), findsOneWidget);
-      expect(find.textContaining('· RAW ·'), findsOneWidget);
+      expect(find.text('RAW'), findsOneWidget);
       final jpgTab = tester.widget<PhotoPreviewFormatTab>(
         find.byKey(photoPreviewFormatTabKey('dsc_2-jpg')),
       );

@@ -655,9 +655,7 @@ void main() {
         expect(panelRect.bottom, greaterThan(canvasRect.bottom));
         expect(panelRect.height, lessThanOrEqualTo(844 * .88));
         expect(
-          find.byWidgetPredicate(
-            (widget) => widget is ColoredBox && widget.color == Colors.black54,
-          ),
+          find.byType(ModalBarrier).hitTestable(at: Alignment.topCenter),
           findsOneWidget,
         );
         expect(_detailRow('曝光模式', '光圈优先'), findsOneWidget);
@@ -708,15 +706,13 @@ void main() {
           find.byKey(photoPreviewCanvasSurfaceKey),
         );
         final panelRect = tester.getRect(find.byKey(photoDetailsPanelKey));
-        expect(panelRect.left, greaterThanOrEqualTo(canvasRect.right - 0.5));
+        expect(panelRect.left, lessThan(canvasRect.right));
         expect(panelRect.right, closeTo(844, 0.5));
-        expect(panelRect.width, closeTo(844 * .4, 1.5));
+        expect(panelRect.width, closeTo(360, 1.5));
         expect(panelRect.top, closeTo(canvasRect.top, 0.5));
         expect(
-          find.byWidgetPredicate(
-            (widget) => widget is ColoredBox && widget.color == Colors.black54,
-          ),
-          findsNothing,
+          find.byType(ModalBarrier).hitTestable(at: Alignment.centerLeft),
+          findsOneWidget,
         );
 
         final scrollable = tester.state<ScrollableState>(
@@ -767,8 +763,8 @@ void main() {
       final canvasRect = tester.getRect(
         find.byKey(photoPreviewCanvasSurfaceKey),
       );
-      expect(landscapeRect.left, greaterThanOrEqualTo(canvasRect.right - 0.5));
-      expect(landscapeRect.width, closeTo(844 * .4, 1.5));
+      expect(landscapeRect.left, lessThan(canvasRect.right));
+      expect(landscapeRect.width, closeTo(360, 1.5));
       expect(_detailRow('曝光模式', '光圈优先'), findsOneWidget);
 
       tester.view.physicalSize = const Size(390, 844);
@@ -779,9 +775,7 @@ void main() {
         closeTo(390, 0.5),
       );
       expect(
-        find.byWidgetPredicate(
-          (widget) => widget is ColoredBox && widget.color == Colors.black54,
-        ),
+        find.byType(ModalBarrier).hitTestable(at: Alignment.topCenter),
         findsOneWidget,
       );
       expect(_detailRow('曝光模式', '光圈优先'), findsOneWidget);

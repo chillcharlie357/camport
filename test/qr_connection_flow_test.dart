@@ -590,7 +590,7 @@ void main() {
         );
         await tester.pump();
       }
-      final allFiles = find.text('全部文件 · 1');
+      final allFiles = find.text('全部文件');
       final verticalScrollable = find
           .byWidgetPredicate(
             (widget) =>
@@ -620,7 +620,7 @@ void main() {
       await tester.pump();
       await tester.pumpAndSettle();
       expect(runtime.error, isA<CameraWifiUnavailableException>());
-      expect(find.textContaining('连接中断'), findsOneWidget);
+      expect(find.textContaining('离线缓存'), findsWidgets);
     },
   );
 
@@ -942,7 +942,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('camera-host')), findsOneWidget);
     expect(find.byKey(const Key('camera-port')), findsOneWidget);
-    await tester.pageBack();
+    await tester.tap(find.byTooltip('关闭'));
     await tester.pumpAndSettle();
 
     await tester.runAsync(() async {
@@ -955,6 +955,13 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('已保存的相机'), findsOneWidget);
     expect(find.text('Sony ZV-E10'), findsOneWidget);
+    expect(find.textContaining('上次连接于今天'), findsOneWidget);
+    expect(find.text('浏览本机缓存'), findsOneWidget);
+    await tester.tap(find.text('管理连接'));
+    await tester.pumpAndSettle();
+    expect(find.text('重新连接'), findsOneWidget);
+    await tester.tap(find.byTooltip('关闭'));
+    await tester.pumpAndSettle();
 
     await tester.tap(find.text('Sony ZV-E10'));
     await tester.pump();

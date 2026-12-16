@@ -5,6 +5,8 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 
+import '../../app/app_theme.dart';
+import '../../app/prototype_widgets.dart';
 import '../../data/exif_orientation.dart';
 import '../../data/png_orientation.dart';
 import '../../data/preview_codec.dart';
@@ -19,12 +21,12 @@ import '../saved_photo.dart';
 import 'camera_thumbnail.dart';
 import 'format_filter_row.dart';
 import 'gallery_controller.dart';
-import 'gallery_selection_bar.dart';
 import 'photo_details_panel.dart';
 import 'photo_metadata_loader.dart';
 import 'photo_preview_filmstrip.dart';
 import 'photo_preview_gestures.dart';
 import 'photo_preview_layout.dart';
+import 'photo_preview_settings.dart';
 import 'preview_download_state.dart';
 import 'preview_import_result.dart';
 import 'preview_histogram.dart';
@@ -108,6 +110,8 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
   bool _zoomed = false;
   bool _chromeVisible = true;
   bool _detailsOpen = false;
+  bool _settingsOpen = false;
+  Brightness? _previewBrightness;
   Offset? _doubleTapPosition;
   Size? _viewportSize;
   Size? _imagePixelSize;
@@ -1290,24 +1294,38 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
           tooltip: previous ? '上一张' : '下一张',
           onPressed: () => _goTo(_currentIndex + (previous ? -1 : 1)),
           style: IconButton.styleFrom(
-            minimumSize: const Size.square(48),
-            backgroundColor: Colors.black45,
+            minimumSize: const Size.square(44),
+            backgroundColor: Colors.black38,
             foregroundColor: Colors.white,
           ),
-          icon: Icon(previous ? Icons.chevron_left : Icons.chevron_right),
+          icon: Icon(
+            previous ? Icons.chevron_left : Icons.chevron_right,
+            size: 20,
+          ),
         ),
       ),
     );
   }
 
-  Widget _viewer(BuildContext context, BoxConstraints constraints) {
+  Widget _viewer(
+    BuildContext context,
+    BoxConstraints constraints, {
+    required bool landscape,
+  }) {
     final viewport = constraints.biggest;
     _trackViewport(viewport);
     final hasPreviousDate = _dateTarget(previous: true) != null;
     final hasNextDate = _dateTarget(previous: false) != null;
     final canVerticalDrag = !_zoomed && !_detailsOpen;
     return PhotoPreviewCanvas(
+      immersive: !_chromeVisible,
       overlay: [
+        if (landscape && _chromeVisible)
+          Positioned(
+            left: 6,
+            top: 8,
+            child: _backButton(context, landscape: true),
+          ),
         if (_chromeVisible && !_zoomed && _currentIndex > 0)
           _edgeButton(previous: true),
         if (_chromeVisible && !_zoomed && _currentIndex < _entries.length - 1)
@@ -1341,12 +1359,11 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
                 tooltip: _zoomed ? '缩小查看' : '放大查看',
                 onPressed: () => _toggleZoom(viewport),
                 style: IconButton.styleFrom(
-                  minimumSize: const Size.square(48),
-                  backgroundColor: Colors.black45,
+                  minimumSize: const Size.square(44),
+                  backgroundColor: Colors.black38,
                   foregroundColor: Colors.white,
-                  side: const BorderSide(color: Colors.white30),
                 ),
-                icon: Icon(_zoomed ? Icons.zoom_out : Icons.zoom_in),
+                icon: Icon(_zoomed ? Icons.zoom_out : Icons.zoom_in, size: 20),
               ),
             ),
           ),
@@ -1400,12 +1417,13 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
     );
   }
 
-  Widget _downloadAction(BuildContext context) {
+  Widget _downloadAction(BuildContext context, {required double iconSize}) {
     if (_entries.isEmpty) return const SizedBox.shrink();
     final file = _currentFile;
     final status = _downloadStatus(file);
     final busy = _pending.contains(_downloadKey(file)) || status.isActive;
     final enabled = !busy && _canDownloadCurrent(file, status);
+    final scheme = Theme.of(context).colorScheme;
     final Widget icon;
     if (busy) {
       icon = Icon(
@@ -1414,23 +1432,63 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
             : Icons.sync,
       );
     } else if (status.isSaved) {
-      icon = const Icon(Icons.download_done);
+      icon = PrototypeIcon('saved', size: iconSize, color: scheme.primary);
     } else if (status.phase == PreviewDownloadPhase.failed) {
       icon = Icon(status.unverified ? Icons.verified_outlined : Icons.refresh);
     } else {
-      icon = const Icon(Icons.download_outlined);
+      icon = PrototypeIcon(
+        'download',
+        size: iconSize,
+        color: enabled
+            ? scheme.onSurface
+            : scheme.onSurface.withValues(alpha: .38),
+      );
     }
     return IconButton(
       key: photoPreviewDownloadKey,
       tooltip: status.actionTooltip,
       onPressed: enabled ? _downloadCurrent : null,
+      disabledColor: status.isSaved || busy ? scheme.primary : null,
       icon: icon,
     );
   }
 
-  Widget _infoPanel(CameraFile file, List<CameraFile> members) {
+  Widget? _histogramChart({
+    required double height,
+    required String caption,
+    bool compact = false,
+    VoidCallback? onTap,
+    Key? key,
+  }) {
+    final histogram = _histogram;
+    final source = _histogramSource;
+    if (!widget.controller.histogramVisible ||
+        histogram == null ||
+        source == null) {
+      return null;
+    }
+    return PreviewHistogramSection(
+      key: key,
+      histogram: histogram,
+      source: source,
+      height: height,
+      compact: compact,
+      caption: caption,
+      onTap: onTap,
+    );
+  }
+
+  Widget _infoPanel(
+    CameraFile file, {
+    required bool landscape,
+    Widget? header,
+    Widget? footer,
+  }) {
     return PhotoPreviewInfoPanel(
       key: photoPreviewInfoPanelKey,
+      landscape: landscape,
+      header: header,
+      footer: footer,
       child: AnimatedBuilder(
         animation: widget.thumbnails,
         builder: (context, _) {
@@ -1440,70 +1498,140 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
             color: scheme.onSurfaceVariant,
           );
           final status = _downloadStatus(file);
-          final connected = _isConnected();
           final key = _downloadKey(file);
           final failed = status.phase == PreviewDownloadPhase.failed;
           final retryEnabled =
               failed && !_pending.contains(key) && _canActOnFailure(status);
+          final size = file.byteLength > 0 ? _sizeLabel(file.byteLength) : null;
+          final quality = _qualityLabel(file);
+          final histogram = _histogramChart(
+            key: previewHistogramSectionKey,
+            height: landscape ? 87 : 48,
+            compact: !landscape,
+            caption: quality,
+            onTap: _openDetails,
+          );
+          final source = Text(
+            quality,
+            key: photoPreviewSourceKey,
+            textAlign: TextAlign.end,
+            style: mutedStyle,
+          );
+          final members = _currentEntry.members;
+          final showStatus =
+              status.phase != PreviewDownloadPhase.idle || !status.connected;
           return Column(
+            key: photoPreviewMetadataKey,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             mainAxisSize: MainAxisSize.min,
             children: [
+              Semantics(
+                key: showStatus ? null : photoPreviewDownloadStatusKey,
+                value: showStatus ? null : status.statusLabel,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(minHeight: 44),
+                  child: Row(
+                    children: [
+                      Flexible(
+                        flex: 3,
+                        child: members.length > 1
+                            ? PhotoPreviewFormatTabs(
+                                members: members,
+                                current: file,
+                                onSelected: _loadPreview,
+                              )
+                            : Text(
+                                cameraFormatLabel(file.format),
+                                style: mutedStyle?.copyWith(
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        flex: 2,
+                        child: landscape
+                            ? Text(
+                                size ?? '',
+                                textAlign: TextAlign.end,
+                                style: mutedStyle,
+                              )
+                            : Wrap(
+                                alignment: WrapAlignment.end,
+                                spacing: 3,
+                                children: [
+                                  source,
+                                  if (size != null)
+                                    Text('· $size', style: mutedStyle),
+                                ],
+                              ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              Divider(height: 1, thickness: 1, color: scheme.outlineVariant),
+              SizedBox(height: landscape ? 15 : 12),
               Listener(
                 onPointerDown: _onInfoPointerDown,
                 onPointerUp: _onInfoPointerUp,
                 onPointerCancel: _onInfoPointerCancel,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    PhotoPreviewMetadata(
-                      fileName: file.name,
-                      position: _currentIndex + 1,
-                      total: _entries.length,
-                      captureTime: photoPreviewCaptureTimeLabel(file),
-                      format: cameraFormatLabel(file.format),
-                      size: _sizeLabel(file.byteLength),
-                      previewSource: _qualityLabel(file),
-                    ),
-                    if (_metadata?.exposureSummaryLabels.isNotEmpty ?? false)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 4),
-                        child: PhotoExposureSummary(
-                          key: photoExposureSummaryKey,
-                          metadata: _metadata,
-                          onTap: _openDetails,
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(
+                    minHeight: !landscape && widget.controller.histogramVisible
+                        ? 48
+                        : 0,
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (_metadata?.exposureSummaryLabels.isNotEmpty ??
+                                false) ...[
+                              PhotoExposureSummary(
+                                key: photoExposureSummaryKey,
+                                metadata: _metadata,
+                                onTap: _openDetails,
+                              ),
+                              SizedBox(height: landscape ? 8 : 5),
+                            ],
+                            Text(
+                              photoPreviewCaptureTimeLabel(file),
+                              style: mutedStyle,
+                            ),
+                          ],
                         ),
                       ),
-                  ],
+                      if (!landscape && histogram != null) ...[
+                        const SizedBox(width: 18),
+                        SizedBox(width: 106, child: histogram),
+                      ],
+                    ],
+                  ),
                 ),
               ),
-              if (members.length > 1) ...[
-                const SizedBox(height: 12),
-                PhotoPreviewFormatTabs(
-                  members: members,
-                  current: file,
-                  onSelected: _loadPreview,
+              if (landscape) ...[
+                if (histogram != null) ...[
+                  const SizedBox(height: 17),
+                  KeyedSubtree(key: photoPreviewSourceKey, child: histogram),
+                ] else ...[
+                  const SizedBox(height: 7),
+                  source,
+                ],
+              ],
+              if (showStatus) ...[
+                const SizedBox(height: 8),
+                Text(
+                  status.statusLabel,
+                  key: photoPreviewDownloadStatusKey,
+                  style: mutedStyle?.copyWith(
+                    color: failed ? scheme.error : scheme.onSurfaceVariant,
+                  ),
                 ),
               ],
-              if (widget.controller.histogramVisible &&
-                  _histogram != null &&
-                  _histogramSource != null) ...[
-                const SizedBox(height: 12),
-                PreviewHistogramSection(
-                  key: previewHistogramSectionKey,
-                  histogram: _histogram!,
-                  source: _histogramSource!,
-                ),
-              ],
-              const SizedBox(height: 10),
-              Text(
-                status.statusLabel,
-                key: photoPreviewDownloadStatusKey,
-                style: mutedStyle?.copyWith(
-                  color: failed ? scheme.error : scheme.onSurfaceVariant,
-                ),
-              ),
               if (_savedPathFor(file) case final savedPath?) ...[
                 const SizedBox(height: 4),
                 Text(
@@ -1513,8 +1641,7 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
                   style: mutedStyle,
                 ),
               ],
-              if (failed) ...[
-                const SizedBox(height: 4),
+              if (failed)
                 Align(
                   alignment: Alignment.centerLeft,
                   child: TextButton.icon(
@@ -1532,18 +1659,12 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
                     label: Text(status.unverified ? '重新核验' : '重试下载'),
                   ),
                 ),
-              ],
               if (widget.controller.persistenceError != null)
                 TextButton(
                   onPressed: widget.controller.preferences.retry,
                   style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
                   child: const Text('显示设置保存失败，点击重试'),
                 ),
-              const SizedBox(height: 8),
-              Text(
-                !connected ? '未连接相机，无法导入原片。' : '仅下载当前显示的原片，不会更改批量选择。',
-                style: mutedStyle,
-              ),
             ],
           );
         },
@@ -1552,17 +1673,14 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
   }
 
   Widget _body(BuildContext context, BoxConstraints constraints) {
-    if (_entries.isEmpty) {
-      return const PhotoPreviewCanvas(
-        child: Center(
-          child: Text('没有符合筛选条件的文件', style: TextStyle(color: Colors.white)),
-        ),
-      );
-    }
+    final theme = Theme.of(context);
     final landscape = isPhotoPreviewLandscape(constraints);
-    final file = _currentFile;
-    final filmstrip = widget.controller.filmstripVisible
+    final file = _entries.isEmpty ? null : _currentFile;
+    final showDetails = file != null && _detailsOpen;
+    final modalOpen = showDetails || _settingsOpen;
+    final filmstrip = file != null && widget.controller.filmstripVisible
         ? Visibility(
+            key: const ValueKey('preview-filmstrip-visibility'),
             visible: _chromeVisible,
             maintainState: true,
             child: PhotoPreviewFilmstrip(
@@ -1577,117 +1695,281 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
             ),
           )
         : null;
-    final Widget? panel;
-    if (_detailsOpen && landscape) {
-      panel = _detailsPanel(
-        file,
-        borderRadius: const BorderRadius.horizontal(left: Radius.circular(16)),
-      );
-    } else if (_chromeVisible) {
-      panel = _infoPanel(file, _currentEntry.members);
-    } else {
-      panel = null;
-    }
-    final base = PhotoPreviewLayout(
-      key: _layoutKey,
-      canvas: LayoutBuilder(key: _canvasKey, builder: _viewer),
-      filmstrip: filmstrip,
-      panel: panel,
+    final header = _chromeVisible
+        ? _header(context, file, landscape: landscape)
+        : null;
+    final footer = _chromeVisible
+        ? PhotoPreviewSelectionFooter(
+            selection: widget.controller.selection,
+            entry: file == null ? null : _currentEntry,
+            landscape: landscape,
+          )
+        : null;
+    final base = ColoredBox(
+      color: !_chromeVisible
+          ? Colors.black
+          : landscape
+          ? photoPreviewCanvasColor
+          : theme.scaffoldBackgroundColor,
+      child: SafeArea(
+        bottom: _chromeVisible,
+        child: PhotoPreviewLayout(
+          key: _layoutKey,
+          landscape: landscape,
+          header: landscape ? null : header,
+          canvas: file == null
+              ? PhotoPreviewCanvas(
+                  overlay: [
+                    if (landscape && _chromeVisible)
+                      Positioned(
+                        left: 6,
+                        top: 8,
+                        child: _backButton(context, landscape: true),
+                      ),
+                  ],
+                  child: const Center(
+                    child: Text(
+                      '没有符合筛选条件的文件',
+                      style: TextStyle(color: Colors.white),
+                    ),
+                  ),
+                )
+              : LayoutBuilder(
+                  key: _canvasKey,
+                  builder: (context, constraints) =>
+                      _viewer(context, constraints, landscape: landscape),
+                ),
+          filmstrip: filmstrip,
+          panel: landscape && showDetails && _chromeVisible
+              ? const SizedBox.shrink()
+              : !_chromeVisible
+              ? null
+              : file == null
+              ? (landscape
+                    ? PhotoPreviewInfoPanel(
+                        landscape: true,
+                        header: header,
+                        footer: footer,
+                        child: const SizedBox.shrink(),
+                      )
+                    : null)
+              : _infoPanel(
+                  file,
+                  landscape: landscape,
+                  header: landscape ? header : null,
+                  footer: landscape
+                      ? Padding(
+                          padding: const EdgeInsets.fromLTRB(18, 0, 6, 8),
+                          child: footer,
+                        )
+                      : null,
+                ),
+          footer: landscape ? null : footer,
+        ),
+      ),
     );
-    if (!_detailsOpen || landscape) return base;
     return Stack(
       fit: StackFit.expand,
       children: [
-        ExcludeSemantics(
-          excluding: true,
-          child: IgnorePointer(ignoring: true, child: base),
-        ),
-        Positioned.fill(
-          child: GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTap: _closeDetails,
-            child: const ColoredBox(color: Colors.black54),
+        ExcludeFocus(
+          excluding: modalOpen,
+          child: ExcludeSemantics(
+            excluding: modalOpen,
+            child: IgnorePointer(ignoring: modalOpen, child: base),
           ),
         ),
-        Align(
-          alignment: Alignment.bottomCenter,
-          child: ConstrainedBox(
-            constraints: BoxConstraints(
-              maxWidth: constraints.maxWidth,
-              maxHeight: constraints.maxHeight * .88,
-            ),
-            child: Listener(
-              behavior: HitTestBehavior.opaque,
-              child: _detailsPanel(
-                file,
-                borderRadius: const BorderRadius.vertical(
-                  top: Radius.circular(22),
+        if (modalOpen) ...[
+          ModalBarrier(
+            color: const Color(0x55000000),
+            dismissible: true,
+            onDismiss: _settingsOpen ? _closeSettings : _closeDetails,
+            semanticsLabel: MaterialLocalizations.of(context)
+                .modalBarrierDismissLabel,
+          ),
+          SafeArea(
+            top: false,
+            bottom: false,
+            child: Align(
+              alignment: landscape
+                  ? Alignment.centerRight
+                  : Alignment.bottomCenter,
+              child: SizedBox(
+                width: landscape ? (showDetails ? 360 : 350) : double.infinity,
+                height: landscape ? double.infinity : null,
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxHeight: constraints.maxHeight * (landscape ? 1 : .88),
+                  ),
+                  child: FocusScope(
+                    autofocus: true,
+                    child: Listener(
+                      behavior: HitTestBehavior.opaque,
+                      child: showDetails
+                          ? _detailsPanel(file, landscape: landscape)
+                          : PhotoPreviewSettings(
+                              controller: widget.controller,
+                              brightness: theme.brightness,
+                              onBrightnessChanged: (brightness) => setState(
+                                () => _previewBrightness = brightness,
+                              ),
+                              onClose: _closeSettings,
+                              onOpenGallerySettings: () =>
+                                  _openGallerySettings(context),
+                              landscape: landscape,
+                            ),
+                    ),
+                  ),
                 ),
               ),
             ),
           ),
-        ),
+        ],
       ],
     );
   }
 
-  Widget _detailsPanel(
-    CameraFile file, {
-    required BorderRadiusGeometry borderRadius,
-  }) {
+  Widget _detailsPanel(CameraFile file, {required bool landscape}) {
     return PhotoDetailsPanel(
       data: _detailsData(file),
-      borderRadius: borderRadius,
+      landscape: landscape,
+      borderRadius: landscape
+          ? const BorderRadius.horizontal(left: Radius.circular(16))
+          : const BorderRadius.vertical(top: Radius.circular(22)),
+      histogram: _histogramChart(height: 105, caption: _qualityLabel(file)),
       onClose: _closeDetails,
     );
   }
 
+  Widget _backButton(BuildContext context, {bool landscape = false}) {
+    return IconButton(
+      tooltip: landscape
+          ? '返回图库'
+          : MaterialLocalizations.of(context).backButtonTooltip,
+      onPressed: () => Navigator.of(context).maybePop(),
+      style: landscape
+          ? IconButton.styleFrom(
+              minimumSize: const Size.square(44),
+              backgroundColor: Colors.black54,
+              foregroundColor: Colors.white,
+            )
+          : null,
+      icon: PrototypeIcon(
+        'back',
+        size: 23,
+        color: landscape
+            ? Colors.white
+            : Theme.of(context).colorScheme.onSurface,
+      ),
+    );
+  }
+
+  Widget _header(
+    BuildContext context,
+    CameraFile? file, {
+    required bool landscape,
+  }) {
+    final theme = Theme.of(context);
+    final iconSize = landscape ? 20.0 : 23.0;
+    final title = PhotoPreviewTitle(
+      fileName: file?.name ?? '文件预览',
+      position: file == null
+          ? null
+          : '${_currentIndex + 1} / ${_entries.length}',
+      landscape: landscape,
+    );
+    final actions = [
+      if (file != null) _downloadAction(context, iconSize: iconSize),
+      if (file != null)
+        IconButton(
+          key: photoPreviewDetailsButtonKey,
+          tooltip: '拍摄详情',
+          onPressed: _openDetails,
+          icon: PrototypeIcon(
+            'info',
+            size: iconSize,
+            color: theme.colorScheme.onSurface,
+          ),
+        ),
+      IconButton(
+        tooltip: '显示设置',
+        onPressed: () => setState(() => _settingsOpen = true),
+        icon: PrototypeIcon(
+          'options',
+          size: iconSize,
+          color: theme.colorScheme.onSurface,
+        ),
+      ),
+    ];
+    final actionStyle = IconButton.styleFrom(
+      iconSize: landscape ? 19 : 22,
+      minimumSize: const Size.square(44),
+      padding: EdgeInsets.zero,
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      visualDensity: VisualDensity.standard,
+    );
+    return IconButtonTheme(
+      data: IconButtonThemeData(style: actionStyle),
+      child: landscape
+          ? Padding(
+              padding: const EdgeInsets.fromLTRB(18, 10, 6, 0),
+              child: Row(
+                children: [
+                  Expanded(child: title),
+                  ...actions,
+                ],
+              ),
+            )
+          : SizedBox(
+              height: 54,
+              child: AppBar(
+                primary: false,
+                automaticallyImplyLeading: false,
+                backgroundColor: theme.scaffoldBackgroundColor,
+                foregroundColor: theme.colorScheme.onSurface,
+                surfaceTintColor: Colors.transparent,
+                scrolledUnderElevation: 0,
+                toolbarHeight: 54,
+                leadingWidth: 52,
+                titleSpacing: 0,
+                leading: _backButton(context),
+                title: title,
+                actions: actions,
+                actionsPadding: const EdgeInsets.only(right: 8),
+              ),
+            ),
+    );
+  }
+
+  void _closeSettings() => setState(() => _settingsOpen = false);
+
+  void _openGallerySettings(BuildContext context) {
+    _closeSettings();
+    showGalleryDisplaySheet(context, controller: widget.controller);
+  }
+
   @override
   Widget build(BuildContext context) {
-    final title = _entries.isEmpty || !_currentEntry.isPhotoEntry
-        ? '文件预览'
-        : _currentFile.name.replaceFirst(RegExp(r'\.[^.]+$'), '');
+    final theme = switch (_previewBrightness) {
+      Brightness.dark => AppTheme.dark,
+      Brightness.light => AppTheme.light,
+      null => Theme.of(context),
+    };
     return PopScope<void>(
-      canPop: !_detailsOpen,
+      canPop: !_detailsOpen && !_settingsOpen,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop && _detailsOpen) _closeDetails();
+        if (didPop) return;
+        if (_settingsOpen) {
+          _closeSettings();
+        } else if (_detailsOpen) {
+          _closeDetails();
+        }
       },
-      child: Scaffold(
-        backgroundColor: photoPreviewCanvasColor,
-        appBar: _chromeVisible
-            ? AppBar(
-                backgroundColor: photoPreviewCanvasColor,
-                foregroundColor: Colors.white,
-                title: Text(title, overflow: TextOverflow.ellipsis),
-                actions: [
-                  _downloadAction(context),
-                  IconButton(
-                    key: photoPreviewDetailsButtonKey,
-                    tooltip: '拍摄详情',
-                    onPressed: _entries.isEmpty || _detailsOpen
-                        ? null
-                        : _openDetails,
-                    icon: const Icon(Icons.info_outline),
-                  ),
-                  GalleryOverflowMenu(
-                    controller: widget.controller,
-                    isDemo: widget.isDemo,
-                    showFilmstripSettings: true,
-                  ),
-                ],
-              )
-            : null,
-        body: SafeArea(
-          top: false,
-          bottom: false,
-          child: LayoutBuilder(builder: _body),
+      child: Theme(
+        data: theme,
+        child: Scaffold(
+          backgroundColor: AppTheme.photoCanvas,
+          body: LayoutBuilder(builder: _body),
         ),
-        bottomNavigationBar: _chromeVisible
-            ? GallerySelectionSummary(
-                selection: widget.controller.selection,
-                entry: _entries.isEmpty ? null : _currentEntry,
-              )
-            : null,
       ),
     );
   }

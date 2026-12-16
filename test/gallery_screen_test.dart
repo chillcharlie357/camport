@@ -13,6 +13,7 @@ import 'package:camport/domain/ports/camera_metadata_source.dart';
 import 'package:camport/domain/ports/import_destination.dart';
 import 'package:camport/features/gallery/camera_calendar_controller.dart';
 import 'package:camport/features/gallery/gallery_screen.dart';
+import 'package:camport/features/gallery/format_filter_row.dart';
 import 'package:camport/features/gallery/preview_import_result.dart';
 import 'package:camport/features/gallery/photo_preview_layout.dart';
 import 'package:camport/domain/ports/camera_adapter.dart';
@@ -95,6 +96,11 @@ Future<void> openFilters(WidgetTester tester) async {
   await tester.pumpAndSettle();
 }
 
+Finder gallerySetting(String label) => find.descendant(
+  of: find.byType(GalleryDisplaySheet),
+  matching: find.text(label),
+);
+
 void main() {
   testWidgets('partial calendar progress does not cancel the gallery scan', (
     tester,
@@ -164,7 +170,7 @@ void main() {
 
     adapter.complete();
     await tester.pumpAndSettle();
-    expect(find.text('4 项 · 4 个文件'), findsOneWidget);
+    expect(find.textContaining('4 项 · 4 个文件 ·'), findsOneWidget);
 
     nextGate.complete(
       CameraMetadataRefresh(files: [first, second], sourceSignature: 'sig'),
@@ -206,7 +212,7 @@ void main() {
     expect(adapter.cursors, [null, 'page-2', null, 'page-2']);
     adapter.complete();
     await tester.pumpAndSettle();
-    await tester.pageBack();
+    await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     expect(find.text('全库结果 · 共 4 个文件'), findsOneWidget);
     expect(find.byKey(const ValueKey('preview-stale')), findsNothing);
@@ -274,8 +280,8 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('全库结果 · 共 24 个文件').hitTestable(), findsOneWidget);
       await openFilters(tester);
-      expect(find.text('MP4'), findsNothing);
-      expect(find.text('AVCHD'), findsNothing);
+      expect(gallerySetting('MP4'), findsOneWidget);
+      expect(gallerySetting('AVCHD'), findsNothing);
     },
   );
 
@@ -372,7 +378,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('查看 未知日期 · 已扫描 1 个文件'));
       await tester.pumpAndSettle();
-      expect(find.text('1 项 · 已载入 1 个文件'), findsOneWidget);
+      expect(find.textContaining('1 项 · 1 个文件 ·'), findsOneWidget);
       expect(find.byKey(const ValueKey('preview-unknown')), findsOneWidget);
       expect(find.byKey(const ValueKey('preview-new')), findsNothing);
       expect(find.text('扫描中 · 已扫描 3 个文件，结果未完整'), findsOneWidget);
@@ -383,18 +389,18 @@ void main() {
   );
 
   testWidgets(
-    'formats live under more menu; PNG filter shows only one physical file',
+    'inline format chips and the sheet filter the same physical files',
     (tester) async {
       await openGallery(tester);
-      expect(find.byType(ChoiceChip), findsNothing);
-      expect(find.text('18 项 · 24 个文件'), findsOneWidget);
+      expect(find.widgetWithText(TextButton, 'PNG'), findsOneWidget);
+      expect(find.textContaining('18 项 · 24 个文件 ·'), findsOneWidget);
       await openFilters(tester);
       expect(find.text('合并显示同名文件'), findsOneWidget);
-      expect(find.text('PNG'), findsOneWidget);
-      await tester.tap(find.text('PNG'));
+      expect(gallerySetting('PNG'), findsOneWidget);
+      await tester.tap(gallerySetting('PNG'));
       await tester.tap(find.byTooltip('关闭筛选'));
       await tester.pumpAndSettle();
-      expect(find.text('1 项 · 1 个文件'), findsOneWidget);
+      expect(find.textContaining('1 项 · 1 个文件 ·'), findsOneWidget);
       await tester.tap(find.byKey(const ValueKey('select-jpeg-6')));
       await tester.pumpAndSettle();
       expect(find.text('已选 1 个文件'), findsOneWidget);
@@ -477,7 +483,7 @@ void main() {
     expect(find.text('最新优先'), findsOneWidget);
     expect(find.text('最早优先'), findsOneWidget);
 
-    await tester.tap(find.widgetWithText(ChoiceChip, '最早优先'));
+    await tester.tap(gallerySetting('最早优先'));
     await tester.pumpAndSettle();
     expect(prefs.timeOrder, GalleryTimeOrder.oldestFirst);
     await tester.tap(find.byTooltip('关闭筛选'));
@@ -485,10 +491,13 @@ void main() {
 
     await openFilters(tester);
     expect(
-      tester
-          .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, '最早优先'))
-          .selected,
-      isTrue,
+      find.ancestor(
+        of: gallerySetting('最早优先'),
+        matching: find.byWidgetPredicate(
+          (widget) => widget is Semantics && widget.properties.selected == true,
+        ),
+      ),
+      findsOneWidget,
     );
   });
 
@@ -503,7 +512,7 @@ void main() {
       expect(find.byKey(photoPreviewFormatTabKey('raw-1')), findsOneWidget);
       expect(find.byKey(photoPreviewFormatTabKey('jpeg-1')), findsOneWidget);
       expect(find.byTooltip('评分 4 星'), findsNothing);
-      await tester.pageBack();
+      await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
       expect(find.text('已选 0 个文件'), findsOneWidget);
       await tester.longPress(find.byKey(const ValueKey('preview-raw-1')));
@@ -518,13 +527,16 @@ void main() {
     await openGallery(tester);
     await tester.tap(find.byKey(const ValueKey('preview-raw-1')));
     await tester.pumpAndSettle();
-    await openFilters(tester);
-    await tester.tap(find.text('PNG'));
+    await tester.tap(find.byTooltip('显示设置'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('筛选与显示'));
+    await tester.pumpAndSettle();
+    await tester.tap(gallerySetting('PNG'));
     await tester.tap(find.byTooltip('关闭筛选'));
     await tester.pumpAndSettle();
-    await tester.pageBack();
+    await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
-    expect(find.text('1 项 · 1 个文件'), findsOneWidget);
+    expect(find.textContaining('1 项 · 1 个文件 ·'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -534,7 +546,7 @@ void main() {
     final adapter = ListingAdapter(List.of(FixtureCameraAdapter.files));
     await openGallery(tester, adapter: adapter);
     await openFilters(tester);
-    await tester.tap(find.text('PNG'));
+    await tester.tap(gallerySetting('PNG'));
     await tester.tap(find.byTooltip('关闭筛选'));
     await tester.pumpAndSettle();
     adapter.files.clear();
@@ -542,11 +554,11 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('重新载入相机文件'));
     await tester.pumpAndSettle();
-    expect(find.text('0 项 · 0 个文件'), findsOneWidget);
+    expect(find.textContaining('0 项 · 0 个文件 ·'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('separate checkbox remains accessible and has 48px target', (
+  testWidgets('circular selection remains accessible and has a 48px target', (
     tester,
   ) async {
     await openGallery(tester);
@@ -601,7 +613,7 @@ void main() {
       await tester.tap(find.text('导入'));
       await tester.pumpAndSettle();
       expect(find.text('保存位置'), findsOneWidget);
-      await tester.tap(find.text('Downloads'));
+      await tester.tap(find.text('Downloads/CamPort'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('加入导入队列'));
       await tester.pumpAndSettle();
@@ -859,12 +871,12 @@ void main() {
       expect(find.text('导入 1 个原始文件？'), findsOneWidget);
       expect(find.textContaining('跳过'), findsNothing);
 
-      await tester.tap(find.text('Downloads'));
+      await tester.tap(find.text('Downloads/CamPort'));
       await tester.pumpAndSettle();
       expect(find.text('导入 0 个原始文件？'), findsOneWidget);
       expect(find.text('跳过 1 个已保存或已在队列的文件。'), findsOneWidget);
 
-      await tester.tap(find.text('Pictures'));
+      await tester.tap(find.text('Pictures/CamPort'));
       await tester.pumpAndSettle();
       expect(find.text('导入 1 个原始文件？'), findsOneWidget);
       await tester.tap(find.text('加入导入队列'));
@@ -913,7 +925,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('导入 1 个原始文件？'), findsOneWidget);
 
-    await tester.tap(find.text('取消'));
+    await tester.tap(find.byTooltip('取消'));
     await tester.pumpAndSettle();
 
     expect(imported, 0);
@@ -1114,11 +1126,11 @@ void main() {
       await tester.pump();
       expect(adapter.cursors, [null, 'page-2']);
       expect(position.pixels, closeTo(offset, 0.1));
-      expect(find.text('22 项 · 已载入 22 个文件'), findsOneWidget);
+      expect(find.textContaining('22 项 · 22 个文件 ·'), findsOneWidget);
 
       adapter.page.complete(CameraPage(items: [dated('older', 9)]));
       await tester.pumpAndSettle();
-      expect(find.text('23 项 · 23 个文件'), findsOneWidget);
+      expect(find.textContaining('23 项 · 23 个文件 ·'), findsOneWidget);
     },
   );
 

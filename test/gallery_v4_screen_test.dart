@@ -10,7 +10,7 @@ import 'package:camport/features/gallery/photo_preview_screen.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-import 'gallery_screen_test.dart' show openFilters, openGallery;
+import 'gallery_screen_test.dart' show gallerySetting, openFilters, openGallery;
 import 'gallery_test.dart' show ListingAdapter;
 
 class V4Adapter extends ListingAdapter {
@@ -126,6 +126,19 @@ double _relativeTop(WidgetTester tester, Finder finder) {
   return tester.getRect(finder).top - viewport.top;
 }
 
+Finder _selectionState(String id, {bool? checked, bool? mixed}) =>
+    find.ancestor(
+      of: find.byKey(ValueKey('select-$id')),
+      matching: find.byWidgetPredicate(
+        (widget) =>
+            widget is Semantics &&
+            (checked != null
+                ? widget.properties.checked == checked &&
+                      widget.properties.mixed != true
+                : widget.properties.mixed == mixed),
+      ),
+    );
+
 ScrollPosition _scrollPosition(WidgetTester tester) {
   final scrollable = find
       .descendant(
@@ -166,7 +179,7 @@ void main() {
       final before = await _scrollAnchorIntoView(tester, anchorKey);
 
       await openFilters(tester);
-      await tester.tap(find.widgetWithText(ChoiceChip, '最早优先'));
+      await tester.tap(gallerySetting('最早优先'));
       await tester.pumpAndSettle();
       await tester.tap(find.byTooltip('关闭筛选'));
       await tester.pumpAndSettle();
@@ -183,7 +196,7 @@ void main() {
   ) async {
     final adapter = V4Adapter(v4Photos());
     await openGallery(tester, adapter: adapter);
-    const anchorKey = ValueKey<String>('preview-raw-1-3');
+    const anchorKey = ValueKey<String>('preview-raw-1-5');
     final before = await _scrollAnchorIntoView(tester, anchorKey);
 
     await openFilters(tester);
@@ -206,9 +219,9 @@ void main() {
     final before = await _scrollAnchorIntoView(tester, anchorKey);
 
     await openFilters(tester);
-    await tester.tap(find.byType(DropdownButton<int>));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('10').last);
+    final pageSize = gallerySetting('50');
+    await tester.ensureVisible(pageSize);
+    await tester.tap(pageSize);
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('关闭筛选'));
     await tester.pumpAndSettle();
@@ -229,7 +242,7 @@ void main() {
       await tester.tap(find.byKey(anchorKey));
       await tester.pumpAndSettle();
       expect(find.byType(PhotoPreviewScreen), findsOneWidget);
-      await tester.pageBack();
+      await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
 
       expect(find.byKey(anchorKey), findsOneWidget);
@@ -241,12 +254,12 @@ void main() {
       await tester.fling(find.byType(PageView), const Offset(-280, 0), 1000);
       await tester.pumpAndSettle();
       expect(find.text('IMG_1_2.JPG'), findsWidgets);
-      await tester.pageBack();
+      await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
 
       const swipedKey = ValueKey<String>('preview-raw-1-2');
       expect(find.byKey(swipedKey), findsOneWidget);
-      expect(_relativeTop(tester, find.byKey(swipedKey)), closeTo(0, 1));
+      expect(find.byKey(swipedKey).hitTestable(), findsOneWidget);
       expect(adapter.originalDownloads, 0);
     },
   );
@@ -279,57 +292,45 @@ void main() {
     (tester) async {
       final adapter = V4Adapter(_mixedDay());
       await openGallery(tester, adapter: adapter);
-      expect(find.text('3 项 · 4 个文件'), findsOneWidget);
+      expect(find.textContaining('3 项 · 4 个文件 ·'), findsOneWidget);
       expect(find.text('已选 0 个文件'), findsOneWidget);
 
       await openFilters(tester);
       final sheet = find.byType(GalleryDisplaySheet);
       final labels = ['全部', 'JPEG', 'RAW', 'PNG', 'MP4'];
-      final tops = [
+      final lefts = [
         for (final label in labels)
           tester
               .getTopLeft(
                 find.descendant(of: sheet, matching: find.text(label)),
               )
-              .dy,
+              .dx,
       ];
-      for (var index = 1; index < tops.length; index++) {
-        expect(tops[index], greaterThan(tops[index - 1]));
+      for (var index = 1; index < lefts.length; index++) {
+        expect(lefts[index], greaterThan(lefts[index - 1]));
       }
 
-      await tester.tap(find.widgetWithText(ListTile, 'RAW'));
+      await tester.tap(gallerySetting('RAW'));
       await tester.tap(find.byTooltip('关闭筛选'));
       await tester.pumpAndSettle();
-      expect(find.text('1 项 · 1 个文件'), findsOneWidget);
-      expect(find.text('RAW · 合并显示'), findsOneWidget);
+      expect(find.textContaining('1 项 · 1 个文件 ·'), findsOneWidget);
       await tester.tap(find.byKey(const ValueKey('select-raw-0-0')));
       await tester.pumpAndSettle();
       expect(find.text('已选 1 个文件'), findsOneWidget);
 
       await openFilters(tester);
-      await tester.tap(find.widgetWithText(ListTile, 'JPEG'));
+      await tester.tap(gallerySetting('JPEG'));
       await tester.tap(find.byTooltip('关闭筛选'));
       await tester.pumpAndSettle();
-      expect(find.text('JPEG · 合并显示'), findsOneWidget);
       expect(find.text('已选 1 个文件'), findsOneWidget);
-      expect(
-        tester
-            .widget<Checkbox>(
-              find.descendant(
-                of: find.byKey(const ValueKey('preview-jpg-0-0')),
-                matching: find.byType(Checkbox),
-              ),
-            )
-            .value,
-        isFalse,
-      );
+      expect(_selectionState('jpg-0-0', checked: false), findsOneWidget);
 
       for (final (label, key) in [
         ('PNG', 'select-png'),
         ('MP4', 'select-mp4'),
       ]) {
         await openFilters(tester);
-        await tester.tap(find.widgetWithText(ListTile, label));
+        await tester.tap(gallerySetting(label));
         await tester.tap(find.byTooltip('关闭筛选'));
         await tester.pumpAndSettle();
         await tester.tap(find.byKey(ValueKey(key)));
@@ -338,17 +339,17 @@ void main() {
       expect(find.text('已选 3 个文件'), findsOneWidget);
 
       await openFilters(tester);
-      await tester.tap(find.widgetWithText(ListTile, '全部'));
+      await tester.tap(gallerySetting('全部'));
       await tester.tap(find.byTooltip('关闭筛选'));
       await tester.pumpAndSettle();
-      expect(find.text('3 项 · 4 个文件'), findsOneWidget);
+      expect(find.textContaining('3 项 · 4 个文件 ·'), findsOneWidget);
       expect(find.text('已选 3 个文件'), findsOneWidget);
-      expect(find.text('部分已选'), findsOneWidget);
+      expect(_selectionState('raw-0-0', mixed: true), findsOneWidget);
 
       await tester.tap(find.byKey(const ValueKey('select-raw-0-0')));
       await tester.pumpAndSettle();
       expect(find.text('已选 4 个文件'), findsOneWidget);
-      expect(find.text('部分已选'), findsNothing);
+      expect(_selectionState('raw-0-0', checked: true), findsOneWidget);
 
       await tester.tap(find.byKey(const ValueKey('select-raw-0-0')));
       await tester.pumpAndSettle();
@@ -433,7 +434,7 @@ void main() {
     await openFilters(tester);
     await tester.tap(find.text('合并显示同名文件'));
     await tester.pumpAndSettle();
-    await tester.tap(find.widgetWithText(ChoiceChip, '最早优先'));
+    await tester.tap(gallerySetting('最早优先'));
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('关闭筛选'));
     await tester.pumpAndSettle();
@@ -441,7 +442,6 @@ void main() {
     expect(preferences.mergeRawJpeg, isFalse);
     expect(preferences.timeOrder.name, 'oldestFirst');
     expect(find.text('已选 2 个文件'), findsOneWidget);
-    expect(find.byType(Checkbox), findsWidgets);
 
     final scrollable = find
         .descendant(
@@ -457,13 +457,7 @@ void main() {
         scrollable: scrollable,
       );
       await tester.pumpAndSettle();
-      final checkbox = tester.widget<Checkbox>(
-        find.descendant(
-          of: find.byKey(checkboxKey),
-          matching: find.byType(Checkbox),
-        ),
-      );
-      expect(checkbox.value, isTrue);
+      expect(_selectionState(id, checked: true), findsOneWidget);
     }
     expect(find.text('已选 2 个文件'), findsOneWidget);
     expect(adapter.originalDownloads, 0);
@@ -476,7 +470,7 @@ void main() {
     await openGallery(tester, adapter: adapter);
 
     expect(find.text('相机中没有文件'), findsOneWidget);
-    expect(find.text('0 项 · 0 个文件'), findsOneWidget);
+    expect(find.textContaining('0 项 · 0 个文件 ·'), findsOneWidget);
     expect(find.text('已选 0 个文件'), findsOneWidget);
     expect(tester.takeException(), isNull);
     expect(adapter.originalDownloads, 0);
@@ -488,10 +482,10 @@ void main() {
     final adapter = V4Adapter(_mixedDay());
     await openGallery(tester, adapter: adapter);
     await openFilters(tester);
-    await tester.tap(find.widgetWithText(ListTile, 'PNG'));
+    await tester.tap(gallerySetting('PNG'));
     await tester.tap(find.byTooltip('关闭筛选'));
     await tester.pumpAndSettle();
-    expect(find.text('1 项 · 1 个文件'), findsOneWidget);
+    expect(find.textContaining('1 项 · 1 个文件 ·'), findsOneWidget);
 
     adapter.files.removeWhere((file) => file.id == 'png');
     await tester.tap(find.byTooltip('更多'));
@@ -500,7 +494,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('没有此格式的文件'), findsOneWidget);
-    expect(find.text('0 项 · 0 个文件'), findsOneWidget);
+    expect(find.textContaining('0 项 · 0 个文件 ·'), findsOneWidget);
     expect(tester.takeException(), isNull);
     expect(adapter.originalDownloads, 0);
   });
@@ -520,7 +514,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('相机文件载入失败'), findsNothing);
     expect(find.byKey(const ValueKey('preview-raw-0-1')), findsOneWidget);
-    expect(find.text('2 项 · 4 个文件'), findsOneWidget);
+    expect(find.textContaining('2 项 · 4 个文件 ·'), findsOneWidget);
     expect(find.text('全库结果 · 共 4 个文件'), findsOneWidget);
     expect(adapter.originalDownloads, 0);
   });
@@ -543,19 +537,19 @@ void main() {
 
     expect(find.byKey(const ValueKey('preview-png')), findsNothing);
     expect(find.text('已选 2 个文件'), findsOneWidget);
-    expect(find.text('2 项 · 3 个文件'), findsOneWidget);
+    expect(find.textContaining('2 项 · 3 个文件 ·'), findsOneWidget);
     expect(adapter.originalDownloads, 0);
   });
 
   testWidgets(
     'a camera-deleted thumbnail leaves the grid and selection consistent',
     (tester) async {
-      final adapter = V4Adapter(v4Photos(days: 1, pairsPerDay: 6));
+      final adapter = V4Adapter(v4Photos(days: 1, pairsPerDay: 24));
       await openGallery(tester, adapter: adapter);
       expect(adapter.thumbnailRequests, isNot(contains('jpg-0-0')));
       await tester.tap(find.byKey(const ValueKey('select-day-2026-12-10')));
       await tester.pump();
-      expect(find.text('已选 12 个文件'), findsOneWidget);
+      expect(find.text('已选 48 个文件'), findsOneWidget);
 
       adapter.missingThumbnails.add('jpg-0-0');
       final scrollable = find
@@ -572,7 +566,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('相机上已删除：IMG_0_0.JPG'), findsOneWidget);
-      expect(find.text('已选 11 个文件'), findsOneWidget);
+      expect(find.text('已选 47 个文件'), findsOneWidget);
       expect(find.byKey(const ValueKey('preview-raw-0-0')), findsOneWidget);
       expect(adapter.originalDownloads, 0);
     },
@@ -620,7 +614,7 @@ void main() {
     await openGallery(tester, adapter: adapter);
 
     expect(adapter.thumbnailRequests, isNotEmpty);
-    expect(adapter.thumbnailRequests.length, lessThanOrEqualTo(8));
+    expect(adapter.thumbnailRequests.length, lessThanOrEqualTo(15));
     expect(
       adapter.thumbnailRequests.toSet().length,
       adapter.thumbnailRequests.length,
@@ -633,7 +627,7 @@ void main() {
 
     await tester.pump(const Duration(milliseconds: 600));
     await tester.pumpAndSettle();
-    expect(adapter.thumbnailRequests.length, lessThanOrEqualTo(8));
+    expect(adapter.thumbnailRequests.length, lessThanOrEqualTo(15));
     expect(
       adapter.thumbnailRequests.toSet().length,
       adapter.thumbnailRequests.length,

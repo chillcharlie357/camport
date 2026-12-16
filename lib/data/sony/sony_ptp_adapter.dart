@@ -693,7 +693,24 @@ class SonyPtpCameraAdapter
         final existing = canDiff ? cached[ref.id] : null;
         final CameraFile file;
         if (existing != null) {
-          file = existing;
+          final parent = _cachedDirectoryParent(existing, ref);
+          final directory = parent == null
+              ? null
+              : await _resolveDirectoryPath(ref.storage, parent, generation);
+          checkScan();
+          file = directory == null
+              ? existing
+              : CameraFile(
+                  id: existing.id,
+                  name: existing.name,
+                  extension: existing.extension,
+                  format: existing.format,
+                  byteLength: existing.byteLength,
+                  capturedAt: existing.capturedAt,
+                  duration: existing.duration,
+                  thumbnailKey: existing.thumbnailKey,
+                  directory: directory,
+                );
         } else {
           if (_displayReads.isNotEmpty) {
             await Future.wait(_displayReads.toList());
@@ -823,8 +840,7 @@ class SonyPtpCameraAdapter
       capturedAt: _date(info.captured),
       thumbnailKey: 'ptp-v1:$revision',
       directory:
-          directory ??
-          '${_profile!.id}/${_hex(info.storage)}/${_hex(info.parent)}',
+          directory ?? '${_directoryScope(ref.storage)}${_hex(info.parent)}',
     );
     assert(
       devLog(
@@ -918,6 +934,23 @@ class SonyPtpCameraAdapter
       name: name,
       captured: captured,
     );
+  }
+
+  String _directoryScope(int storage) => '${_profile!.id}/${_hex(storage)}/';
+
+  int? _cachedDirectoryParent(CameraFile file, _ObjectRef ref) {
+    final prefix = _directoryScope(ref.storage);
+    final directory = file.directory;
+    if (directory == null ||
+        !directory.startsWith(prefix) ||
+        directory.length != prefix.length + 8) {
+      return null;
+    }
+    final suffix = directory.substring(prefix.length);
+    final parent = int.tryParse(suffix, radix: 16);
+    return parent != null && parent >= 0 && _hex(parent) == suffix
+        ? parent
+        : null;
   }
 
   Future<String?> _resolveDirectoryPath(
@@ -1636,11 +1669,13 @@ class SonyPtpCameraAdapter
         return null;
       }
       _check(generation);
+      final ref = _ref(file.id);
       if (_metadata[file.id]?.thumbnailKey != current.thumbnailKey ||
           file.thumbnailKey != current.thumbnailKey ||
           file.byteLength != current.byteLength ||
           file.name != current.name ||
-          file.directory != current.directory ||
+          (file.directory != current.directory &&
+              _cachedDirectoryParent(file, ref) == null) ||
           file.format != current.format ||
           file.capturedAt != current.capturedAt) {
         result = 'stale';
@@ -1651,7 +1686,7 @@ class SonyPtpCameraAdapter
         result = 'hit';
         return head.asUnmodifiableView();
       }
-      final handle = _ref(file.id).handle;
+      final handle = ref.handle;
       for (final operation in operations) {
         if (!isNeeded()) {
           result = 'cancelled';

@@ -7,7 +7,7 @@ import '../../data/sony/sony_discovery.dart';
 import '../../data/sony/sony_qr.dart';
 import '../../domain/models/camera_profile.dart';
 import '../../domain/ports/camera_session.dart';
-import '../gallery/camera_calendar_screen.dart';
+import '../../app/camera_routes.dart';
 import '../import_queue/import_queue_screen.dart';
 import 'qr_scan_screen.dart';
 import '../../data/dev_log.dart';
@@ -24,6 +24,8 @@ class ConnectScreen extends StatefulWidget {
     this.scanOnOpen = false,
     this.searchOnOpen = false,
     this.manualOnOpen = false,
+    this.initialHost,
+    this.initialPort,
     this.reconnectOnOpen,
     this.scanQr,
     super.key,
@@ -40,6 +42,8 @@ class ConnectScreen extends StatefulWidget {
 
   /// Opens the manual address/port form when the screen appears.
   final bool manualOnOpen;
+  final String? initialHost;
+  final String? initialPort;
 
   /// Reconnects a saved camera immediately when the screen appears.
   final CameraProfile? reconnectOnOpen;
@@ -83,7 +87,13 @@ class _ConnectScreenState extends State<ConnectScreen> {
   void initState() {
     super.initState();
     if (widget.manualOnOpen) _manualController.expand();
-    if (widget.scanOnOpen) {
+    if (widget.initialHost != null) {
+      _hostController.text = widget.initialHost!;
+      _portController.text = widget.initialPort ?? '15740';
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _submit();
+      });
+    } else if (widget.scanOnOpen) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _scanQr());
     } else if (widget.reconnectOnOpen case final saved?) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _connectSaved(saved));
@@ -584,41 +594,7 @@ class _ConnectScreenState extends State<ConnectScreen> {
     if (!runtime.connected) return;
     final profile = runtime.profile;
     if (profile == null) return;
-    final calendar = runtime.calendarController(profile.id);
-    unawaited(
-      Navigator.of(context).push<void>(
-        MaterialPageRoute<void>(
-          builder: (_) => CameraCalendarScreen(
-            calendar: calendar,
-            adapter: runtime.galleryAdapter(profile.id),
-            cameraName: profile.displayName,
-            cameraId: profile.id,
-            diskCache: runtime.thumbnailNamespace == null
-                ? null
-                : runtime.cache,
-            cacheNamespace: runtime.thumbnailNamespace,
-            onImport: (files, target) =>
-                runtime.importFiles(profile.id, files, target: target),
-            onImportForView: (files) =>
-                runtime.importForPreview(profile.id, files),
-            onRetryDownload: (file, job) =>
-                runtime.retryPreviewDownload(profile.id, file, job),
-            onReadSavedPhoto: runtime.readSavedPhoto,
-            importedJobs: () => runtime.queue.jobs,
-            readImportedPhoto: runtime.readLocalPhoto,
-            resolveDestination: runtime.importDestination,
-            hasSharedStorage: runtime.hasSharedStorage,
-            onOpenQueue: _openQueue,
-            activity: runtime,
-            isTransferring: () => runtime.queue.isRunning,
-            isConnected: () =>
-                runtime.connected && runtime.profile?.id == profile.id,
-            connectionEpoch: () => runtime.connectionEpoch,
-            disposeCalendar: false,
-          ),
-        ),
-      ),
-    );
+    unawaited(openCameraCalendar(context, runtime, profile.id));
   }
 
   @override

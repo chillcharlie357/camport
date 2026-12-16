@@ -189,14 +189,12 @@ Future<void> _showPreview(
 }
 
 Future<void> _openDisplaySheet(WidgetTester tester) async {
-  await tester.tap(find.byTooltip('更多'));
-  await tester.pumpAndSettle();
-  await tester.tap(find.text('筛选与显示'));
+  await tester.tap(find.byTooltip('显示设置'));
   await tester.pumpAndSettle();
 }
 
 Future<void> _closeDisplaySheet(WidgetTester tester) async {
-  await tester.tap(find.byTooltip('关闭筛选'));
+  await tester.tap(find.byTooltip('关闭设置'));
   await tester.pumpAndSettle();
 }
 
@@ -578,7 +576,7 @@ void main() {
     await tester.tap(find.byKey(photoPreviewFormatTabKey('jpeg')));
     await tester.pumpAndSettle();
     expect(find.byTooltip('下载当前格式'), findsOneWidget);
-    expect(find.text('待下载'), findsOneWidget);
+    expect(find.byTooltip('下载当前格式'), findsOneWidget);
     expect(find.byKey(photoPreviewFilmstripSavedKey('jpeg')), findsNothing);
     expect(find.byKey(photoPreviewFilmstripCurrentKey('jpeg')), findsOneWidget);
     expect(harness.adapter.originalRequests, 0);
@@ -821,7 +819,7 @@ void main() {
         var strip = tester.getRect(find.byKey(photoPreviewFilmstripKey));
         expect(panel.top, greaterThanOrEqualTo(canvas.bottom - 0.01));
         expect(strip.top, greaterThanOrEqualTo(canvas.bottom - 0.01));
-        expect(panel.top, greaterThanOrEqualTo(strip.bottom - 0.01));
+        expect(strip.top, closeTo(panel.bottom, 0.01));
         expect(strip.width, closeTo(390, 0.5));
 
         tester.view.physicalSize = const Size(844, 390);

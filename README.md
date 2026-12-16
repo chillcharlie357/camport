@@ -27,6 +27,10 @@ the first release.
 
 - Home offers four visible entries: QR scan, search while already on the camera
   Wi-Fi, manual LAN IPv4 address and port, and reconnect for a saved camera.
+- The home screen reproduces the frozen v4 layout, colors, icon strokes, type
+  weights, and 190 ms appearance animation in light/dark and portrait/landscape.
+  Inter and Noto Sans SC are bundled so the typography does not depend on the
+  device's installed fonts.
 - Manual address and port errors are corrected in place and reused by retry;
   non-LAN addresses and ports outside 1–65535 are rejected before any network
   work starts.
@@ -219,9 +223,10 @@ separately verified on a physical device.
 
 The v4 home and camera-management flow is covered by widget and runtime tests
 plus a local mock PTP/IP camera (success, refused connection, timeout, identity
-mismatch, and re-entry after forgetting). Light/dark and portrait/landscape
-checks are automated; physical-device acceptance of the redesigned screens is
-still pending.
+mismatch, and re-entry after forgetting). The home layout was additionally
+checked on a physical Android 17 tablet on 2026-12-16 in light/dark and
+portrait/landscape; full connected-camera V4 device acceptance is still
+pending.
 
 Remote capture, live view, camera settings, USB/MTP import, and rating write-back
 are out of scope for the first release.
@@ -237,6 +242,11 @@ preview redesign is tracked separately.
 The V4 acceptance record covers the connected Flutter journey and exact mock
 camera original-file requests, with the first-generation ZV-E10 and Android V4
 run pending. See [V4 acceptance](docs/wiki/V4-Acceptance.md).
+
+On 2026-12-16, a physical Android 17 tablet installed the debug APK and
+confirmed the v4 home screen in light/dark and portrait/landscape with no
+runtime exceptions. That run did not connect a ZV-E10; the rest of the V4
+device matrix remains pending.
 
 On 2026-12-13, a first-generation ZV-E10 and an Android device confirmed:
 

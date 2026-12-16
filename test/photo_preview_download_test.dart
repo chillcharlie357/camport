@@ -219,7 +219,7 @@ void main() {
     connected = true;
     activity.value++;
     await tester.pumpAndSettle();
-    expect(find.text('待下载'), findsOneWidget);
+    expect(find.byTooltip('下载当前格式'), findsOneWidget);
     await tester.tap(find.byKey(photoPreviewDownloadKey));
     await tester.pumpAndSettle();
     expect(requested, [
@@ -460,7 +460,7 @@ void main() {
       await tester.tap(find.byKey(photoPreviewFormatTabKey('raw')));
       await tester.pumpAndSettle();
       expect(find.text('PAIR.ARW'), findsOneWidget);
-      expect(find.text('待下载'), findsOneWidget);
+      expect(find.byTooltip('下载当前格式'), findsOneWidget);
       expect(
         tester
             .widget<IconButton>(find.byKey(photoPreviewDownloadKey))
@@ -476,7 +476,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.text('待下载'), findsOneWidget);
+      expect(find.byTooltip('下载当前格式'), findsOneWidget);
       expect(find.byKey(const ValueKey('saved-original-image')), findsNothing);
       expect(find.textContaining('保存位置：'), findsNothing);
 

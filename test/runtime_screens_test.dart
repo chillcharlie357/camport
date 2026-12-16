@@ -174,8 +174,8 @@ void main() {
       expect(find.textContaining('初始化失败'), findsWidgets);
       await tester.tap(find.text('重试初始化'));
       await tester.pumpAndSettle();
-      expect(find.text('连接相机'), findsOneWidget);
-      expect(find.text('导入队列'), findsOneWidget);
+      expect(find.text('连接你的相机'), findsOneWidget);
+      expect(find.text('扫描相机二维码'), findsOneWidget);
       expect(attempts, 2);
       expect(background.disposed.isCompleted, isFalse);
       await tester.runAsync(() => runtime.close());
@@ -410,28 +410,15 @@ void main() {
     for (final width in [390.0, 800.0, 1200.0]) {
       await tester.binding.setSurfaceSize(Size(width, 1000));
       await tester.pumpAndSettle();
-      expect(find.text('未连接相机'), findsOneWidget);
-      expect(find.text('未连接'), findsOneWidget);
+      expect(find.text('连接你的相机'), findsOneWidget);
+      expect(find.text('在相机上选择「发送到智能手机」'), findsOneWidget);
       expect(
         find.textContaining(RegExp(r'示例|Sony|ZV-E10|一代', caseSensitive: false)),
         findsNothing,
       );
-      expect(
-        find.ancestor(
-          of: find.text('扫码连接'),
-          matching: find.byWidgetPredicate((widget) => widget is FilledButton),
-        ),
-        findsOneWidget,
-      );
-      expect(
-        find.ancestor(
-          of: find.text('连接相机'),
-          matching: find.byWidgetPredicate(
-            (widget) => widget is OutlinedButton,
-          ),
-        ),
-        findsOneWidget,
-      );
+      expect(find.text('扫描相机二维码').hitTestable(), findsOneWidget);
+      expect(find.text('其他连接方式').hitTestable(), findsOneWidget);
+      expect(find.text('已保存的相机'), findsNothing);
       expect(tester.takeException(), isNull);
     }
     expect(runtime.connected, isFalse);
@@ -440,9 +427,7 @@ void main() {
     expect(source.downloads, 0);
     expect(background.preparations, 0);
     expect(background.disposed.isCompleted, isFalse);
-    await tester.tap(find.text('导入队列'));
-    await tester.pumpAndSettle();
-    expect(find.text('暂无导入任务'), findsOneWidget);
+    expect(find.byTooltip('导入队列'), findsNothing);
     await tester.runAsync(() => runtime.close());
     await tester.pumpWidget(const SizedBox());
     await waitFor(tester, () => background.disposed.isCompleted);
@@ -484,7 +469,7 @@ void main() {
       CameraTransferApp(runtimeFactory: () async => runtime),
     );
     await tester.pumpAndSettle();
-    final darkContext = tester.element(find.text('连接相机'));
+    final darkContext = tester.element(find.text('连接你的相机'));
     final darkTheme = Theme.of(darkContext);
     expect(darkTheme.brightness, Brightness.dark);
     expect(
@@ -505,7 +490,7 @@ void main() {
 
     tester.platformDispatcher.platformBrightnessTestValue = Brightness.light;
     await tester.pumpAndSettle();
-    final lightContext = tester.element(find.text('连接相机'));
+    final lightContext = tester.element(find.text('连接你的相机'));
     expect(Theme.of(lightContext).brightness, Brightness.light);
     expect(tester.takeException(), isNull);
     await tester.runAsync(() => runtime.close());
@@ -524,25 +509,31 @@ void main() {
         CameraTransferApp(runtimeFactory: () async => runtime),
       );
       await tester.pumpAndSettle();
-      expect(find.text('未连接相机'), findsOneWidget);
-      final darkHomeTitle = tester.widget<Text>(find.text('导入相机照片'));
-      expect(darkHomeTitle.style?.color, AppTheme.dark.colorScheme.onSurface);
+      final darkHomeTitle = tester.widget<Text>(find.text('连接你的相机'));
+      expect(darkHomeTitle.style?.color, Colors.white);
+      expect(darkHomeTitle.style?.fontSize, 26);
+      expect(
+        tester.getRect(find.byType(Image)),
+        const Rect.fromLTWH(21, 59, 348, 236),
+      );
+      expect(
+        tester.getSize(find.widgetWithText(TextButton, '扫描相机二维码')),
+        const Size(348, 46),
+      );
       expect(tester.takeException(), isNull);
 
       await tester.binding.setSurfaceSize(const Size(844, 390));
       await tester.pumpAndSettle();
-      expect(find.text('未连接相机'), findsOneWidget);
+      expect(
+        tester.getRect(find.byType(Image)),
+        const Rect.fromLTWH(45, 50, 367, 178),
+      );
       expect(find.text('已连接相机 Wi-Fi？搜索相机'), findsOneWidget);
       expect(tester.takeException(), isNull);
 
       await tester.tap(find.text('其他连接方式'));
       await tester.pumpAndSettle();
-      expect(find.byType(ConnectScreen), findsOneWidget);
-      final darkConnectTitle = tester.widget<Text>(find.text('连接你的相机'));
-      expect(
-        darkConnectTitle.style?.color,
-        AppTheme.dark.colorScheme.onSurface,
-      );
+      expect(find.text('手动连接'), findsOneWidget);
       await tester.enterText(
         find.byKey(const Key('camera-host')),
         '192.168.122.1',
@@ -571,10 +562,8 @@ void main() {
 
       tester.platformDispatcher.platformBrightnessTestValue = Brightness.light;
       await tester.pumpAndSettle();
-      final lightTitle = tester.widget<Text>(find.text('连接你的相机'));
-      expect(lightTitle.style?.color, AppTheme.light.colorScheme.onSurface);
       expect(
-        Theme.of(tester.element(find.byType(ConnectScreen))).brightness,
+        Theme.of(tester.element(find.text('手动连接'))).brightness,
         Brightness.light,
       );
       expect(tester.takeException(), isNull);

@@ -198,22 +198,22 @@ Future<void> _showPreview(
 }
 
 Future<void> _openDisplaySheet(WidgetTester tester) async {
-  await tester.tap(find.byTooltip('更多'));
-  await tester.pumpAndSettle();
-  await tester.tap(find.text('筛选与显示'));
+  await tester.tap(find.byTooltip('显示设置'));
   await tester.pumpAndSettle();
 }
 
 Future<void> _closeDisplaySheet(WidgetTester tester) async {
-  await tester.tap(find.byTooltip('关闭筛选'));
+  await tester.tap(find.byTooltip('关闭设置'));
   await tester.pumpAndSettle();
 }
 
 PreviewHistogramSection _section(WidgetTester tester) => tester
     .widget<PreviewHistogramSection>(find.byKey(previewHistogramSectionKey));
 
-String _histogramLabel(WidgetTester tester) =>
-    tester.widget<Text>(find.byKey(previewHistogramSourceKey)).data!;
+String _histogramLabel(WidgetTester tester) => tester
+    .widget<Semantics>(find.byKey(previewHistogramSourceKey))
+    .properties
+    .value!;
 
 Future<void> _swipeNext(WidgetTester tester) async {
   await tester.fling(find.byType(PageView), const Offset(-280, 0), 1000);
@@ -230,7 +230,7 @@ void main() {
 
     expect(find.byKey(previewHistogramSectionKey), findsOneWidget);
     expect(find.byKey(previewHistogramChartKey), findsOneWidget);
-    expect(find.text('RGB · 预览直方图'), findsOneWidget);
+    expect(find.bySemanticsLabel('RGB · 预览直方图'), findsOneWidget);
     expect(_histogramLabel(tester), '基于压缩预览');
     final histogram = _section(tester).histogram;
     expect(histogram.sampleCount, 16 * 8);
@@ -279,7 +279,7 @@ void main() {
         tester.widget<Text>(find.byKey(photoPreviewSourceKey)).data,
         '压缩预览',
       );
-      expect(find.text('待下载'), findsOneWidget);
+      expect(find.byTooltip('下载当前格式'), findsOneWidget);
 
       await tester.tap(find.byKey(photoPreviewDownloadKey));
       await tester.pumpAndSettle();
@@ -779,7 +779,7 @@ void main() {
         final canvas = tester.getRect(find.byKey(photoPreviewCanvasSurfaceKey));
         final sidePanel = tester.getRect(find.byKey(photoPreviewInfoPanelKey));
         expect(sidePanel.left, greaterThanOrEqualTo(canvas.right - 0.01));
-        expect(sidePanel.width, closeTo(844 * .4, 1));
+        expect(sidePanel.width, closeTo(844 * 252 / 806, 1));
         expect(tester.takeException(), isNull);
         expect(harness.adapter.originalRequests, 0);
       },

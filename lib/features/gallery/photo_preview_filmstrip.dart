@@ -53,6 +53,11 @@ final class _FilmstripMetrics {
 
   double get itemExtent => tile.width + gap;
   double get height => tile.height + padTop + padBottom;
+
+  double leading(double viewportWidth, int count) => math.max(
+    _horizontalPadding,
+    (viewportWidth - count * itemExtent + gap) / 2,
+  );
 }
 
 _FilmstripMetrics _metricsFor(FilmstripSize size, {required bool landscape}) {
@@ -165,7 +170,7 @@ class _PhotoPreviewFilmstripState extends State<PhotoPreviewFilmstrip> {
         ? count - 1
         : widget.currentIndex;
     final center =
-        _horizontalPadding +
+        metrics.leading(position.viewportDimension, count) +
         current * metrics.itemExtent +
         metrics.tile.width / 2;
     final target = (center - position.viewportDimension / 2).clamp(
@@ -184,9 +189,9 @@ class _PhotoPreviewFilmstripState extends State<PhotoPreviewFilmstrip> {
     }
     final metrics = _metricsFor(widget.size, landscape: widget.landscape);
     final count = widget.entries.length;
-    final start = math.max(0.0, position.pixels - _horizontalPadding);
-    final end =
-        position.pixels + position.viewportDimension - _horizontalPadding;
+    final leading = metrics.leading(position.viewportDimension, count);
+    final start = math.max(0.0, position.pixels - leading);
+    final end = position.pixels + position.viewportDimension - leading;
     final rawFirst = (start / metrics.itemExtent).floor();
     final first = rawFirst < 0 ? 0 : (rawFirst >= count ? count - 1 : rawFirst);
     final rawLast = (end / metrics.itemExtent).ceil() - 1;
@@ -210,34 +215,34 @@ class _PhotoPreviewFilmstripState extends State<PhotoPreviewFilmstrip> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
     final metrics = _metricsFor(widget.size, landscape: widget.landscape);
     return Material(
       key: photoPreviewFilmstripKey,
-      color: scheme.surface,
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          border: Border(
-            top: BorderSide(color: scheme.outlineVariant, width: 1),
-          ),
-        ),
-        child: SizedBox(
-          height: metrics.height,
-          width: double.infinity,
-          child: ListView.builder(
-            controller: _scroll,
-            scrollDirection: Axis.horizontal,
-            physics: const ClampingScrollPhysics(),
-            padding: EdgeInsets.fromLTRB(
-              _horizontalPadding,
-              metrics.padTop,
-              _horizontalPadding,
-              metrics.padBottom,
-            ),
-            itemExtent: metrics.itemExtent,
-            itemCount: widget.entries.length,
-            itemBuilder: (context, index) => _tile(context, index, metrics),
-          ),
+      color: theme.scaffoldBackgroundColor,
+      child: SizedBox(
+        height: metrics.height,
+        width: double.infinity,
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final leading = metrics.leading(
+              constraints.maxWidth,
+              widget.entries.length,
+            );
+            return ListView.builder(
+              controller: _scroll,
+              scrollDirection: Axis.horizontal,
+              physics: const ClampingScrollPhysics(),
+              padding: EdgeInsets.fromLTRB(
+                leading,
+                metrics.padTop,
+                math.max(0, leading - metrics.gap),
+                metrics.padBottom,
+              ),
+              itemExtent: metrics.itemExtent,
+              itemCount: widget.entries.length,
+              itemBuilder: (context, index) => _tile(context, index, metrics),
+            );
+          },
         ),
       ),
     );
@@ -274,70 +279,72 @@ class _PhotoPreviewFilmstripState extends State<PhotoPreviewFilmstrip> {
           child: GestureDetector(
             behavior: HitTestBehavior.opaque,
             onTap: () => widget.onSelected(index),
-            child: ClipRRect(
-              borderRadius: radius,
-              child: Stack(
-                fit: StackFit.expand,
-                children: [
-                  ColoredBox(
-                    color: scheme.surfaceContainerHighest,
-                    child: Opacity(
-                      opacity: current ? 1 : 0.66,
-                      child: _FilmstripThumbnail(
-                        file: file,
-                        repository: widget.thumbnails,
-                      ),
+            child: Stack(
+              clipBehavior: Clip.none,
+              fit: StackFit.expand,
+              children: [
+                ClipRRect(
+                  borderRadius: radius,
+                  child: Opacity(
+                    opacity: current ? 1 : 0.66,
+                    child: _FilmstripThumbnail(
+                      file: file,
+                      repository: widget.thumbnails,
                     ),
                   ),
-                  if (current)
-                    Positioned.fill(
-                      child: IgnorePointer(
-                        child: DecoratedBox(
-                          key: photoPreviewFilmstripCurrentKey(file.id),
-                          decoration: BoxDecoration(
-                            border: Border.all(color: scheme.primary, width: 2),
-                            borderRadius: radius,
-                          ),
+                ),
+                if (current)
+                  Positioned(
+                    left: -4,
+                    top: -4,
+                    right: -4,
+                    bottom: -4,
+                    child: IgnorePointer(
+                      child: DecoratedBox(
+                        key: photoPreviewFilmstripCurrentKey(file.id),
+                        decoration: BoxDecoration(
+                          border: Border.all(color: scheme.primary, width: 2),
+                          borderRadius: BorderRadius.circular(9),
                         ),
                       ),
                     ),
-                  if (selected == true)
-                    Positioned(
-                      top: 2,
-                      right: 2,
-                      child: _TileBadge(
-                        key: photoPreviewFilmstripSelectedKey(file.id),
-                        background: scheme.primary,
-                        foreground: scheme.onPrimary,
-                        icon: Icons.check,
-                      ),
-                    )
-                  else if (selected == null)
-                    Positioned(
-                      top: 2,
-                      right: 2,
-                      child: _TileBadge(
-                        key: photoPreviewFilmstripPartialKey(file.id),
-                        background: scheme.surfaceContainerHighest,
-                        foreground: scheme.primary,
-                        border: scheme.primary,
-                        icon: Icons.remove,
-                      ),
+                  ),
+                if (selected == true)
+                  Positioned(
+                    top: 2,
+                    right: 2,
+                    child: _TileBadge(
+                      key: photoPreviewFilmstripSelectedKey(file.id),
+                      background: scheme.primary,
+                      foreground: scheme.onPrimary,
+                      icon: Icons.check,
                     ),
-                  if (saved)
-                    Positioned(
-                      left: 2,
-                      bottom: 2,
-                      child: _TileBadge(
-                        key: photoPreviewFilmstripSavedKey(file.id),
-                        background: Colors.black54,
-                        foreground: Colors.white,
-                        icon: Icons.download_done,
-                        circle: false,
-                      ),
+                  )
+                else if (selected == null)
+                  Positioned(
+                    top: 2,
+                    right: 2,
+                    child: _TileBadge(
+                      key: photoPreviewFilmstripPartialKey(file.id),
+                      background: scheme.surfaceContainerHighest,
+                      foreground: scheme.primary,
+                      border: scheme.primary,
+                      icon: Icons.remove,
                     ),
-                ],
-              ),
+                  ),
+                if (saved)
+                  Positioned(
+                    left: 2,
+                    bottom: 2,
+                    child: _TileBadge(
+                      key: photoPreviewFilmstripSavedKey(file.id),
+                      background: Colors.black54,
+                      foreground: Colors.white,
+                      icon: Icons.arrow_downward,
+                      circle: false,
+                    ),
+                  ),
+              ],
             ),
           ),
         ),
@@ -376,8 +383,15 @@ final class _FilmstripThumbnail extends StatelessWidget {
     );
   }
 
-  Widget _placeholder(ColorScheme scheme) => Center(
-    child: Icon(Icons.image_outlined, size: 20, color: scheme.onSurfaceVariant),
+  Widget _placeholder(ColorScheme scheme) => ColoredBox(
+    color: scheme.surfaceContainerHighest,
+    child: Center(
+      child: Icon(
+        Icons.image_outlined,
+        size: 20,
+        color: scheme.onSurfaceVariant,
+      ),
+    ),
   );
 }
 

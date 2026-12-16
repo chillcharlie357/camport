@@ -29,69 +29,92 @@ final class PreviewHistogramSection extends StatelessWidget {
   const PreviewHistogramSection({
     required this.histogram,
     required this.source,
+    required this.height,
+    this.compact = false,
+    this.caption,
+    this.onTap,
     super.key,
   });
 
   final PreviewHistogram histogram;
   final PreviewOrigin source;
+  final double height;
+  final bool compact;
+  final String? caption;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final dark = theme.brightness == Brightness.dark;
-    final labelStyle = theme.textTheme.labelSmall?.copyWith(
+    final labelStyle = theme.textTheme.bodySmall?.copyWith(
       color: scheme.onSurfaceVariant,
     );
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Text('RGB · 预览直方图', style: labelStyle),
-        const SizedBox(height: 2),
-        Text(
-          previewHistogramSourceLabel(source),
-          key: previewHistogramSourceKey,
-          maxLines: 2,
-          overflow: TextOverflow.ellipsis,
-          style: labelStyle,
-        ),
-        const SizedBox(height: 6),
-        ClipRRect(
-          borderRadius: BorderRadius.circular(6),
-          child: ColoredBox(
-            color: dark
-                ? const Color(0xFF16191E)
-                : scheme.surfaceContainerHighest,
-            child: SizedBox(
-              key: previewHistogramChartKey,
-              height: 56,
-              width: double.infinity,
-              child: CustomPaint(
-                painter: _PreviewHistogramPainter(
-                  histogram: histogram,
-                  gridColor: dark ? Colors.white24 : scheme.outlineVariant,
-                  dark: dark,
-                ),
-              ),
-            ),
+    final sourceLabel = previewHistogramSourceLabel(source);
+    final chart = ClipRRect(
+      borderRadius: BorderRadius.circular(6),
+      child: ColoredBox(
+        color: const Color(0xFF16191E),
+        child: SizedBox(
+          key: previewHistogramChartKey,
+          height: height,
+          width: double.infinity,
+          child: CustomPaint(
+            painter: _PreviewHistogramPainter(histogram: histogram),
           ),
         ),
-      ],
+      ),
     );
+    final content = compact
+        ? chart
+        : Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              chart,
+              SizedBox(height: height > 100 ? 20 : 7),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(child: Text('RGB · 预览直方图', style: labelStyle)),
+                  const SizedBox(width: 8),
+                  Flexible(
+                    child: Text(
+                      caption ?? sourceLabel,
+                      textAlign: TextAlign.end,
+                      style: labelStyle,
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          );
+    final accessibleContent = Semantics(
+      key: previewHistogramSourceKey,
+      image: true,
+      button: onTap != null,
+      label: 'RGB · 预览直方图',
+      value: sourceLabel,
+      hint: onTap == null ? null : '打开拍摄详情',
+      onTap: onTap,
+      excludeSemantics: true,
+      child: content,
+    );
+    return onTap == null
+        ? accessibleContent
+        : InkWell(
+            borderRadius: BorderRadius.circular(6),
+            onTap: onTap,
+            excludeFromSemantics: true,
+            child: accessibleContent,
+          );
   }
 }
 
 final class _PreviewHistogramPainter extends CustomPainter {
-  const _PreviewHistogramPainter({
-    required this.histogram,
-    required this.gridColor,
-    required this.dark,
-  });
+  const _PreviewHistogramPainter({required this.histogram});
 
   final PreviewHistogram histogram;
-  final Color gridColor;
-  final bool dark;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -99,37 +122,26 @@ final class _PreviewHistogramPainter extends CustomPainter {
     final width = size.width;
     final height = size.height;
     final gridPaint = Paint()
-      ..color = gridColor
-      ..strokeWidth = 1;
+      ..color = const Color(0x26FFFFFF)
+      ..strokeWidth = 0.75;
     for (var line = 1; line < 4; line++) {
       final x = width * line / 4;
       canvas.drawLine(Offset(x, 0), Offset(x, height), gridPaint);
     }
-    canvas.drawLine(
-      Offset(0, height - 0.5),
-      Offset(width, height - 0.5),
-      gridPaint,
-    );
     final peak = histogram.peak;
     if (peak <= 0) return;
     final channels = <(List<int>, Color)>[
-      (histogram.red, dark ? const Color(0xFFFF4849) : const Color(0xFFD32F2F)),
-      (
-        histogram.green,
-        dark ? const Color(0xFF35EA91) : const Color(0xFF1B8A4B),
-      ),
-      (
-        histogram.blue,
-        dark ? const Color(0xFF449AFF) : const Color(0xFF1E64D6),
-      ),
+      (histogram.red, const Color(0xBDFF4849)),
+      (histogram.green, const Color(0xAA35EA91)),
+      (histogram.blue, const Color(0xCE449AFF)),
     ];
     final paint = Paint()
       ..style = PaintingStyle.fill
-      ..color = const Color(0x00000000);
-    final top = 2.0;
-    final usable = math.max(0.0, height - top);
+      ..blendMode = BlendMode.screen;
+    final usable = height * 172 / 180;
+    canvas.saveLayer(Offset.zero & size, Paint());
     for (final (bins, color) in channels) {
-      paint.color = color.withValues(alpha: dark ? 0.62 : 0.55);
+      paint.color = color;
       final path = Path()..moveTo(0, height);
       for (var index = 0; index < bins.length; index++) {
         final normalized = math.sqrt(bins[index] / peak);
@@ -141,11 +153,10 @@ final class _PreviewHistogramPainter extends CustomPainter {
         ..close();
       canvas.drawPath(path, paint);
     }
+    canvas.restore();
   }
 
   @override
   bool shouldRepaint(covariant _PreviewHistogramPainter oldDelegate) =>
-      !identical(oldDelegate.histogram, histogram) ||
-      oldDelegate.gridColor != gridColor ||
-      oldDelegate.dark != dark;
+      !identical(oldDelegate.histogram, histogram);
 }

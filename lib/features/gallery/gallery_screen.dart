@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
+import '../../app/app_theme.dart';
+import '../../app/prototype_widgets.dart';
 import '../../data/local/gallery_preferences.dart';
 import '../../data/local/thumbnail_disk_cache.dart';
 import '../../domain/models/camera_file.dart';
@@ -20,6 +22,7 @@ import 'gallery_feed.dart';
 import 'gallery_import_dialog.dart';
 import 'gallery_selection.dart';
 import 'gallery_selection_bar.dart';
+import 'preview_download_state.dart';
 import 'photo_preview_gestures.dart';
 import 'photo_preview_screen.dart';
 import 'preview_import_result.dart';
@@ -54,6 +57,8 @@ class GalleryScreen extends StatefulWidget {
     this.selection,
     this.calendar,
     this.title,
+    this.appearance,
+    this.onAppearanceChanged,
     super.key,
   });
 
@@ -81,6 +86,8 @@ class GalleryScreen extends StatefulWidget {
   final GallerySelection? selection;
   final CameraCalendarController? calendar;
   final String? title;
+  final Brightness? appearance;
+  final ValueChanged<Brightness>? onAppearanceChanged;
   final VoidCallback? onOpenQueue;
   final Listenable? activity;
   final bool Function()? isTransferring;
@@ -92,6 +99,8 @@ class GalleryScreen extends StatefulWidget {
 }
 
 class _GalleryScreenState extends State<GalleryScreen> {
+  static const _tileSpacing = 4.0;
+  static const _gridInset = 5.0;
   late GalleryController _controller;
   late ThumbnailRepository _thumbnails;
   final _scroll = ScrollController();
@@ -114,6 +123,10 @@ class _GalleryScreenState extends State<GalleryScreen> {
   late int _calendarRevision;
   Object? _calendarSession;
   final _pendingRemoved = <String>{};
+  Brightness? _appearance;
+  List<TransferJob> _savedJobs = const [];
+  final _savedById = <String, List<TransferJob>>{};
+  final _savedByVersion = <String, List<TransferJob>>{};
 
   @override
   void initState() {
@@ -130,6 +143,8 @@ class _GalleryScreenState extends State<GalleryScreen> {
     );
     _thumbnails = _newThumbnails();
     _previews = _newPreviews();
+    _appearance = widget.appearance;
+    _updateSavedJobs();
     _epoch = widget.connectionEpoch?.call() ?? 0;
     _connected = widget.isConnected?.call() ?? widget.cameraName != null;
     widget.activity?.addListener(_activityChanged);
@@ -143,6 +158,10 @@ class _GalleryScreenState extends State<GalleryScreen> {
   @override
   void didUpdateWidget(covariant GalleryScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.appearance != widget.appearance) {
+      _appearance = widget.appearance;
+    }
+    _updateSavedJobs();
     if (oldWidget.activity != widget.activity) {
       oldWidget.activity?.removeListener(_activityChanged);
       widget.activity?.addListener(_activityChanged);
@@ -221,6 +240,7 @@ class _GalleryScreenState extends State<GalleryScreen> {
 
   void _activityChanged() {
     if (!mounted) return;
+    final savedChanged = _updateSavedJobs();
     _thumbnails.setImportActive(widget.isTransferring?.call() ?? false);
     final epoch = widget.connectionEpoch?.call() ?? 0;
     final connected = widget.isConnected?.call() ?? widget.cameraName != null;
@@ -237,7 +257,44 @@ class _GalleryScreenState extends State<GalleryScreen> {
         }
         if (widget.autoLoad) _controller.loadFiles();
       }
+    } else if (savedChanged) {
+      setState(() {});
     }
+  }
+
+  bool _updateSavedJobs() {
+    final jobs = [
+      for (final job in widget.importedJobs?.call() ?? const <TransferJob>[])
+        if (job.cameraId == (widget.cameraId ?? '') &&
+            isVerifiedPublishedJob(job))
+          job,
+    ];
+    if (listEquals(jobs, _savedJobs)) return false;
+    _savedJobs = jobs;
+    _savedById.clear();
+    _savedByVersion.clear();
+    for (final job in jobs) {
+      _savedById.putIfAbsent(job.cameraFileId, () => []).add(job);
+      if (job.sourceVersion case final version? when version.isNotEmpty) {
+        _savedByVersion.putIfAbsent(version, () => []).add(job);
+      }
+    }
+    return true;
+  }
+
+  bool _isSaved(CameraFile file) {
+    final cameraId = widget.cameraId ?? '';
+    return (_savedById[file.id]?.any(
+              (job) =>
+                  jobMatchesPreviewFile(job, cameraId: cameraId, file: file),
+            ) ??
+            false) ||
+        (_savedByVersion[file.thumbnailKey]?.any(
+              (job) =>
+                  job.cameraFileId != file.id &&
+                  jobMatchesPreviewFile(job, cameraId: cameraId, file: file),
+            ) ??
+            false);
   }
 
   void _fileMissing(CameraFile file) {
@@ -424,8 +481,14 @@ class _GalleryScreenState extends State<GalleryScreen> {
             feed.entries[index].representative,
         ],
         prefetch: [
-          if (_prefetch)
-            for (final index in feed.adjacent(first, limit, forward: _forward))
+          if (_prefetch &&
+              !_controller.hasMore &&
+              !_controller.isLoading &&
+              widget.calendar?.isScanning != true)
+            for (final index
+                in feed
+                    .adjacent(first, limit, forward: _forward)
+                    .take(feed.columns))
               feed.entries[index].representative,
         ],
       );
@@ -489,6 +552,7 @@ class _GalleryScreenState extends State<GalleryScreen> {
     );
     if (!mounted) return;
     _previewOpen = false;
+    if (_updateSavedJobs()) setState(() {});
     if (current != null &&
         !entry.members.any((file) => file.id == current!.id)) {
       setState(() => _focusFileId = current!.id);
@@ -519,18 +583,19 @@ class _GalleryScreenState extends State<GalleryScreen> {
   GalleryFeed _syncFeed(double width, double viewportHeight) {
     final entries = _controller.visibleEntries;
     final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
-    final columns = (width / (scale > 1.4 ? 320 : 220)).floor().clamp(
-      width < 360 || scale > 1.4 ? 1 : 2,
-      6,
-    );
-    final tileWidth = (width - 40 - (columns - 1) * GalleryFeed.gap) / columns;
-    final height = tileWidth * .75 + 142 * scale;
+    final columns = galleryLandscape(context)
+        ? (scale > 1.4 ? 4 : 6)
+        : (width < 280 || scale > 1.55 ? 2 : 3);
+    final height =
+        (width - 2 * _gridInset - (columns - 1) * _tileSpacing) / columns;
+    final headerHeight = scale > 1 ? 50 + 32 * (scale - 1) : 50.0;
     final old = _feed;
     final focus = _focusFileId;
     if (old != null &&
         identical(old.entries, entries) &&
         old.columns == columns &&
         old.tileHeight == height &&
+        old.headerHeight == headerHeight &&
         old.pageSize == _controller.pageSize &&
         focus == null) {
       return old;
@@ -543,6 +608,7 @@ class _GalleryScreenState extends State<GalleryScreen> {
         identical(old.entries, entries) &&
         old.columns == columns &&
         old.tileHeight == height &&
+        old.headerHeight == headerHeight &&
         old.pageSize == _controller.pageSize;
     if (sameLayout && focus != null) {
       final row = old.rowFor(focus);
@@ -556,7 +622,7 @@ class _GalleryScreenState extends State<GalleryScreen> {
       entries: entries,
       columns: columns,
       tileHeight: height,
-      headerHeight: 28 + 24 * scale,
+      headerHeight: headerHeight,
       pageSize: _controller.pageSize,
       date: widget.initialDate,
       fileId: focus,
@@ -598,141 +664,241 @@ class _GalleryScreenState extends State<GalleryScreen> {
     });
   }
 
+  void _selectFormat(CameraFileFormat? format) {
+    _controller.selectFormat(format);
+    widget.calendar?.selectFormat(format);
+  }
+
+  void _showDisplaySettings(BuildContext context) {
+    unawaited(
+      showGalleryDisplaySheet(
+        context,
+        controller: _controller,
+        onFormatChanged: _selectFormat,
+        onAppearanceChanged: (value) {
+          setState(() => _appearance = value);
+          widget.onAppearanceChanged?.call(value);
+        },
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: Listenable.merge([_controller, widget.calendar]),
-      builder: (context, _) {
-        final calendar = widget.calendar;
-        return Scaffold(
-          appBar: AppBar(
-            title: Text(widget.title ?? '相机图库'),
-            actions: [
-              if (widget.onOpenQueue != null)
-                IconButton(
-                  tooltip: '导入队列',
-                  onPressed: widget.onOpenQueue,
-                  icon: const Icon(Icons.download_outlined),
+    final theme = switch (_appearance) {
+      Brightness.dark => AppTheme.dark,
+      Brightness.light => AppTheme.light,
+      null => Theme.of(context),
+    };
+    return Theme(
+      data: theme,
+      child: ListenableBuilder(
+        listenable: Listenable.merge([_controller, widget.calendar]),
+        builder: (context, _) {
+          final calendar = widget.calendar;
+          final wide = galleryLandscape(context);
+          final canPop = Navigator.of(context).canPop();
+          return Scaffold(
+            appBar: AppBar(
+              toolbarHeight: wide ? 46 : 52,
+              leadingWidth: 48,
+              leading: canPop
+                  ? IconButton(
+                      tooltip: '返回',
+                      onPressed: () => Navigator.of(context).maybePop(),
+                      icon: const PrototypeIcon('back'),
+                    )
+                  : null,
+              titleSpacing: canPop ? 6 : 19,
+              title: Text(widget.title ?? '相机图库'),
+              actions: [
+                if (widget.onOpenQueue != null)
+                  IconButton(
+                    tooltip: '导入队列',
+                    onPressed: widget.onOpenQueue,
+                    icon: const PrototypeIcon('list'),
+                  ),
+                GalleryOverflowMenu(
+                  controller: _controller,
+                  allowReload: calendar == null,
+                  isDemo: widget.cameraName == null,
+                  onClearCache: _clearThumbnailCache,
+                  onDisplaySettings: () => _showDisplaySettings(context),
                 ),
-              GalleryOverflowMenu(
-                controller: _controller,
-                allowReload: calendar == null,
-                isDemo: widget.cameraName == null,
-                onClearCache: _clearThumbnailCache,
-              ),
-            ],
-          ),
-          body: SafeArea(
-            top: false,
-            child: LayoutBuilder(
-              builder: (context, constraints) {
-                final feed = _syncFeed(
-                  constraints.maxWidth,
-                  constraints.maxHeight,
-                );
-                _scheduleViewport();
-                return Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    _PreviewNotice(
-                      cameraName: widget.cameraName,
-                      connected: _connected,
-                    ),
-                    if (calendar == null)
-                      GalleryDateControls(controller: _controller),
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(20, 6, 20, 4),
-                      child: Wrap(
-                        spacing: 16,
-                        runSpacing: 6,
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        children: [
-                          Text(
-                            '${feed.entries.length} 项 · ${_controller.hasMore ? '已载入 ' : ''}${_controller.visibleFiles.length} 个文件',
-                            style: Theme.of(context).textTheme.bodyMedium,
-                          ),
-                          Text(
-                            '${GalleryFormatFilter(format: _controller.activeFormat, count: 0).label} · ${_controller.mergeRawJpeg ? '合并显示' : '独立显示'}',
-                            style: Theme.of(context).textTheme.bodySmall,
-                          ),
-                        ],
-                      ),
-                    ),
-                    if (calendar == null)
-                      _FeedStatus(
-                        status: _controller.scanStatus,
-                        showRetry:
-                            _controller.loadError != null ||
-                            _controller.loadMoreError != null,
-                        retryEnabled: widget.isConnected?.call() != false,
-                        onRetry: _controller.hasMore
-                            ? _controller.loadMoreFiles
-                            : _controller.loadFiles,
-                      )
-                    else if (calendar.isScanning || calendar.error != null)
-                      _FeedStatus(
-                        status: calendar.isScanning
-                            ? calendar.hasSnapshot
-                                  ? '正在核对相机内容'
-                                  : '扫描中，结果未完整'
-                            : '同步失败，已保留现有内容',
-                        showRetry: !calendar.isScanning,
-                        retryEnabled: _connected,
-                        onRetry: calendar.refresh,
-                      ),
-                    if (_controller.persistenceError != null)
-                      Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 12),
-                        child: TextButton(
-                          style: TextButton.styleFrom(
-                            minimumSize: const Size(48, 48),
-                          ),
-                          onPressed: _controller.preferences.retry,
-                          child: const Text('本机设置读取或保存失败，点击重试'),
-                        ),
-                      ),
-                    Expanded(
-                      child: _controller.isLoading && feed.isEmpty
-                          ? const Center(child: CircularProgressIndicator())
-                          : _controller.loadError != null && feed.isEmpty
-                          ? _GalleryMessage(
-                              icon: Icons.error_outline,
-                              title: '相机文件载入失败',
-                              detail:
-                                  '请检查相机连接后，从更多菜单重新载入。${_controller.loadError ?? ''}',
-                            )
-                          : feed.isEmpty
-                          ? _GalleryMessage(
-                              icon: Icons.photo_library_outlined,
-                              title: _controller.activeFormat != null
-                                  ? '没有此格式的文件'
-                                  : _controller.hasMore
-                                  ? '已扫描结果中暂无文件'
-                                  : '相机中没有文件',
-                              detail: _controller.loadMoreError != null
-                                  ? '扫描暂停，点击重试继续。'
-                                  : _controller.hasMore
-                                  ? '正在继续扫描相机文件信息。'
-                                  : _controller.activeFormat != null
-                                  ? '切换其他格式以查看文件。'
-                                  : '请检查相机内容后重新载入。',
-                            )
-                          : _buildFeed(feed),
-                    ),
-                  ],
-                );
-              },
+              ],
             ),
+            body: SafeArea(
+              top: false,
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final feed = _syncFeed(
+                    constraints.maxWidth,
+                    constraints.maxHeight,
+                  );
+                  _scheduleViewport();
+                  final controls = Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      _buildCaption(context, feed, wide: wide),
+                      if (calendar == null) ...[
+                        GalleryDateControls(controller: _controller),
+                        _FeedStatus(
+                          status: _controller.scanStatus,
+                          showRetry:
+                              _controller.loadError != null ||
+                              _controller.loadMoreError != null,
+                          retryEnabled: widget.isConnected?.call() != false,
+                          onRetry: _controller.hasMore
+                              ? _controller.loadMoreFiles
+                              : _controller.loadFiles,
+                        ),
+                      ] else if (calendar.isScanning || calendar.error != null)
+                        _FeedStatus(
+                          status: calendar.isScanning
+                              ? calendar.hasSnapshot
+                                    ? '正在核对相机内容'
+                                    : '扫描中，结果未完整'
+                              : '同步失败，已保留现有内容',
+                          showRetry: !calendar.isScanning,
+                          retryEnabled: _connected,
+                          onRetry: calendar.refresh,
+                        ),
+                      if (_controller.persistenceError != null)
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 12),
+                          child: TextButton(
+                            onPressed: _controller.preferences.retry,
+                            child: const Text('本机设置读取或保存失败，点击重试'),
+                          ),
+                        ),
+                    ],
+                  );
+                  final compact =
+                      constraints.maxHeight < 450 &&
+                      (calendar == null ||
+                          MediaQuery.textScalerOf(context).scale(14) > 19);
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      if (compact)
+                        ConstrainedBox(
+                          constraints: BoxConstraints(
+                            maxHeight: constraints.maxHeight * .55,
+                          ),
+                          child: SingleChildScrollView(
+                            primary: false,
+                            child: controls,
+                          ),
+                        )
+                      else
+                        controls,
+                      Expanded(
+                        child: _controller.isLoading && feed.isEmpty
+                            ? const Center(child: CircularProgressIndicator())
+                            : _controller.loadError != null && feed.isEmpty
+                            ? _GalleryMessage(
+                                icon: Icons.error_outline,
+                                title: '相机文件载入失败',
+                                detail:
+                                    '请检查相机连接后，从更多菜单重新载入。${_controller.loadError ?? ''}',
+                              )
+                            : feed.isEmpty
+                            ? _GalleryMessage(
+                                icon: Icons.photo_library_outlined,
+                                title: _controller.activeFormat != null
+                                    ? '没有此格式的文件'
+                                    : _controller.hasMore
+                                    ? '已扫描结果中暂无文件'
+                                    : '相机中没有文件',
+                                detail: _controller.loadMoreError != null
+                                    ? '扫描暂停，点击重试继续。'
+                                    : _controller.hasMore
+                                    ? '正在继续扫描相机文件信息。'
+                                    : _controller.activeFormat != null
+                                    ? '切换其他格式以查看文件。'
+                                    : '请检查相机内容后重新载入。',
+                              )
+                            : _buildFeed(feed),
+                      ),
+                    ],
+                  );
+                },
+              ),
+            ),
+            bottomNavigationBar: GallerySelectionBar(
+              selectedCount: _controller.selectedCount,
+              isDemo: widget.onImport == null,
+              canImport: _connected,
+              onClear: _controller.clearSelection,
+              onImport: _importSelected,
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildCaption(
+    BuildContext context,
+    GalleryFeed feed, {
+    required bool wide,
+  }) {
+    final mode = !_connected
+        ? '离线缓存'
+        : _controller.mergeRawJpeg
+        ? '合并显示'
+        : '独立显示';
+    final summary = Row(
+      mainAxisSize: MainAxisSize.min,
+      mainAxisAlignment: wide
+          ? MainAxisAlignment.start
+          : MainAxisAlignment.spaceBetween,
+      children: [
+        Flexible(
+          child: Text(
+            '${feed.entries.length} 项 · ${_controller.visibleFiles.length} 个文件 · $mode',
+            style: Theme.of(context).textTheme.bodySmall,
           ),
-          bottomNavigationBar: GallerySelectionBar(
-            selectedCount: _controller.selectedCount,
-            isDemo: widget.onImport == null,
-            canImport: _connected,
-            onClear: _controller.clearSelection,
-            onImport: _importSelected,
+        ),
+        const SizedBox(width: 5),
+        IconButton(
+          tooltip: '筛选与显示',
+          onPressed: () => _showDisplaySettings(context),
+          style: IconButton.styleFrom(
+            minimumSize: const Size(44, 34),
+            padding: EdgeInsets.zero,
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
           ),
-        );
-      },
+          icon: const PrototypeIcon('options'),
+        ),
+      ],
+    );
+    final chips = GalleryFormatChips(
+      filters: _controller.filters,
+      activeFormat: _controller.activeFormat,
+      onChanged: _selectFormat,
+    );
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(14, 0, 14, 7),
+      child: wide && MediaQuery.textScalerOf(context).scale(14) <= 18
+          ? Row(
+              children: [
+                Expanded(
+                  child: Align(alignment: Alignment.centerLeft, child: summary),
+                ),
+                Flexible(
+                  child: Align(alignment: Alignment.centerRight, child: chips),
+                ),
+              ],
+            )
+          : Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                SizedBox(width: double.infinity, child: summary),
+                chips,
+              ],
+            ),
     );
   }
 
@@ -775,7 +941,6 @@ class _GalleryScreenState extends State<GalleryScreen> {
             child: _DateGroupHeader(
               date: row.date,
               count: row.dayCount,
-              format: _controller.activeFormat,
               allSelected: _controller.allSelectedForDate(row.date),
               onToggleSelection: () =>
                   _controller.toggleDateSelection(row.date),
@@ -784,12 +949,12 @@ class _GalleryScreenState extends State<GalleryScreen> {
         SizedBox(
           height: feed.tileHeight,
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 20),
+            padding: const EdgeInsets.symmetric(horizontal: _gridInset),
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 for (var column = 0; column < feed.columns; column++) ...[
-                  if (column > 0) const SizedBox(width: GalleryFeed.gap),
+                  if (column > 0) const SizedBox(width: _tileSpacing),
                   Expanded(
                     child: row.start + column < row.end
                         ? _tile(feed.entries[row.start + column])
@@ -808,6 +973,7 @@ class _GalleryScreenState extends State<GalleryScreen> {
   Widget _tile(GalleryEntry entry) => CameraFileTile(
     entry: entry,
     selection: _controller.selectionFor(entry),
+    saved: entry.members.any(_isSaved),
     thumbnails: _thumbnails,
     onVisibleFrame: (file) {
       if (_thumbnails.isVisible(file)) _controller.recordVisibleImage(file);
@@ -815,47 +981,6 @@ class _GalleryScreenState extends State<GalleryScreen> {
     onTap: () => _openPreview(entry),
     onToggleSelection: () => _controller.toggleEntrySelection(entry),
   );
-}
-
-class _PreviewNotice extends StatelessWidget {
-  const _PreviewNotice({this.cameraName, this.connected = false});
-  final String? cameraName;
-  final bool connected;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          final largeText = MediaQuery.textScalerOf(context).scale(16) >= 20;
-          final title = Text(
-            cameraName ?? '相机图库',
-            style: Theme.of(context).textTheme.titleMedium,
-          );
-          final state = Text(
-            cameraName == null
-                ? '未连接 · 不会传输'
-                : connected
-                ? '已连接 · 按需预览'
-                : '连接中断 · 缓存仍可查看',
-            style: Theme.of(context).textTheme.bodySmall
-                ?.copyWith(color: scheme.onSurfaceVariant),
-          );
-
-          if (constraints.maxWidth < 300 || largeText) {
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [title, const SizedBox(height: 4), state],
-            );
-          }
-
-          return Row(children: [title, const Spacer(), state]);
-        },
-      ),
-    );
-  }
 }
 
 class _FeedStatus extends StatelessWidget {
@@ -895,65 +1020,59 @@ class _DateGroupHeader extends StatelessWidget {
   const _DateGroupHeader({
     required this.date,
     required this.count,
-    required this.format,
     required this.allSelected,
     required this.onToggleSelection,
   });
 
   final String date;
   final int count;
-  final CameraFileFormat? format;
   final bool allSelected;
   final VoidCallback onToggleSelection;
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
     final parsed = DateTime.tryParse(date);
-    final label = parsed == null
-        ? '未知日期'
-        : '${parsed.year}年${parsed.month}月${parsed.day}日';
-    const weekdays = ['一', '二', '三', '四', '五', '六', '日'];
-    final weekday = parsed == null ? null : '周${weekdays[parsed.weekday - 1]}';
+    final label = parsed == null ? '未知日期' : '${parsed.month} 月 ${parsed.day} 日';
+    final fullDate = parsed == null ? label : '${parsed.year} 年 $label';
     return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 2, 12, 2),
+      padding: const EdgeInsets.fromLTRB(15, 3, 15, 3),
       child: Row(
         children: [
           Expanded(
-            flex: 3,
-            child: Text.rich(
-              TextSpan(
-                children: [
-                  TextSpan(text: label),
-                  if (weekday != null)
+            child: Semantics(
+              header: true,
+              label: '$fullDate，$count 个文件',
+              excludeSemantics: true,
+              child: Text.rich(
+                TextSpan(
+                  children: [
                     TextSpan(
-                      text: ' · $weekday',
-                      style: Theme.of(context).textTheme.bodySmall,
+                      text: label,
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        fontSize: 14,
+                      ),
                     ),
-                ],
+                    TextSpan(
+                      text: '  $count 个文件',
+                      style: theme.textTheme.bodySmall,
+                    ),
+                  ],
+                ),
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
               ),
-              style: Theme.of(context).textTheme.titleMedium,
-              overflow: TextOverflow.ellipsis,
-              maxLines: 1,
             ),
           ),
-          const SizedBox(width: 8),
-          Flexible(
-            flex: 2,
-            child: Text(
-              '${format == null ? '全部格式' : cameraFormatLabel(format!)} · $count 个文件',
-              style: Theme.of(context).textTheme.bodySmall,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
-          ),
-          const SizedBox(width: 4),
           TextButton(
             key: ValueKey('select-day-$date'),
             onPressed: onToggleSelection,
             style: TextButton.styleFrom(
-              minimumSize: const Size(48, 48),
+              foregroundColor: context.prototype.accent,
+              minimumSize: const Size(44, 44),
               padding: const EdgeInsets.symmetric(horizontal: 8),
-              tapTargetSize: MaterialTapTargetSize.padded,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              textStyle: const TextStyle(fontSize: 13),
             ),
             child: Text(allSelected ? '取消全选' : '全选'),
           ),
@@ -999,8 +1118,9 @@ class _GalleryMessage extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(32),
+      child: SingleChildScrollView(
+        primary: false,
+        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [

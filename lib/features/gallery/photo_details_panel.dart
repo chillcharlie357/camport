@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../../app/prototype_widgets.dart';
+
 import '../../domain/models/camera_file.dart';
 import '../../domain/models/gallery_entry.dart';
 import '../../domain/models/photo_exif_metadata.dart';
@@ -164,10 +166,16 @@ String? _verifiedSavedPath(PhotoDetailsData data) {
 
 /// Compact shooting parameters on the first screen and at the top of details.
 final class PhotoExposureSummary extends StatelessWidget {
-  const PhotoExposureSummary({required this.metadata, this.onTap, super.key});
+  const PhotoExposureSummary({
+    required this.metadata,
+    this.onTap,
+    this.details = false,
+    super.key,
+  });
 
   final PhotoExifMetadata? metadata;
   final VoidCallback? onTap;
+  final bool details;
 
   @override
   Widget build(BuildContext context) {
@@ -177,18 +185,21 @@ final class PhotoExposureSummary extends StatelessWidget {
     final scheme = theme.colorScheme;
     final visual = ExcludeSemantics(
       child: Wrap(
+        alignment: WrapAlignment.spaceBetween,
         crossAxisAlignment: WrapCrossAlignment.center,
-        spacing: 8,
+        spacing: 4,
         runSpacing: 4,
         children: [
           for (var index = 0; index < labels.length; index++) ...[
             if (index > 0)
-              Container(width: 1, height: 12, color: scheme.outlineVariant),
+              Container(width: 1, height: 11, color: scheme.outlineVariant),
             Text(
               labels[index],
               style: theme.textTheme.bodyMedium?.copyWith(
                 color: scheme.onSurface,
-                fontWeight: FontWeight.w600,
+                fontSize: details ? 16 : 15,
+                height: 1.2,
+                fontWeight: FontWeight.w500,
                 fontFeatures: const [FontFeature.tabularFigures()],
               ),
             ),
@@ -228,12 +239,16 @@ final class PhotoDetailsPanel extends StatelessWidget {
   const PhotoDetailsPanel({
     required this.data,
     required this.onClose,
+    this.histogram,
+    this.landscape = false,
     this.borderRadius = const BorderRadius.vertical(top: Radius.circular(16)),
     super.key,
   });
 
   final PhotoDetailsData data;
   final VoidCallback onClose;
+  final Widget? histogram;
+  final bool landscape;
   final BorderRadiusGeometry borderRadius;
 
   @override
@@ -242,23 +257,28 @@ final class PhotoDetailsPanel extends StatelessWidget {
     final scheme = theme.colorScheme;
     final groups = buildPhotoDetailsGroups(data);
     final summaryLabels = data.metadata?.exposureSummaryLabels ?? const [];
+    final inset = landscape ? 18.0 : 20.0;
     return Material(
       key: photoDetailsPanelKey,
       color: scheme.surface,
       borderRadius: borderRadius,
       clipBehavior: Clip.antiAlias,
       child: SafeArea(
-        top: false,
+        top: landscape,
+        left: false,
+        right: false,
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Padding(
-              padding: const EdgeInsets.fromLTRB(20, 10, 8, 6),
+              padding: EdgeInsets.fromLTRB(inset, 8, inset - 10, 6),
               child: Row(
                 children: [
                   Expanded(
-                    child: Row(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
                       children: [
                         Semantics(
                           header: true,
@@ -266,19 +286,19 @@ final class PhotoDetailsPanel extends StatelessWidget {
                             '拍摄详情',
                             style: theme.textTheme.titleMedium?.copyWith(
                               color: scheme.onSurface,
-                              fontWeight: FontWeight.w700,
+                              height: 1.2,
+                              fontWeight: FontWeight.w600,
                             ),
                           ),
                         ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            data.file.name,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: theme.textTheme.bodySmall?.copyWith(
-                              color: scheme.onSurfaceVariant,
-                            ),
+                        const SizedBox(height: 3),
+                        Text(
+                          data.file.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                            height: 1.2,
                           ),
                         ),
                       ],
@@ -289,29 +309,44 @@ final class PhotoDetailsPanel extends StatelessWidget {
                     tooltip: '关闭拍摄详情',
                     onPressed: onClose,
                     constraints: const BoxConstraints.tightFor(
-                      width: 48,
-                      height: 48,
+                      width: 44,
+                      height: 44,
                     ),
                     style: IconButton.styleFrom(
                       foregroundColor: scheme.onSurfaceVariant,
                     ),
-                    icon: const Icon(Icons.close),
+                    icon: PrototypeIcon('close', color: scheme.onSurface),
                   ),
                 ],
               ),
             ),
-            Divider(height: 1, thickness: 1, color: scheme.outlineVariant),
+            Padding(
+              padding: EdgeInsets.symmetric(horizontal: inset),
+              child: Divider(
+                height: 1,
+                thickness: 1,
+                color: scheme.outlineVariant,
+              ),
+            ),
             Flexible(
               child: SingleChildScrollView(
                 key: photoDetailsScrollKey,
-                padding: const EdgeInsets.fromLTRB(20, 4, 20, 22),
+                padding: EdgeInsets.fromLTRB(inset, 14, inset, 22),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     if (summaryLabels.isNotEmpty)
                       Padding(
-                        padding: const EdgeInsets.only(top: 12, bottom: 4),
-                        child: PhotoExposureSummary(metadata: data.metadata),
+                        padding: const EdgeInsets.only(bottom: 12),
+                        child: PhotoExposureSummary(
+                          metadata: data.metadata,
+                          details: true,
+                        ),
+                      ),
+                    if (histogram case final chart?)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 12),
+                        child: chart,
                       ),
                     for (var index = 0; index < groups.length; index++)
                       ..._groupWidgets(
@@ -345,6 +380,7 @@ final class PhotoDetailsPanel extends StatelessWidget {
             group.title,
             style: theme.textTheme.labelLarge?.copyWith(
               color: scheme.primary,
+              fontSize: 13,
               fontWeight: FontWeight.w600,
             ),
           ),

@@ -1,69 +1,116 @@
 import 'package:flutter/material.dart';
 
-abstract final class AppTheme {
-  static const canvas = Color(0xFFF3F4F5);
-  static const surface = Color(0xFFFFFFFF);
-  static const raisedSurface = Color(0xFFE9ECEF);
-  static const accent = Color(0xFF3C6489);
-  static const text = Color(0xFF252A30);
-  static const mutedText = Color(0xFF66717E);
-  static const line = Color(0xFFD4D9DE);
+abstract final class AppTypography {
+  static const family = 'Inter';
+  static const fallback = <String>['NotoSansSC'];
+  static const regular = <FontVariation>[FontVariation('wght', 400)];
+  static const medium = <FontVariation>[FontVariation('wght', 500)];
+  static const semibold = <FontVariation>[FontVariation('wght', 550)];
+  static const bold = <FontVariation>[FontVariation('wght', 700)];
 
-  static const darkCanvas = Color(0xFF0D1115);
-  static const darkSurface = Color(0xFF161B21);
-  static const darkRaisedSurface = Color(0xFF202730);
-  static const darkAccent = Color(0xFF8FB9DB);
-  static const darkText = Color(0xFFE7ECEF);
-  static const darkMutedText = Color(0xFF9AA5B1);
-  static const darkLine = Color(0xFF303843);
+  static List<FontVariation> variations(double weight) => [
+    FontVariation('wght', weight),
+  ];
+
+  static TextStyle style({
+    double? fontSize,
+    double fontWeight = 400,
+    Color? color,
+    double? height,
+    double? letterSpacing,
+  }) => TextStyle(
+    inherit: false,
+    textBaseline: TextBaseline.alphabetic,
+    fontFamily: family,
+    fontFamilyFallback: fallback,
+    fontWeight: FontWeight.w400,
+    fontVariations: variations(fontWeight),
+    fontSize: fontSize,
+    color: color,
+    height: height,
+    letterSpacing: letterSpacing,
+  );
+}
+
+abstract final class AppTheme {
+  static const canvas = Color(0xFFF3F5F7);
+  static const surface = Color(0xFFFFFFFF);
+  static const raisedSurface = Color(0xFFE7EFF6);
+  static const accent = Color(0xFF32658E);
+  static const text = Color(0xFF1B2630);
+  static const mutedText = Color(0xFF606D7C);
+  static const line = Color(0xFFDDE2E8);
+
+  static const darkCanvas = Color(0xFF10151B);
+  static const darkSurface = Color(0xFF1D242C);
+  static const darkRaisedSurface = Color(0xFF213549);
+  static const darkAccent = Color(0xFFA5D4FF);
+  static const darkText = Color(0xFFF3F5F7);
+  static const darkMutedText = Color(0xFFA2A7AF);
+  static const darkLine = Color(0x21FFFFFF);
 
   static const photoCanvas = Color(0xFF000000);
 
   static TextTheme _textTheme(Color textColor, Color mutedColor) => TextTheme(
-    displaySmall: TextStyle(
+    displaySmall: AppTypography.style(
       color: textColor,
       fontSize: 48,
       height: 1.02,
-      fontWeight: FontWeight.w600,
+      fontWeight: 550,
       letterSpacing: -1.8,
     ),
-    headlineMedium: TextStyle(
+    headlineMedium: AppTypography.style(
       color: textColor,
       fontSize: 34,
       height: 1.08,
-      fontWeight: FontWeight.w600,
+      fontWeight: 550,
       letterSpacing: -0.8,
     ),
-    headlineSmall: TextStyle(
+    headlineSmall: AppTypography.style(
       color: textColor,
       fontSize: 24,
-      height: 1.16,
-      fontWeight: FontWeight.w600,
+      fontWeight: 700,
       letterSpacing: -0.4,
     ),
-    titleLarge: TextStyle(
+    titleLarge: AppTypography.style(
       color: textColor,
-      fontSize: 20,
-      fontWeight: FontWeight.w600,
-      letterSpacing: -0.2,
+      fontSize: 18,
+      fontWeight: 550,
+      letterSpacing: 0,
     ),
-    titleMedium: TextStyle(
+    titleMedium: AppTypography.style(
       color: textColor,
-      fontSize: 16,
-      fontWeight: FontWeight.w600,
+      fontSize: 15,
+      fontWeight: 550,
+      letterSpacing: 0,
     ),
-    bodyLarge: TextStyle(color: mutedColor, fontSize: 16, height: 1.55),
-    bodyMedium: TextStyle(color: mutedColor, fontSize: 14, height: 1.45),
-    bodySmall: TextStyle(color: mutedColor, fontSize: 12, height: 1.35),
-    labelLarge: TextStyle(
+    bodyLarge: AppTypography.style(
+      color: textColor,
+      fontSize: 15,
+      height: 1.4,
+      letterSpacing: 0,
+    ),
+    bodyMedium: AppTypography.style(
+      color: textColor,
       fontSize: 14,
-      fontWeight: FontWeight.w600,
-      letterSpacing: 0.1,
+      height: 1.4,
+      letterSpacing: 0,
     ),
-    labelSmall: TextStyle(
+    bodySmall: AppTypography.style(
+      color: mutedColor,
+      fontSize: 12,
+      height: 1.55,
+      letterSpacing: 0,
+    ),
+    labelLarge: AppTypography.style(
+      fontSize: 14,
+      fontWeight: 550,
+      letterSpacing: 0,
+    ),
+    labelSmall: AppTypography.style(
       fontSize: 11,
-      fontWeight: FontWeight.w600,
-      letterSpacing: 1.2,
+      fontWeight: 550,
+      letterSpacing: 0,
     ),
   );
 
@@ -95,43 +142,55 @@ abstract final class AppTheme {
       useMaterial3: true,
       brightness: Brightness.light,
       colorScheme: scheme,
+      fontFamily: AppTypography.family,
+      fontFamilyFallback: AppTypography.fallback,
       scaffoldBackgroundColor: canvas,
       dividerColor: line,
+      iconTheme: const IconThemeData(color: text),
       textTheme: _textTheme(text, mutedText),
-      appBarTheme: const AppBarTheme(
+      appBarTheme: AppBarTheme(
         backgroundColor: canvas,
         foregroundColor: text,
         centerTitle: false,
         elevation: 0,
+        scrolledUnderElevation: 0,
+        titleSpacing: 0,
+        titleTextStyle: AppTypography.style(
+          fontSize: 18,
+          fontWeight: 550,
+          color: text,
+        ),
       ),
       cardTheme: CardThemeData(
         color: surface,
         elevation: 0,
         margin: EdgeInsets.zero,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(12),
-          side: const BorderSide(color: line),
-        ),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(17)),
       ),
       filledButtonTheme: FilledButtonThemeData(
         style: FilledButton.styleFrom(
-          minimumSize: const Size(160, 52),
-          backgroundColor: const Color(0xFF303841),
+          minimumSize: const Size(44, 46),
+          backgroundColor: const Color(0xFF345F84),
           foregroundColor: const Color(0xFFFFFFFF),
           disabledBackgroundColor: const Color(0xFFE0E4E8),
           disabledForegroundColor: const Color(0xFF66717E),
-          textStyle: const TextStyle(
-            fontWeight: FontWeight.w700,
+          textStyle: AppTypography.style(
+            fontWeight: 550,
             fontSize: 15,
-            letterSpacing: 0.1,
+            letterSpacing: 0,
           ),
           shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(14),
+            borderRadius: BorderRadius.circular(12),
           ),
         ),
       ),
-      snackBarTheme: const SnackBarThemeData(
+      snackBarTheme: SnackBarThemeData(
         behavior: SnackBarBehavior.floating,
+        backgroundColor: const Color(0xFF202935),
+        contentTextStyle: AppTypography.style(
+          color: const Color(0xFFFFFFFF),
+          fontSize: 14,
+        ),
       ),
       visualDensity: VisualDensity.standard,
     );
@@ -165,45 +224,52 @@ abstract final class AppTheme {
       useMaterial3: true,
       brightness: Brightness.dark,
       colorScheme: scheme,
+      fontFamily: AppTypography.family,
+      fontFamilyFallback: AppTypography.fallback,
       scaffoldBackgroundColor: darkCanvas,
       dividerColor: darkLine,
+      iconTheme: const IconThemeData(color: darkText),
       textTheme: _textTheme(darkText, darkMutedText),
-      appBarTheme: const AppBarTheme(
+      appBarTheme: AppBarTheme(
         backgroundColor: darkCanvas,
         foregroundColor: darkText,
         centerTitle: false,
         elevation: 0,
+        scrolledUnderElevation: 0,
+        titleSpacing: 0,
+        titleTextStyle: AppTypography.style(
+          fontSize: 18,
+          fontWeight: 550,
+          color: darkText,
+        ),
       ),
       cardTheme: CardThemeData(
         color: darkSurface,
         elevation: 0,
         margin: EdgeInsets.zero,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(12),
-          side: const BorderSide(color: darkLine),
-        ),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(17)),
       ),
       filledButtonTheme: FilledButtonThemeData(
         style: FilledButton.styleFrom(
-          minimumSize: const Size(160, 52),
-          backgroundColor: const Color(0xFF3F6E95),
+          minimumSize: const Size(44, 46),
+          backgroundColor: const Color(0xFF345F84),
           foregroundColor: const Color(0xFFFFFFFF),
           disabledBackgroundColor: const Color(0xFF2A323A),
           disabledForegroundColor: const Color(0xFF76818D),
-          textStyle: const TextStyle(
-            fontWeight: FontWeight.w700,
+          textStyle: AppTypography.style(
+            fontWeight: 550,
             fontSize: 15,
-            letterSpacing: 0.1,
+            letterSpacing: 0,
           ),
           shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(14),
+            borderRadius: BorderRadius.circular(12),
           ),
         ),
       ),
-      snackBarTheme: const SnackBarThemeData(
+      snackBarTheme: SnackBarThemeData(
         behavior: SnackBarBehavior.floating,
         backgroundColor: Color(0xFF28313A),
-        contentTextStyle: TextStyle(color: darkText),
+        contentTextStyle: AppTypography.style(color: darkText, fontSize: 14),
       ),
       visualDensity: VisualDensity.standard,
     );

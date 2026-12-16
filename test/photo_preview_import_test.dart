@@ -5,9 +5,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:camport/domain/models/camera_file.dart';
 import 'package:camport/features/gallery/photo_preview_layout.dart';
+import 'package:camport/features/gallery/format_filter_row.dart';
 import 'package:camport/features/gallery/preview_import_result.dart';
 
 import 'gallery_screen_test.dart' show openFilters, openGallery;
+import 'photo_preview_screen_test.dart' show openPreviewFilters;
 import 'gallery_thumbnail_test.dart' show ThumbnailListingAdapter;
 import 'orientation_fixtures.dart' show portraitJpeg;
 
@@ -52,16 +54,26 @@ void main() {
     await tester.pump();
     expect(find.text('已选 3 个文件'), findsOneWidget);
     await swipe(tester, 280);
-    await openFilters(tester);
-    await tester.tap(find.widgetWithText(ListTile, 'JPEG'));
+    await openPreviewFilters(tester);
+    await tester.tap(
+      find.descendant(
+        of: find.byType(GalleryDisplaySheet),
+        matching: find.text('JPEG'),
+      ),
+    );
     await tester.tap(find.byTooltip('关闭筛选'));
     await tester.pumpAndSettle();
     expect(find.text('已选 3 个文件'), findsOneWidget);
     await tester.tap(toggle);
     await tester.pump();
     expect(find.text('已选 2 个文件'), findsOneWidget);
-    await openFilters(tester);
-    await tester.tap(find.widgetWithText(ListTile, '全部'));
+    await openPreviewFilters(tester);
+    await tester.tap(
+      find.descendant(
+        of: find.byType(GalleryDisplaySheet),
+        matching: find.text('全部'),
+      ),
+    );
     await tester.tap(find.byTooltip('关闭筛选'));
     await tester.pumpAndSettle();
     expect(tester.widget<Checkbox>(toggle).value, isNull);
@@ -108,11 +120,8 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('已选 2 个文件'), findsOneWidget);
-    final selected = find.descendant(
-      of: find.byKey(const ValueKey('select-b')),
-      matching: find.byType(Checkbox),
-    );
-    expect(tester.widget<Checkbox>(selected).value, isTrue);
+    final selected = find.byKey(const ValueKey('select-b'));
+    expect(tester.widget<IconButton>(selected).tooltip, '取消选择');
   });
 
   testWidgets('merged card shows current member metadata and format tabs', (
@@ -134,15 +143,17 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('preview-raw')));
     await tester.pumpAndSettle();
     expect(find.textContaining('将保存'), findsNothing);
-    expect(find.text('待下载'), findsOneWidget);
+    expect(find.byTooltip('下载当前格式'), findsOneWidget);
     expect(find.text('PAIR.JPG'), findsOneWidget);
-    expect(find.text('未知拍摄时间 · JPEG · 5.0 MB'), findsOneWidget);
+    expect(find.text('未知拍摄时间'), findsOneWidget);
+    expect(find.text('· 5.0 MB'), findsOneWidget);
     expect(find.byKey(photoPreviewFormatTabKey('raw')), findsOneWidget);
     expect(find.byKey(photoPreviewFormatTabKey('jpeg')), findsOneWidget);
     await tester.tap(find.byKey(photoPreviewFormatTabKey('raw')));
     await tester.pumpAndSettle();
     expect(find.text('PAIR.ARW'), findsOneWidget);
-    expect(find.text('未知拍摄时间 · RAW · 24.0 MB'), findsOneWidget);
+    expect(find.text('未知拍摄时间'), findsOneWidget);
+    expect(find.text('· 24.0 MB'), findsOneWidget);
     expect(camera.originalRequests, 0);
   });
 
@@ -167,12 +178,17 @@ void main() {
       },
     );
     await openFilters(tester);
-    await tester.tap(find.text('JPEG'));
+    await tester.tap(
+      find.descendant(
+        of: find.byType(GalleryDisplaySheet),
+        matching: find.text('JPEG'),
+      ),
+    );
     await tester.tap(find.byTooltip('关闭筛选'));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('preview-jpeg')));
     await tester.pumpAndSettle();
-    expect(find.text('待下载'), findsOneWidget);
+    expect(find.byTooltip('下载当前格式'), findsOneWidget);
     await tester.tap(find.byKey(photoPreviewDownloadKey));
     await tester.pumpAndSettle();
     expect(imported, ['jpeg']);
@@ -227,8 +243,9 @@ void main() {
     await tester.tap(find.byKey(photoPreviewFormatTabKey('raw')));
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('saved-original-image')), findsNothing);
-    expect(find.text('待下载'), findsOneWidget);
-    expect(find.text('未知拍摄时间 · RAW · 24.0 MB'), findsOneWidget);
+    expect(find.byTooltip('下载当前格式'), findsOneWidget);
+    expect(find.text('未知拍摄时间'), findsOneWidget);
+    expect(find.text('· 24.0 MB'), findsOneWidget);
     await tester.tap(find.byKey(photoPreviewDownloadKey));
     await tester.pumpAndSettle();
     expect(find.text('排队中'), findsOneWidget);
@@ -324,8 +341,9 @@ void main() {
     await tester.tap(find.byKey(photoPreviewFormatTabKey('raw')));
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('saved-original-image')), findsNothing);
-    expect(find.text('待下载'), findsOneWidget);
-    expect(find.text('未知拍摄时间 · RAW · 24.0 MB'), findsOneWidget);
+    expect(find.byTooltip('下载当前格式'), findsOneWidget);
+    expect(find.text('未知拍摄时间'), findsOneWidget);
+    expect(find.text('· 24.0 MB'), findsOneWidget);
     await tester.tap(find.byKey(photoPreviewDownloadKey));
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('saved-original-image')), findsNothing);
@@ -371,7 +389,7 @@ void main() {
 
     await swipe(tester, -280);
     expect(find.text('2 / 2'), findsOneWidget);
-    expect(find.text('待下载'), findsOneWidget);
+    expect(find.byTooltip('下载当前格式'), findsOneWidget);
     gate.complete(
       PreviewImportResult(
         completed: {'a': savedA.path},
@@ -382,7 +400,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('saved-original-image')), findsNothing);
     expect(find.bySemanticsLabel('B.JPG 缩略图'), findsOneWidget);
-    expect(find.text('待下载'), findsOneWidget);
+    expect(find.byTooltip('下载当前格式'), findsOneWidget);
 
     await swipe(tester, 280);
     expect(find.text('1 / 2'), findsOneWidget);

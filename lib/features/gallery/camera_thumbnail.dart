@@ -11,6 +11,9 @@ class CameraThumbnail extends StatelessWidget {
     required this.repository,
     this.compact = false,
     this.darkBackground = false,
+    this.fit = BoxFit.contain,
+    this.excludeFromSemantics = false,
+    this.allowRetry = true,
     this.onVisibleFrame,
     super.key,
   });
@@ -19,6 +22,9 @@ class CameraThumbnail extends StatelessWidget {
   final ThumbnailRepository repository;
   final bool compact;
   final bool darkBackground;
+  final BoxFit fit;
+  final bool excludeFromSemantics;
+  final bool allowRetry;
   final ValueChanged<CameraFile>? onVisibleFrame;
 
   @override
@@ -43,7 +49,7 @@ class CameraThumbnail extends StatelessWidget {
                   height: CameraAdapter.maxThumbnailEdge,
                   policy: ResizeImagePolicy.fit,
                 ),
-                fit: BoxFit.contain,
+                fit: fit,
                 gaplessPlayback: false,
                 frameBuilder: (context, child, frame, synchronous) {
                   if (frame != null && onVisibleFrame != null) {
@@ -57,11 +63,12 @@ class CameraThumbnail extends StatelessWidget {
                   return child;
                 },
                 semanticLabel: '${file.name} 缩略图',
+                excludeFromSemantics: excludeFromSemantics,
                 errorBuilder: (_, _, _) =>
-                    _placeholder(retry: true, color: placeholderColor),
+                    _placeholder(retry: allowRetry, color: placeholderColor),
               )
             : _placeholder(
-                retry: state.status == ThumbnailStatus.error,
+                retry: allowRetry && state.status == ThumbnailStatus.error,
                 color: placeholderColor,
               ),
       );

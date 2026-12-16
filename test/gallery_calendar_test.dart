@@ -1,6 +1,7 @@
 import 'package:camport/data/local/gallery_preferences.dart';
 import 'package:camport/domain/models/camera_file.dart';
 import 'package:camport/domain/models/camera_page.dart';
+import 'package:camport/features/gallery/format_filter_row.dart';
 import 'package:camport/features/gallery/gallery_screen.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -188,7 +189,7 @@ void main() {
     expect(find.text('2024年2月'), findsOneWidget);
     await tester.tap(find.text('查看 1 月 1 日 · 共 2 个文件'));
     await tester.pumpAndSettle();
-    expect(find.text('1 项 · 2 个文件'), findsOneWidget);
+    expect(find.textContaining('1 项 · 2 个文件 ·'), findsOneWidget);
   });
 
   testWidgets('format filter narrows calendar counts', (tester) async {
@@ -199,7 +200,8 @@ void main() {
     ];
     await openGallery(tester, adapter: ListingAdapter(files));
     await openFilters(tester);
-    await tester.tap(find.text('RAW'));
+    final formats = find.byType(GalleryDisplaySheet);
+    await tester.tap(find.descendant(of: formats, matching: find.text('RAW')));
     await tester.tap(find.byTooltip('关闭筛选'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('全部日期'));
@@ -262,7 +264,7 @@ void main() {
     await tester.tap(find.text('查看 全部日期 · 共 2 个文件'));
     await tester.pumpAndSettle();
     expect(find.text('全部日期'), findsOneWidget);
-    expect(find.text('2 项 · 2 个文件'), findsOneWidget);
+    expect(find.textContaining('2 项 · 2 个文件 ·'), findsOneWidget);
   });
 
   testWidgets('large text keeps the sixth week and confirmation reachable', (

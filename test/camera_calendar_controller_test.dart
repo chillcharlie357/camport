@@ -16,6 +16,37 @@ Future<void> settle() async {
 
 void main() {
   test(
+    'offline calendar reads only its saved snapshot without camera I/O',
+    () async {
+      final store = MemoryMetadataStore(
+        CameraMetadataSnapshot(
+          cameraId: 'camera-1',
+          files: [calendarPhoto('one', DateTime.utc(2026, 11, 12))],
+          savedAt: DateTime.utc(2026, 11, 13),
+          sourceSignature: 'card-1',
+        ),
+      );
+      final adapter = FakeCalendarAdapter()
+        ..metadataSignature = null
+        ..metadataSession = null;
+      final controller = CameraCalendarController(
+        adapter: adapter,
+        cameraId: 'camera-1',
+        store: store,
+        cachedOnly: true,
+      );
+      addTearDown(controller.dispose);
+      await controller.ready;
+      await controller.refresh(forceFull: true);
+      expect(controller.countsByDay, {'2026-11-12': 1});
+      expect(controller.isStale, isTrue);
+      expect(adapter.refreshes, 0);
+      expect(adapter.originalDownloads, 0);
+      expect(store.writes, isEmpty);
+    },
+  );
+
+  test(
     'cached counts render before the background refresh completes',
     () async {
       final first = calendarPhoto('first', DateTime.utc(2026, 5, 1));
