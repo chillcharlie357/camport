@@ -155,7 +155,8 @@ Future<void> _pumpUntil(
   bool Function() ready, {
   required String reason,
 }) async {
-  for (var attempt = 0; attempt < 300 && !ready(); attempt++) {
+  final elapsed = Stopwatch()..start();
+  while (!ready() && elapsed.elapsed < const Duration(seconds: 10)) {
     await tester.runAsync(
       () => Future<void>.delayed(const Duration(milliseconds: 5)),
     );
