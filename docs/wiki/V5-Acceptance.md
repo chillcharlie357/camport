@@ -86,6 +86,35 @@ Android 原生单测：
 
 ## GitHub Actions 与发布
 
+### Android v0.1.13 · Wi-Fi 路由修复与 V5 收尾
+
+2026-12-17，[Release #15](https://github.com/chillcharlie357/camport/actions/runs/50006676336)
+从 `1a39c20e8bdbfe6ff2647691f6e75ddb02674d65` 构建并发布
+[android-v0.1.13](https://github.com/chillcharlie357/camport/releases/tag/android-v0.1.13)。
+已确认 `draft=false`、`prerelease=false`，GitHub Latest 从 `android-v0.1.11`
+切换到此版本。`BUILD-INFO.json` 记录版本 `0.1.13`、build number `15`、
+stable 通道与同一 commit；本次 `Check tagged commit` 已包含 Android 原生路由测试。
+
+| 附件 | 大小 | SHA-256 |
+| --- | ---: | --- |
+| `camport-0.1.13-android.apk` | 76,675,801 B | `530486024ea014da4ce22419a4ae2df12898282225202f857a926db98c5474f1` |
+| `camport-0.1.13-arm64-v8a.apk` | 28,423,804 B | `1f6665ecc9c2f63662d4c72a3d0763cbb3923f19a9276af553ff3e9dd9ca1690` |
+| `camport-0.1.13-armeabi-v7a.apk` | 24,391,918 B | `ad7fab424c4ce765576bb6187a4d39a24027eca6f5bea26813a1fe36b0037bac` |
+| `camport-0.1.13-x86_64.apk` | 30,963,319 B | `074705ea25c08c171084cc35cc1da7ee0d44713a3bb374d36e05e788cf4954ad` |
+| `BUILD-INFO.json` | 542 B | `cd17b6a0b4a961c5de5a93afc376a10b56f4d5c7877716f834481557febf3554` |
+| `SHA256SUMS.txt` | 459 B | `e18304d1c073e74f045b7f014861dc1a3124f575b96e600a118cf3445e5a41ba` |
+
+- `android-v0.1.12` 在检查阶段失败，未生成 Release：`android/gradlew` 与
+  wrapper jar 原本被 `.gitignore` 排除，干净检出后不存在。`1a39c20` 将
+  Gradle wrapper 纳入版本控制，并改用 `android-v0.1.13` 重新发布。
+- 重新下载六个附件，核对 `BUILD-INFO.json` 的版本 `0.1.13`、构建号 `15` 和
+  提交。六个附件的本地 SHA-256 均与 `SHA256SUMS.txt`、GitHub 资产摘要一致。
+  `tool/check_release_apk.py --abi-layout` 与
+  `tool/verify_release_apks.py --version 0.1.13 --build-number 15` 验证了四包的
+  ABI、版本、ABI `versionCode` 偏移（`15` / `2015` / `1015` / `4015`）、
+  诊断前缀和项目签名；四包签名证书 SHA-256 均为
+  `a1353154ca70fa3e9ca0acfe7a5f0cb96ef55c31d758bbfd0d06cada178a8938`。
+
 ### Android v0.1.11 · 首页版本号
 
 2026-12-16，[Release #13](https://github.com/chillcharlie357/camport/actions/runs/49818999691)
