@@ -27,12 +27,18 @@ jobs:
         with:
           ref: ${{ inputs.ref || github.sha }}
           persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '17'
       - uses: ./.github/actions/setup-flutter
       - run: dart format --output=none --set-exit-if-changed lib test
       - run: flutter analyze --no-pub
       - run: flutter test --no-pub
       - name: Test release gates and recovery
         run: python3 -m unittest discover -s tool/tests -v
+      - name: Test Android native Wi-Fi routing
+        run: ./android/gradlew -p android :app:testDebugUnitTest --console=plain
 
   packages:
     name: Native build checks

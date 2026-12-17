@@ -20,8 +20,8 @@ Android 12（API 31）起，`WifiManager.isStaConcurrencyForLocalOnlyConnections
 
 ## CamPort 的两阶段流程
 
-1. **加入相机 AP**：解析二维码或已保存凭据，校验安全类型（WEP 不支持自动加入），通过 `WifiNetworkSpecifier` 请求加入；校验收到的网络 transport 为 Wi-Fi、SSID 匹配、具备 IPv4 链路；45 秒内未完成则超时失败，保留可重试原因。
-2. **进程绑定**：确认目标是相机网络（预期 SSID/host、Sony 网关 `192.168.122.1` 或 `DIRECT-` 前缀，且不绑定已联网的未知 Wi-Fi）后，调用 `bindProcessToNetwork` 把 CamPort 进程绑定到该 `Network`，并保留 `previousBinding` 以便释放时恢复。
+1. **加入相机 AP**。用二维码或凭证库中的完整 SSID 发起 `WifiNetworkSpecifier.setSsid` 请求。仅处理本次请求、同一代次和同一候选网络的回调，要求 Wi-Fi 和 IPv4。SSID 可读时必须完全一致。SSID 不可读时，只接受同时缺少 `INTERNET` 和 `VALIDATED` 能力的本地网络。隐藏标志只影响如何请求热点，不放松已选网络的 SSID 检查。保留 WEP 限制与 45 秒超时。
+2. **进程绑定与身份复核**。调用 `bindProcessToNetwork` 并保留 `previousBinding`。后续准备网络时，只有同一已选 `Network` 的 SSID 不可读才可沿用请求名称。可读但不同的名称、预期主机不可达仍会被拒绝。枚举其他 Wi-Fi 时不借用本次请求。没有可用请求名称的 `prepare` 分支仍只在 `expectedHidden=true`、预期主机可达且网络未通过 `VALIDATED` 时接受不可读 SSID；它不放宽加入请求。已保存相机仍要通过发现匹配和 PTP 握手身份复核。
 
 绑定后的路由状态通过 `ConnectivityManager` 的活动网络能力近似判断。`description()` 先取除相机网络之外、同时具备 `INTERNET` 与 `VALIDATED` 的网络作为 `alternates`：`internetAvailable = alternates.isNotEmpty()`；若其中存在已验证的 Wi-Fi，或绑定前记录的原 Wi-Fi 仍在 `allNetworks` 中，则 `originalWifiRetained=true`。`CameraRoutePolicy.internetMode` 按以下顺序报告：没有已验证网络 → `fallback`（`fallback=true`），界面提示“正在使用相机网络，暂时无法上网”；存在其他已验证 Wi-Fi → `parallel`；仅蜂窝已验证 → `cellular`；其他已验证网络 → `other`。`localOnlyConcurrency` 来自 Android 12+ 的 `WifiManager.isStaConcurrencyForLocalOnlyConnectionsSupported`。该判断依赖系统对活动网络的报告，**必须真机核对**（尤其是单射频设备与厂商省电/双通道加速实现）。CamPort 不另建“旧连接分支”：无法并行时仍走同一 `WifiNetworkSpecifier` + 进程绑定流程，只如实报告并提示。
 
@@ -32,6 +32,17 @@ Android 12（API 31）起，`WifiManager.isStaConcurrencyForLocalOnlyConnections
 - 释放时注销回调、释放 `MulticastLock` 并恢复 `previousBinding`；系统随后按自身策略恢复原 Wi-Fi（真机核对）。
 - 网络丢失（`onLost`）时立即解绑并恢复原绑定，再通知 Dart 层进入离线或自动重连；释放、失败和重连均带代次令牌，保证幂等且迟到回调不污染新路由。
 - 路由持有的 `MulticastLock` 仅用于 SSDP 发现，随路由一并释放。
+
+## 2026-12-17 SSID 误判与修复
+
+小米 `25079RPDCC`（Android 17）与 ZV-E10 `2.02` 实测，系统能关联指定热点，
+但 `transportSsid(caps)` 未取得名称。原版 `evaluateJoin()` 将非隐藏网络上缺失
+的 SSID 与可读但不同的 SSID 都判为不匹配。Android 12 起，
+[`NetworkCallback`](https://developer.android.com/reference/android/net/ConnectivityManager.NetworkCallback#FLAG_INCLUDE_LOCATION_INFO)
+默认会隐藏位置敏感信息。修复沿用现有权限，按本次精确请求和本地网络能力判断，
+不依赖 `DIRECT-` 前缀或固定网关。修复版 Debug 已正常进入相机日历。
+该设备报告不支持本地 Wi-Fi 并发，连接期间系统没有默认网络。
+详见 [V5 验收](../wiki/V5-Acceptance.md)。
 
 ## 真机验收要点
 

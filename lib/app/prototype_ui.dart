@@ -3,6 +3,15 @@ import 'package:flutter/material.dart';
 import 'app_theme.dart';
 import 'prototype_widgets.dart';
 
+String semanticsIdPart(String value) =>
+    value.replaceAll(RegExp(r'[^A-Za-z0-9._-]+'), '-');
+
+Widget _semanticTarget(String? identifier, Widget child) {
+  final value = identifier?.trim();
+  if (value == null || value.isEmpty) return child;
+  return Semantics(identifier: value, container: true, child: child);
+}
+
 class PrototypeHeader extends StatelessWidget {
   const PrototypeHeader({
     required this.title,
@@ -28,6 +37,7 @@ class PrototypeHeader extends StatelessWidget {
           if (!padTitle) ...[
             PrototypeIconButton(
               icon: 'back',
+              semanticIdentifier: 'navigate-back',
               semanticLabel: MaterialLocalizations.of(context)
                   .backButtonTooltip,
               onPressed: () => Navigator.maybePop(context),
@@ -59,35 +69,40 @@ class PrototypeIconButton extends StatelessWidget {
     required this.icon,
     required this.onPressed,
     required this.semanticLabel,
+    this.semanticIdentifier,
     this.width = 44,
     super.key,
   });
   final String icon;
   final VoidCallback onPressed;
   final String semanticLabel;
+  final String? semanticIdentifier;
   final double width;
 
   @override
-  Widget build(BuildContext context) => SizedBox(
-    width: width,
-    height: 44,
-    child: IconButton(
-      tooltip: semanticLabel,
-      padding: EdgeInsets.zero,
-      constraints: BoxConstraints.tightFor(width: width, height: 44),
-      style: IconButton.styleFrom(
-        foregroundColor: context.prototype.foreground,
-        minimumSize: Size(width, 44),
-        maximumSize: Size(width, 44),
-        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-      ),
-      onPressed: onPressed,
-      icon: PrototypeIcon(
-        icon,
-        color: context.prototype.foreground,
-        size: MediaQuery.orientationOf(context) == Orientation.landscape
-            ? 20
-            : 23,
+  Widget build(BuildContext context) => _semanticTarget(
+    semanticIdentifier,
+    SizedBox(
+      width: width,
+      height: 44,
+      child: IconButton(
+        tooltip: semanticLabel,
+        padding: EdgeInsets.zero,
+        constraints: BoxConstraints.tightFor(width: width, height: 44),
+        style: IconButton.styleFrom(
+          foregroundColor: context.prototype.foreground,
+          minimumSize: Size(width, 44),
+          maximumSize: Size(width, 44),
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        ),
+        onPressed: onPressed,
+        icon: PrototypeIcon(
+          icon,
+          color: context.prototype.foreground,
+          size: MediaQuery.orientationOf(context) == Orientation.landscape
+              ? 20
+              : 23,
+        ),
       ),
     ),
   );
@@ -107,12 +122,14 @@ class PrototypeButton extends StatelessWidget {
     required this.onPressed,
     this.icon,
     this.kind = PrototypeButtonKind.primary,
+    this.semanticIdentifier,
     super.key,
   });
   final String label;
   final VoidCallback? onPressed;
   final String? icon;
   final PrototypeButtonKind kind;
+  final String? semanticIdentifier;
 
   @override
   Widget build(BuildContext context) {
@@ -126,39 +143,42 @@ class PrototypeButton extends StatelessWidget {
       PrototypeButtonKind.secondary => palette.accent,
       _ => palette.danger,
     };
-    return SizedBox(
-      width: double.infinity,
-      child: TextButton(
-        onPressed: onPressed,
-        style: TextButton.styleFrom(
-          foregroundColor: foreground,
-          backgroundColor: link
-              ? Colors.transparent
-              : kind == PrototypeButtonKind.primary
-              ? palette.primaryButton
-              : palette.subtle,
-          minimumSize: const Size(44, 46),
-          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-          padding: EdgeInsets.zero,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(12),
+    return _semanticTarget(
+      semanticIdentifier,
+      SizedBox(
+        width: double.infinity,
+        child: TextButton(
+          onPressed: onPressed,
+          style: TextButton.styleFrom(
+            foregroundColor: foreground,
+            backgroundColor: link
+                ? Colors.transparent
+                : kind == PrototypeButtonKind.primary
+                ? palette.primaryButton
+                : palette.subtle,
+            minimumSize: const Size(44, 46),
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            padding: EdgeInsets.zero,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(12),
+            ),
+            textStyle: AppTypography.style(
+              fontSize: link ? 14 : 15,
+              fontWeight: 550,
+              color: foreground,
+              letterSpacing: 0,
+            ),
           ),
-          textStyle: AppTypography.style(
-            fontSize: link ? 14 : 15,
-            fontWeight: 550,
-            color: foreground,
-            letterSpacing: 0,
-          ),
-        ),
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            if (icon != null) ...[
-              PrototypeIcon(icon!, color: foreground),
-              const SizedBox(width: 8),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              if (icon != null) ...[
+                PrototypeIcon(icon!, color: foreground),
+                const SizedBox(width: 8),
+              ],
+              Flexible(child: Text(label, textAlign: TextAlign.center)),
             ],
-            Flexible(child: Text(label, textAlign: TextAlign.center)),
-          ],
+          ),
         ),
       ),
     );
@@ -172,6 +192,7 @@ class PrototypeRow extends StatelessWidget {
     required this.icon,
     required this.onTap,
     this.bottomBorder = true,
+    this.semanticIdentifier,
     super.key,
   });
   final String title;
@@ -179,63 +200,67 @@ class PrototypeRow extends StatelessWidget {
   final String icon;
   final VoidCallback onTap;
   final bool bottomBorder;
+  final String? semanticIdentifier;
 
   @override
   Widget build(BuildContext context) {
     final palette = context.prototype;
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        onTap: onTap,
-        child: Container(
-          constraints: const BoxConstraints(minHeight: 61),
-          padding: const EdgeInsets.symmetric(vertical: 10),
-          decoration: BoxDecoration(
-            border: bottomBorder
-                ? Border(bottom: BorderSide(color: palette.line))
-                : null,
-          ),
-          child: Row(
-            children: [
-              PrototypeIcon(icon, color: palette.accent),
-              const SizedBox(width: 11),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      title,
-                      style: AppTypography.style(
-                        fontSize: 15,
-                        fontWeight: 550,
-                        color: palette.foreground,
+    return _semanticTarget(
+      semanticIdentifier,
+      Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: onTap,
+          child: Container(
+            constraints: const BoxConstraints(minHeight: 61),
+            padding: const EdgeInsets.symmetric(vertical: 10),
+            decoration: BoxDecoration(
+              border: bottomBorder
+                  ? Border(bottom: BorderSide(color: palette.line))
+                  : null,
+            ),
+            child: Row(
+              children: [
+                PrototypeIcon(icon, color: palette.accent),
+                const SizedBox(width: 11),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        title,
+                        style: AppTypography.style(
+                          fontSize: 15,
+                          fontWeight: 550,
+                          color: palette.foreground,
+                        ),
                       ),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      subtitle,
-                      style: AppTypography.style(
-                        fontSize: 12,
-                        height: 1.55,
-                        fontWeight: 400,
-                        color: palette.dim,
+                      const SizedBox(height: 4),
+                      Text(
+                        subtitle,
+                        style: AppTypography.style(
+                          fontSize: 12,
+                          height: 1.55,
+                          fontWeight: 400,
+                          color: palette.dim,
+                        ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
-              ),
-              const SizedBox(width: 11),
-              RotatedBox(
-                quarterTurns: 2,
-                child: PrototypeIcon(
-                  'back',
-                  width: 17,
-                  height: 23,
-                  color: palette.accent,
+                const SizedBox(width: 11),
+                RotatedBox(
+                  quarterTurns: 2,
+                  child: PrototypeIcon(
+                    'back',
+                    width: 17,
+                    height: 23,
+                    color: palette.accent,
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
@@ -359,6 +384,7 @@ class PrototypeSheetTitle extends StatelessWidget {
         ),
         PrototypeIconButton(
           icon: 'close',
+          semanticIdentifier: 'close-sheet',
           onPressed: onClose,
           semanticLabel: '关闭',
         ),

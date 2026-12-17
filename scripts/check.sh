@@ -21,8 +21,9 @@ run_check() {
     printf 'PASS  %s  ' "$name"
     tail -n "+$((start + 1))" "$log" | awk '
       /^Ran [0-9]+ tests? / {tests=$0}
+      /^BUILD SUCCESSFUL/ {build=$0}
       NF {last=$0}
-      END {print (tests ? tests : last)}
+      END {print (tests ? tests : (build ? build : last))}
     '
   else
     status=$?
@@ -43,3 +44,4 @@ run_check Format tool/flutterw --dart format --output=none --set-exit-if-changed
 run_check Analyze tool/flutterw --no-version-check analyze --no-pub
 run_check Flutter tool/flutterw --no-version-check test --no-pub --reporter expanded
 run_check Python python3 -m unittest discover -s tool/tests -v
+run_check Android ./android/gradlew -p android :app:testDebugUnitTest --offline --console=plain

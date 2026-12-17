@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../../app/app_runtime.dart';
+import '../../app/prototype_ui.dart';
 import '../../data/sony/sony_discovery.dart';
 import '../../data/sony/sony_qr.dart';
 import '../../domain/models/camera_profile.dart';
@@ -837,22 +838,30 @@ class _ScanSection extends StatelessWidget {
         const SizedBox(height: 6),
         Text('扫描相机屏幕上的二维码', style: Theme.of(context).textTheme.bodyMedium),
         const SizedBox(height: 20),
-        SizedBox(
-          width: double.infinity,
-          height: 52,
-          child: FilledButton.icon(
-            key: const Key('scan-connect'),
-            onPressed: submitting ? null : onScan,
-            icon: const Icon(Icons.qr_code_scanner, size: 20),
-            label: const Text('扫描相机二维码'),
+        Semantics(
+          identifier: 'scan-connect',
+          container: true,
+          child: SizedBox(
+            width: double.infinity,
+            height: 52,
+            child: FilledButton.icon(
+              key: const Key('scan-connect'),
+              onPressed: submitting ? null : onScan,
+              icon: const Icon(Icons.qr_code_scanner, size: 20),
+              label: const Text('扫描相机二维码'),
+            ),
           ),
         ),
         const SizedBox(height: 10),
-        SizedBox(
-          width: double.infinity,
-          child: TextButton(
-            onPressed: submitting ? null : onSearch,
-            child: const Text('已经连接相机 Wi-Fi？  搜索相机'),
+        Semantics(
+          identifier: 'search-camera',
+          container: true,
+          child: SizedBox(
+            width: double.infinity,
+            child: TextButton(
+              onPressed: submitting ? null : onSearch,
+              child: const Text('已经连接相机 Wi-Fi？  搜索相机'),
+            ),
           ),
         ),
       ],
@@ -945,12 +954,16 @@ class _AutoReconnectCard extends StatelessWidget {
               ),
             ],
             const SizedBox(height: 16),
-            SizedBox(
-              width: double.infinity,
-              height: 48,
-              child: FilledButton(
-                onPressed: inFlight ? null : onRetry,
-                child: const Text('立即重试'),
+            Semantics(
+              identifier: 'auto-reconnect-retry',
+              container: true,
+              child: SizedBox(
+                width: double.infinity,
+                height: 48,
+                child: FilledButton(
+                  onPressed: inFlight ? null : onRetry,
+                  child: const Text('立即重试'),
+                ),
               ),
             ),
             const SizedBox(height: 8),
@@ -958,8 +971,22 @@ class _AutoReconnectCard extends StatelessWidget {
               spacing: 8,
               runSpacing: 8,
               children: [
-                OutlinedButton(onPressed: onCancel, child: const Text('停止重连')),
-                OutlinedButton(onPressed: onScan, child: const Text('重新扫码')),
+                Semantics(
+                  identifier: 'auto-reconnect-stop',
+                  container: true,
+                  child: OutlinedButton(
+                    onPressed: onCancel,
+                    child: const Text('停止重连'),
+                  ),
+                ),
+                Semantics(
+                  identifier: 'auto-reconnect-scan',
+                  container: true,
+                  child: OutlinedButton(
+                    onPressed: onScan,
+                    child: const Text('重新扫码'),
+                  ),
+                ),
               ],
             ),
           ],
@@ -1049,7 +1076,14 @@ class _ConnectionProgressCard extends StatelessWidget {
               ),
             Align(
               alignment: Alignment.centerRight,
-              child: TextButton(onPressed: onCancel, child: const Text('取消连接')),
+              child: Semantics(
+                identifier: 'cancel-connection',
+                container: true,
+                child: TextButton(
+                  onPressed: onCancel,
+                  child: const Text('取消连接'),
+                ),
+              ),
             ),
           ],
         ),
@@ -1186,12 +1220,16 @@ class _ConnectionFailureCard extends StatelessWidget {
               Text(message!, style: Theme.of(context).textTheme.bodySmall),
             ],
             const SizedBox(height: 18),
-            SizedBox(
-              width: double.infinity,
-              height: 50,
-              child: FilledButton(
-                onPressed: submitting ? null : onRetry,
-                child: Text(submitting ? '正在连接…' : primaryLabel),
+            Semantics(
+              identifier: 'connection-retry',
+              container: true,
+              child: SizedBox(
+                width: double.infinity,
+                height: 50,
+                child: FilledButton(
+                  onPressed: submitting ? null : onRetry,
+                  child: Text(submitting ? '正在连接…' : primaryLabel),
+                ),
               ),
             ),
             const SizedBox(height: 8),
@@ -1200,17 +1238,29 @@ class _ConnectionFailureCard extends StatelessWidget {
               runSpacing: 8,
               children: [
                 if (primaryLabel != '重新扫码')
-                  OutlinedButton(
-                    onPressed: submitting ? null : onScan,
-                    child: const Text('重新扫码'),
+                  Semantics(
+                    identifier: 'connection-rescan',
+                    container: true,
+                    child: OutlinedButton(
+                      onPressed: submitting ? null : onScan,
+                      child: const Text('重新扫码'),
+                    ),
                   ),
-                OutlinedButton(
-                  onPressed: submitting ? null : onManual,
-                  child: const Text('手动输入地址'),
+                Semantics(
+                  identifier: 'connection-manual',
+                  container: true,
+                  child: OutlinedButton(
+                    onPressed: submitting ? null : onManual,
+                    child: const Text('手动输入地址'),
+                  ),
                 ),
-                OutlinedButton(
-                  onPressed: onOpenWifiSettings,
-                  child: const Text('Wi-Fi 设置'),
+                Semantics(
+                  identifier: 'connection-wifi-settings',
+                  container: true,
+                  child: OutlinedButton(
+                    onPressed: onOpenWifiSettings,
+                    child: const Text('Wi-Fi 设置'),
+                  ),
                 ),
               ],
             ),
@@ -1265,9 +1315,13 @@ class _StatusCard extends StatelessWidget {
                     child: CircularProgressIndicator(strokeWidth: 2),
                   ),
                   const SizedBox(width: 8),
-                  TextButton(
-                    onPressed: onCancelConnection,
-                    child: const Text('取消连接'),
+                  Semantics(
+                    identifier: 'cancel-connection',
+                    container: true,
+                    child: TextButton(
+                      onPressed: onCancelConnection,
+                      child: const Text('取消连接'),
+                    ),
                   ),
                 ],
               ],
@@ -1285,17 +1339,29 @@ class _StatusCard extends StatelessWidget {
                 spacing: 8,
                 runSpacing: 8,
                 children: [
-                  FilledButton(
-                    onPressed: onOpenGallery,
-                    child: const Text('浏览图库'),
+                  Semantics(
+                    identifier: 'open-gallery',
+                    container: true,
+                    child: FilledButton(
+                      onPressed: onOpenGallery,
+                      child: const Text('浏览图库'),
+                    ),
                   ),
-                  OutlinedButton(
-                    onPressed: onOpenQueue,
-                    child: const Text('导入队列'),
+                  Semantics(
+                    identifier: 'open-import-queue',
+                    container: true,
+                    child: OutlinedButton(
+                      onPressed: onOpenQueue,
+                      child: const Text('导入队列'),
+                    ),
                   ),
-                  TextButton(
-                    onPressed: onDisconnect,
-                    child: const Text('断开连接'),
+                  Semantics(
+                    identifier: 'disconnect-camera',
+                    container: true,
+                    child: TextButton(
+                      onPressed: onDisconnect,
+                      child: const Text('断开连接'),
+                    ),
                   ),
                 ],
               ),
@@ -1350,31 +1416,39 @@ class _DiscoverySection extends StatelessWidget {
         const SizedBox(height: 6),
         Text('附近发现多台相机', style: Theme.of(context).textTheme.bodyMedium),
         const SizedBox(height: 12),
-        SizedBox(
-          width: double.infinity,
-          height: 48,
-          child: TextButton.icon(
-            onPressed: submitting || runtime.discovering || runtime.connecting
-                ? null
-                : onSearch,
-            icon: const Icon(Icons.refresh, size: 18),
-            label: Text(runtime.discovering ? '正在搜索…' : '重新搜索'),
+        Semantics(
+          identifier: 'discovery-rescan',
+          container: true,
+          child: SizedBox(
+            width: double.infinity,
+            height: 48,
+            child: TextButton.icon(
+              onPressed: submitting || runtime.discovering || runtime.connecting
+                  ? null
+                  : onSearch,
+              icon: const Icon(Icons.refresh, size: 18),
+              label: Text(runtime.discovering ? '正在搜索…' : '重新搜索'),
+            ),
           ),
         ),
         if (runtime.endpoints.isNotEmpty) ...[
           const SizedBox(height: 8),
           for (final endpoint in runtime.endpoints)
-            ListTile(
-              contentPadding: const EdgeInsets.symmetric(horizontal: 8),
-              leading: const Icon(Icons.wifi),
-              title: Text(endpoint.displayName),
-              subtitle: Text(
-                endpoint.connectionConfiguration['host'] ?? endpoint.id,
+            Semantics(
+              identifier: 'discovered-camera-${semanticsIdPart(endpoint.id)}',
+              container: true,
+              child: ListTile(
+                contentPadding: const EdgeInsets.symmetric(horizontal: 8),
+                leading: const Icon(Icons.wifi),
+                title: Text(endpoint.displayName),
+                subtitle: Text(
+                  endpoint.connectionConfiguration['host'] ?? endpoint.id,
+                ),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: submitting || runtime.connecting
+                    ? null
+                    : () => onConnect(endpoint),
               ),
-              trailing: const Icon(Icons.chevron_right),
-              onTap: submitting || runtime.connecting
-                  ? null
-                  : () => onConnect(endpoint),
             ),
         ],
       ],
@@ -1412,17 +1486,28 @@ class _SavedCamerasSection extends StatelessWidget {
             ),
             const SizedBox(height: 4),
             for (final saved in profiles)
-              ListTile(
-                contentPadding: const EdgeInsets.symmetric(horizontal: 8),
-                leading: const Icon(Icons.photo_camera_outlined),
-                title: Text(saved.displayName),
-                subtitle: Text(saved.connectionConfiguration['host'] ?? '地址未知'),
-                trailing: IconButton(
-                  tooltip: '忘记 ${saved.displayName}',
-                  onPressed: busy ? null : () => onForget(saved),
-                  icon: const Icon(Icons.delete_outline),
+              Semantics(
+                identifier: 'saved-camera-${semanticsIdPart(saved.id)}',
+                container: true,
+                child: ListTile(
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 8),
+                  leading: const Icon(Icons.photo_camera_outlined),
+                  title: Text(saved.displayName),
+                  subtitle: Text(
+                    saved.connectionConfiguration['host'] ?? '地址未知',
+                  ),
+                  trailing: Semantics(
+                    identifier:
+                        'forget-saved-camera-${semanticsIdPart(saved.id)}',
+                    container: true,
+                    child: IconButton(
+                      tooltip: '忘记 ${saved.displayName}',
+                      onPressed: busy ? null : () => onForget(saved),
+                      icon: const Icon(Icons.delete_outline),
+                    ),
+                  ),
+                  onTap: busy ? null : () => onConnect(saved),
                 ),
-                onTap: busy ? null : () => onConnect(saved),
               ),
           ],
         ),
@@ -1487,23 +1572,31 @@ class _ManualSection extends StatelessWidget {
           decoration: InputDecoration(labelText: '端口', errorText: portError),
         ),
         const SizedBox(height: 10),
-        SizedBox(
-          width: double.infinity,
-          height: 52,
-          child: FilledButton(
-            key: const Key('manual-connect'),
-            onPressed: submitting ? null : onSubmit,
-            child: Text(submitting ? '正在连接…' : '连接相机'),
+        Semantics(
+          identifier: 'manual-connect',
+          container: true,
+          child: SizedBox(
+            width: double.infinity,
+            height: 52,
+            child: FilledButton(
+              key: const Key('manual-connect'),
+              onPressed: submitting ? null : onSubmit,
+              child: Text(submitting ? '正在连接…' : '连接相机'),
+            ),
           ),
         ),
         const SizedBox(height: 8),
-        SizedBox(
-          width: double.infinity,
-          height: 52,
-          child: OutlinedButton.icon(
-            onPressed: onOpenWifiSettings,
-            icon: const Icon(Icons.settings, size: 19),
-            label: const Text('打开 Wi-Fi 设置'),
+        Semantics(
+          identifier: 'open-wifi-settings',
+          container: true,
+          child: SizedBox(
+            width: double.infinity,
+            height: 52,
+            child: OutlinedButton.icon(
+              onPressed: onOpenWifiSettings,
+              icon: const Icon(Icons.settings, size: 19),
+              label: const Text('打开 Wi-Fi 设置'),
+            ),
           ),
         ),
       ],

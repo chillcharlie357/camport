@@ -7,7 +7,7 @@ V5 的进程级相机路由、休眠自动重连、有界存储、`.part` 清理
 
 | 平台 | 状态 | 说明 |
 | --- | --- | --- |
-| Android | 首版唯一发布目标 | 连接、日历、分页元信息、图库、缩略图、方向与压缩预览已在第一代 ZV-E10 + Android 真机核对；v4 首页视觉与主题/横竖屏已于 2026-12-16 在 Android 17 平板核对，V4 连接相机后的其余交互、日历离线同步与拍摄详情仅完成自动化验证；v5 网络路由、休眠重连、有界存储、`.part` 清理与四 APK 发布完成自动化与本地构建校验，真机验收待完成；完整导入/后台矩阵待验收 |
+| Android | 首版唯一发布目标 | 连接、日历、分页元信息、图库、缩略图、方向与压缩预览已在第一代 ZV-E10 + Android 真机核对；v4 首页视觉与主题/横竖屏已于 2026-12-16 在 Android 17 平板核对，V4 连接相机后的其余交互、日历离线同步与拍摄详情仅完成自动化验证；v5 网络路由、休眠重连、有界存储、`.part` 清理与四 APK 发布完成自动化与本地构建校验，并已有部分真机记录，完整矩阵见 [V5 验收](V5-Acceptance.md) |
 | iOS | 仅工程编译检查 | 不发布 Release 附件；本地网络权限与后台传输未在物理设备验证 |
 | macOS / Windows | 不支持 | 不再纳入构建、测试或发布流水线 |
 
@@ -22,14 +22,15 @@ V5 的进程级相机路由、休眠自动重连、有界存储、`.part` 清理
 ## 扫码连接
 
 - 解析 Sony `W1:` 与标准 `WIFI:` 二维码，得到 SSID 与密码。
-- 平台桥接：Android 用 `WifiNetworkSpecifier` 自动加入相机 Wi-Fi，再用
-  `ConnectivityManager.bindProcessToNetwork` 只绑定 CamPort 进程并在释放时恢复
-  原绑定；WEP 会提示改从系统设置手动连接；iOS 仅保留编译检查，未接入自动加入。
-- v5 路由报告：`routeMode`（`parallel` / `cellular` / `other` / `fallback`）、
-  `originalWifiRetained`、`internetAvailable`、`localOnlyConcurrency` 与
-  `fallback` 基于系统活动网络能力近似判断；无法并行时界面明确提示“正在使用
-  相机网络，暂时无法上网”。这些字段与提示的真机行为尚待验收。
-- 状态：代码完成并有单元测试；真机已确认扫码与已保存相机都能进入 PTP/IP 内容传输，完整 30 次连接矩阵、密码变化和后台恢复仍在验收。
+- 平台桥接：Android 用 `WifiNetworkSpecifier` 自动加入相机 Wi-Fi，并以进程级
+  路由约束网络；WEP 会提示改从系统设置手动连接；iOS 仅保留编译检查，未接入
+  自动加入。路由规则与字段以
+  [Android 相机 Wi-Fi 进程级路由调研](../research/android-wifi-routing.md) 和
+  [`log-schema.json`](../observability/log-schema.json) 为准。
+- 状态：代码完成并有单元测试；真机已确认扫码、已保存相机进入 PTP/IP、亮屏
+  Home 后台传输及传输结束恢复原 Wi-Fi；小米深睡会冻结传输进程。完整 30 次
+  连接矩阵、密码变化、双 Wi-Fi 并行和其他厂商 ROM 仍在验收，详见
+  [V5 验收](V5-Acceptance.md)。
 
 ## 验证边界
 
@@ -58,18 +59,24 @@ V5 的进程级相机路由、休眠自动重连、有界存储、`.part` 清理
 - 未完成：取消/重试/重扫、连接、忘记与重连等相机相关流程尚未在第一代
   ZV-E10 + Android 真机上做人工验收；不把模拟相机与界面测试视为真机通过。
 
-## v5 相机网络、休眠重连、存储与分包发布（自动化验证）
+## v5 相机网络、休眠重连、存储与分包发布
+
+2026-12-17，小米 Android 17 平板与第一代 ZV-E10 的原版 V5 Debug 在关联后误报
+网络不匹配。修复版 Debug 已完成已保存相机连接、退后台释放与回前台重连。
+手动断线后的定时重试仅在对照包验证，详见 [V5 验收](V5-Acceptance.md)。
 
 2026-12-16 完成 V5（#73）的自动化与本地构建校验。以下均为 Flutter、模拟相机、
 临时目录与 Python 发布脚本验证，**没有新增第一代 ZV-E10 + Android 的真机验收
 记录**：
 
+`scripts/check.sh` 现已同时运行 Flutter、Android 原生单测（`:app:testDebugUnitTest`）
+与 Python 测试。
+
 - **进程级相机路由**：原生 `CameraRoutePolicy` + `TransferNetwork` 两阶段流程、
   预期 SSID/host/网关校验、拒绝绑定无关 Wi-Fi、45 秒加入超时、WEP 拒绝、
   代次令牌幂等释放、网络丢失解绑、前台页面/准备/后台传输所有权、离开或退后台
-  释放与传输结束释放。不可并行时以 `routeMode=fallback`、
-  `originalWifiRetained=false` 报告并显示“正在使用相机网络，暂时无法上网”；
-  不涉及 USB-C 或 `WifiNetworkSuggestion`。
+  释放与传输结束释放；不可并行时显示离线提示。判定条件见
+  [调研](../research/android-wifi-routing.md)，测试覆盖见 [V5 验收](V5-Acceptance.md)。
 - **相机休眠自动重连**：原生 `networkLost` 与 PTP/IP 会话断开的触发、立即尝试
   一次、可注入 2 分钟间隔、最多再重试 3 次、回前台立即触发不重置计数、仅手动
   重试/新连接/成功重连重置计数、连接代次取消在途与迟到结果、退后台与进入传输
@@ -91,10 +98,7 @@ V5 的进程级相机路由、休眠自动重连、有界存储、`.part` 清理
   偏移、release 诊断日志泄露、单一且一致的签名证书，并钉住项目发布签名
   SHA-256。发布脚本严格校验四个 APK 与 `BUILD-INFO.json`、
   `SHA256SUMS.txt` 的名称集合、非空、大小与 SHA-256 后才公开 Release。
-- **真机待验收项**：双路 Wi-Fi 并行/单射频回退、原 Wi-Fi 实际是否保持、
-  释放后原 Wi-Fi 恢复、系统 `WifiNetworkSpecifier` 授权弹窗与 Activity 生命
-  周期、浏览器等应用联网表现、相机休眠后自动重连成功率与重试计数、真实存储
-  占用与手动清理、真实 MediaStore 发布与升级覆盖安装。详见 [V5 验收](V5-Acceptance.md)。
+- **真机待验收项**：以 [V5 验收](V5-Acceptance.md) 的真机矩阵与当前记录为准。
 
 ## 相机日历与离线同步（自动化验证）
 

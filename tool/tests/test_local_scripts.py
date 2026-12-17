@@ -96,10 +96,24 @@ case "$*" in
     "shell dumpsys package com.example.camport")
         printf 'versionCode=7\nversionName=1.2\nlastUpdateTime=2026-12-14\n' ;;
     "shell dumpsys window") echo 'mCurrentFocus=Window{u0 com.example.camport/.MainActivity}' ;;
+    "shell pidof com.example.camport") echo '4242' ;;
+    "shell dumpsys activity services com.example.camport")
+        echo 'ServiceRecord{abc u0 com.example.camport/.TransferService}'
+        echo '  isForeground=true'
+        echo '  foregroundId=77'
+        echo '  full dump marker' ;;
+    "shell dumpsys power")
+        echo '  mWakefulness=Awake'
+        echo '  mStayOn=true'
+        echo '  Wake Locks: size=1'
+        echo "  PARTIAL_WAKE_LOCK 'camport:transfer'"
+        echo '  full dump marker' ;;
     "logcat -d -v raw"|"logcat -d -v threadtime")
         echo 'CAMPORT_EVENT old'
-        echo 'CAMPORT_EVENT {"v":1,"seq":2,"ts":"2026-12-14T00:00:00Z","event":"network.joined","level":"info","status":"ok"}'
-        echo 'unrelated log' ;;
+        echo '12-14 00:00:00.000  100  100 I flutter : CAMPORT_EVENT {"v":1,"seq":2,"ts":"2026-12-14T00:00:00Z","event":"network.joined","level":"info","status":"ok"}'
+        echo '12-14 00:00:01.000  200  200 I PowerManagerService: greeze wake lock'
+        echo '12-14 00:00:01.500  202  202 I ActivityManager: unrelated log'
+        echo '12-14 00:00:02.000  201  201 I ActivityManager: unrelated system log' ;;
     "logcat -v threadtime")
         echo 'CAMPORT_EVENT {"v":1,"seq":2,"ts":"2026-12-14T00:00:00Z","event":"network.joined","level":"info","status":"ok"}' ;;
     *) exit 91 ;;
@@ -128,6 +142,36 @@ esac
                       "JSON summary:"):
             self.assertIn(value, result.stdout)
         self.assertNotIn("unrelated log", result.stdout)
+
+    def test_device_acceptance_system_context_is_trimmed_and_windowed(self):
+        output = self.work / "logs" / "accept.log"
+        result = self.acceptance(
+            "phone device", "--serial", "phone", "--events", "1",
+            "--output", str(output), "--system-context",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("System context:", result.stdout)
+        context = output.with_suffix(".system.log").read_text()
+        for value in (
+            "4242", "isForeground=true", "foregroundId=77",
+            "mWakefulness=Awake", "mStayOn=true",
+            "PARTIAL_WAKE_LOCK 'camport:transfer'",
+            "PowerManagerService:", "greeze",
+        ):
+            self.assertIn(value, context)
+        for value in (
+            "unrelated log", "unrelated system log", "full dump marker",
+        ):
+            self.assertNotIn(value, context)
+
+    def test_device_acceptance_without_system_context_has_no_sidecar(self):
+        output = self.work / "logs" / "accept.log"
+        result = self.acceptance(
+            "phone device", "--serial", "phone", "--events", "1",
+            "--output", str(output),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(output.with_suffix(".system.log").exists())
 
     def test_device_acceptance_follow_summarizes_captured_log(self):
         output = self.work / "logs" / "follow.log"
@@ -158,7 +202,9 @@ esac
             capture_output=True, text=True, timeout=10,
         )
         self.assertEqual(result.returncode, 0)
-        for value in ("--events", "--follow", "--json", "--output"):
+        for value in (
+            "--events", "--follow", "--json", "--output", "--system-context",
+        ):
             self.assertIn(value, result.stdout)
 
     def test_check_keeps_failure_and_exit_code_without_flooding_console(self):
@@ -186,3 +232,41 @@ echo "Analyze $*"
         log, = (self.work / "output/logs").glob("check-*.log")
         self.assertIn(str(log), result.stderr)
         self.assertIn("verbose detail 100", log.read_text())
+
+    def test_check_runs_and_reports_android_unit_tests(self):
+        for path in ("scripts/dev.sh", "scripts/check.sh", "tool/flutterw"):
+            target = self.work / path
+            target.parent.mkdir(exist_ok=True)
+            shutil.copy2(ROOT / path, target)
+        self.executable("bin/dart", 'echo "Format $*"\n')
+        self.executable("bin/flutter", '''
+if [[ " $* " == *" test "* ]]; then
+    echo "All tests passed!"
+else
+    echo "Analyze $*"
+fi
+''')
+        self.executable(
+            "android/gradlew",
+            'if [[ "$*" == *":app:testDebugUnitTest"* ]]; then\n'
+            '  echo "Android native tests passed"\n'
+            '  exit 0\n'
+            'fi\nexit 92\n',
+        )
+        self.executable(
+            "bin/python3",
+            'printf "Ran 1 test in 0.001s\\n\\nOK\\n"\n',
+        )
+        result = subprocess.run(
+            [self.work / "scripts/check.sh"], cwd=self.work,
+            env=dict(
+                self.env,
+                FLUTTER_ROOT=str(self.work),
+                PATH=f"{self.work / 'bin'}:{os.environ['PATH']}",
+            ),
+            capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("PASS  Android", result.stdout)
+        log, = (self.work / "output/logs").glob("check-*.log")
+        self.assertIn(":app:testDebugUnitTest", log.read_text())

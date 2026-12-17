@@ -22,4 +22,4 @@ Update documentation in the same change as the implementation. Any change to beh
 
 Use the shared Flutter SDK, pub cache, Gradle cache and Android SDK; do not reinstall per worktree. The shared SDK lives at the repository root `.tools/flutter` (override with `FLUTTER_ROOT`) and is gitignored. Source `scripts/dev.sh` (sets `JAVA_HOME` for Gradle, which `tool/flutterw` does not), then run `tool/flutterw --no-version-check <cmd>` for analyze/test/build.
 
-After dependency setup, run `scripts/check.sh` for the four local CI checks. Full logs go to `output/logs/check-*.log`.
+After dependency setup, run `scripts/check.sh` for the local CI checks. Full logs go to `output/logs/check-*.log`.

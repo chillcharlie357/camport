@@ -40,6 +40,27 @@ import '../data/dev_log.dart';
 
 enum CameraConnectionStage { joiningWifi, searching, connecting, ready }
 
+Map<String, Object?> _networkRouteDiagnosticFields(
+  Map<String, Object?> network,
+) {
+  if (network['connected'] != true) return const {};
+  final fields = <String, Object?>{};
+  final routeMode = network['routeMode'];
+  if (const {'fallback', 'parallel', 'other', 'cellular'}.contains(routeMode)) {
+    fields['routeMode'] = routeMode;
+  }
+  for (final key in const [
+    'originalWifiRetained',
+    'internetAvailable',
+    'localOnlyConcurrency',
+    'fallback',
+  ]) {
+    final value = network[key];
+    if (value is bool) fields[key] = value;
+  }
+  return fields;
+}
+
 /// One app/engine owner for sessions and work that outlives gallery routes.
 class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
   AppRuntime({
@@ -830,6 +851,7 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
             'connected': network['connected'] == true,
             if (actualGateway is String)
               'host': DiagnosticRedactor.host(actualGateway),
+            ..._networkRouteDiagnosticFields(network),
           },
         ),
       ),
@@ -1305,6 +1327,7 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
             'connected': result['connected'] == true,
             if (_cameraWifiGateway case final String host)
               'host': DiagnosticRedactor.host(host),
+            ..._networkRouteDiagnosticFields(result),
           },
         ),
       ),

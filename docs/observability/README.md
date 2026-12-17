@@ -80,9 +80,9 @@ CAMPORT_EVENT {"v":1,"seq":12,"ts":"2026-12-13T13:00:00.000Z","level":"info","ev
 
 ### 相机网络与自动重连字段
 
-- `network.joined` / `network.prepared` 记录 `connected` 与脱敏后的 `host`；失败事件带 `reason`（例如 `timeout`、`unavailable`、`network_lost`、`route_mismatch`、`wepUnsupported`、`bind_failed`、`cancelled`）。
-- `network.prepare.failed` 的 `reason` 可为 `timeout`、`disconnected` 等；`network.route_mismatch` 记录 `expected_host` 与 `actual_host`（只保留网段形式）；`network.release.failed` 记录释放失败阶段。
-- 进程路由的 `routeMode`（`parallel` / `cellular` / `other` / `fallback`）、`originalWifiRetained`、`internetAvailable`、`localOnlyConcurrency` 与 `fallback` 是原生返回给 Dart、用于界面提示与运行时状态的值，不写入新的独立事件；自动重连耗尽或终止失败（身份不匹配、凭据缺失、WEP 等）时通过 `connection.failed` 的 `fields.source=auto_reconnect` 与 `fields.retries` 记录已自动重试次数（`stage=auto_reconnect`）。回前台触发的立即重试同样计入 `retries`。
+- 可用字段以 [`log-schema.json`](log-schema.json) 为准；路由取值、所有权与并行/回退规则以 [Android 相机 Wi-Fi 进程级路由调研](../research/android-wifi-routing.md) 为准，本文不复制字段清单。
+- `network.*` 区分加入/准备、释放与不匹配；失败事件带 `reason`。自动重连耗尽或终止失败通过 `connection.failed` 的 `fields.source=auto_reconnect` 与 `fields.retries` 记录；回前台触发的立即重试同样计入 `retries`。路由字段同时用于界面提示，不新增独立路由事件。
+- 2026-12-17 小米平板实测，`network.joined` 的 `status=ok` 仍可能带 `fields.connected=false`。热点不可见和原版 SSID 误判都可能出现该组合。结合系统关联记录和界面错误区分。若 `connected=true` 后紧接 `network.prepare.failed`，检查已选网络的复用。若 `connection.failed` 后存在 `connection.storage_retry`，继续核对最终 `connection.ready`。按进程和 `flutter` 标签分离日志可避免混入 `adbd` 回显。见 [V5 验收](../wiki/V5-Acceptance.md)。
 - 临时文件清理没有新增独立诊断事件；清理结果通过队列 API 返回值和界面状态展示，`import.*` 仍覆盖任务生命周期与重试。
 
 ## 性能分段
@@ -120,7 +120,7 @@ tool/flutterw --no-version-check run \
 一键完成 Android 真机快照、日志采集和摘要：
 
 ```sh
-scripts/device-acceptance.sh --events 50 --json
+scripts/device-acceptance.sh --events 50 --json --system-context
 ```
 
 脚本会调用 `scripts/device-status.sh` 打印设备、CamPort 版本与前台窗口，将最近
@@ -129,7 +129,10 @@ scripts/device-acceptance.sh --events 50 --json
 `tool/summarize_logs.py` 输出摘要。`--events 0` 采集完整当前缓冲区，`--follow`
 持续采集到 Ctrl-C 后再摘要，`--json` 写入同名 JSON 摘要，`--screenshot FILE`
 保存当前屏幕，多台设备同时连接时用 `--serial SERIAL` 或 `ANDROID_SERIAL`
-选择。
+选择，`--system-context` 在主日志旁保存 `${output%.log}.system.log`，只记录
+CamPort PID、前台服务筛选字段、屏幕/电源状态与事件时间窗内的
+`PowerManagerService`/`greeze`/`camport:transfer` 行（最多 200 行），不保存
+完整 `dumpsys` 或完整 logcat。
 
 需要单独查看 Android 设备、CamPort 版本与更新时间、前台窗口和最近的诊断事件：
 
@@ -181,6 +184,7 @@ python3 tool/summarize_logs.py --json output/logs/camport-*.log
 - 主机只保留网段形式，例如 `192.168.*.*`、`10.*.*.*`、`169.254.*.*`。
 - 文件名只允许扩展名；对象身份使用相机提供的 ID 或不可逆哈希。
 - 普通字符串先脱敏，再截断；单条记录最多 16 KiB。
+- `--system-context` 旁路日志只保留匹配的精简系统行，不含密码、令牌或 SSID；分享前仍应检查进程名、包名等系统信息。
 - 诊断默认只在本机输出，不上传远端；是否导出由开发者或用户主动执行。
 
 ## Release 保证

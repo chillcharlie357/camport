@@ -18,7 +18,7 @@
   首页与连接页适配横竖屏，旋转时保留已输入地址/端口与当前连接阶段。
 - 用户主动触发的 SSDP 局域网发现，不扫描任意 TCP 地址。
 - 扫码连接：解析 Sony `W1:` 与标准 `WIFI:` 二维码，得到 SSID 与密码后调用 Android `WifiNetworkSpecifier` 加入相机 Wi-Fi，随后进入发现；WEP 相机网络会明确提示改从系统 Wi-Fi 设置手动连接。iOS 仅保留编译检查，未接入自动加入。
-- 进程级相机路由：加入相机 AP 后用 `ConnectivityManager.bindProcessToNetwork` 只绑定 CamPort 进程，保留 `previousBinding` 以便释放时恢复；不调用常驻系统级的 `WifiNetworkSuggestion`，不修改系统默认网络。前台相机页面、显式准备或前台服务传输任一需要时持有，离开、取消、断开、退后台且无传输、关闭运行时释放，后台传输结束后若不在前台也释放。设备或系统支持两路并行时其他应用继续使用原 Wi-Fi；无法并行时仍走同一流程，以 `routeMode=fallback`、`originalWifiRetained=false` 报告并明确提示“正在使用相机网络，暂时无法上网”，不假装原网络仍可用。相关字段 `routeMode`（`parallel` / `cellular` / `other` / `fallback`）、`originalWifiRetained`、`internetAvailable`、`localOnlyConcurrency` 与 `fallback` 基于 `ConnectivityManager` 活动网络能力近似判断，真机行为待验收。
+- 进程级相机路由：加入相机 AP 后只绑定 CamPort 进程并在释放时恢复原绑定；不修改系统默认网络，也不调用常驻系统级的 `WifiNetworkSuggestion`。持有/释放规则、并行与回退判断及路由字段定义见 [Android 相机 Wi-Fi 进程级路由调研](../research/android-wifi-routing.md)，真机记录见 [V5 验收](V5-Acceptance.md)。亮屏退后台传输由前台服务保持；部分厂商 ROM（已见小米 `greeze`）会在深睡时冻结应用与唤醒锁，锁屏续传不能作跨机型保证。
 - 休眠自动重连：原生网络丢失或 PTP/IP 会话断开后，如果存在已核实身份的已保存相机和凭证库凭据，CamPort 在前台自动重新加入相机 Wi-Fi、搜索、核对 UDN/host，并在 PTP 握手时用 `expectedIdentity` 再次验证。连接丢失后立即尝试一次；失败后默认按可注入的 2 分钟固定间隔最多再自动重试 3 次；回前台立即触发下一次尝试但不重置重试计数，仍受总上限约束；仅手动重试、新连接或成功重连重置计数。耗尽、身份不匹配、凭据缺失或 WEP 等终止失败后停止自动循环，保留离线元信息快照、失败原因与手动重试/重新扫码入口；未验证身份的手动记录只按保存地址重试，不自动加入 Wi-Fi。
 - 二维码中的 Wi-Fi 密码只作为一次性参数传给平台，不落盘、不写日志。
 - `CameraSessionRegistry` + 工厂注册，首版仅注册 Sony PTP/IP 会话，接口允许未来加入其他相机。
@@ -89,7 +89,8 @@
 ### 诊断
 
 - Debug/Profile 构建输出带 `CAMPORT_EVENT ` 前缀的 JSON Lines 事件，覆盖连接、网络、PTP、元信息、图库、缩略图、预览和导入队列。
-- v5 网络事件包括 `network.prepared`、`network.prepare.failed`、`network.released`、`network.release.failed`、`network.route_mismatch`、`network.joined` 与 `network.join.failed`；自动重连耗尽或终止失败时发送 `connection.failed`，带 `fields.source=auto_reconnect`、`fields.retries` 与 `stage=auto_reconnect`。路由模式与“暂时无法上网”提示由原生返回给 Dart 并显示在界面，不新增独立日志事件。
+- v5 相机网络与自动重连事件及字段见 [`log-schema.json`](../observability/log-schema.json)，字段语义和排查方法见[诊断与可观测性](Diagnostics-and-Observability.md)。路由模式与“暂时无法上网”提示由原生返回给 Dart 并显示在界面，不新增独立日志事件。
+- `scripts/device-acceptance.sh --system-context` 可另存精简系统旁路日志，包含 CamPort PID、前台服务、屏幕/电源状态与时间窗内的 `PowerManagerService`/`greeze`/传输唤醒锁行；不保存完整系统 dump。
 - 事件通过 `op_id`、`session_id`、`scan_id`、`job_id` 关联；本地脚本可校验 schema、聚合耗时并优先列出错误。
 - 密码、令牌、二维码原文、SSID、完整 URL、绝对路径和图片字节不进入日志；release 构建通过 `assert` 编译剔除，CI 检查 APK 泄漏。
 - Debug 构建使用带 `DEBUG` 角标的独立应用图标，应用右下角另有低透明度 `DEBUG` 标记（不拦截点击、不进入无障碍语义）；release 构建两者都不显示。
@@ -103,7 +104,7 @@
   重试、重扫、忘记与重连流程仍待 ZV-E10 真机验收。
 - V4 相机日历与离线同步流程的 Android 真机验收（当前由快照与模拟相机自动测试覆盖）。
 - V4 单图预览布局、手势与过渡、可配置胶片带、RGB 预览直方图、拍摄详情及单图仅下载当前格式均有自动化测试覆盖。Android 与第一代 ZV-E10 的 V4 真机验收待进行。
-- V5 进程级相机路由、休眠自动重连、缩略图/元信息快照预算、临时文件保留与清理、通用 + ABI 分包发布已有 Flutter、模拟相机与 Python 发布测试覆盖；Android + 第一代 ZV-E10 上的双路 Wi-Fi 并行、原 Wi-Fi 恢复、系统授权弹窗、休眠重连同成功率与真机存储占用仍待验收。相关验证状态见 [V5 验收](V5-Acceptance.md)。
+- 2026-12-17，小米 Android 17 平板上已修复因系统隐藏 SSID 而误拒绝已保存 ZV-E10 的问题。修复版 Debug 验证了连接、离线提示、亮屏后台传输与回前台自动重连。该平板连接相机时原 Wi-Fi 会断开，回前台重连后日历可能从零重新扫描。支持并行的设备、休眠唤醒后重连、系统授权、锁屏后台传输与存储清理仍待实测。详见 [V5 验收](V5-Acceptance.md)。
 - 拍摄详情仅覆盖当前原片前 64 KiB 的 JPEG/TIFF EXIF 和 JPEG 帧头；不支持 maker note 专属字段或其他格式的元数据。卡目录由 PTP association 父链解析，真实设备上的目录名称与回退情况仍需真机验收；无法完整校验时隐藏而不伪造路径。
 - 完整原片导入、后台恢复、两种共享存储目标与 30 次连接矩阵的真机验收。
 - V4 完整图库的筛选、合并、按日选择、双向分页、锚点保留与亮暗/横竖屏交互目前只有自动化测试覆盖，Android + 第一代 ZV-E10 真机验收仍待进行；全局暗色主题切换（#61）与 V4 单图预览改版不在本项范围内。

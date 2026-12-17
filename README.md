@@ -43,18 +43,14 @@ the first release.
 - QR-code Wi-Fi provisioning for Sony `W1:` and standard `WIFI:` codes, joining
   the camera access point through Android's `WifiNetworkSpecifier`; WEP camera
   networks are rejected with a prompt to reconnect from system Wi-Fi settings.
-- Camera Wi-Fi uses a process-scoped route: CamPort joins the camera AP through
-  `WifiNetworkSpecifier`, then binds only its own process with
-  `ConnectivityManager.bindProcessToNetwork` and restores the previous binding
-  when released. It never submits a persistent `WifiNetworkSuggestion` or
-  changes the system default network. The route is released when leaving the
-  camera flow, cancelling, disconnecting, backgrounding without an active
-  transfer, or closing the runtime; a foreground-service transfer keeps it
-  until the transfer finishes. Where the device or ROM can run both networks,
-  other apps keep the original Wi-Fi. Where it cannot, the same flow continues
-  and reports `routeMode=fallback` / `originalWifiRetained=false` with the
-  explicit notice “正在使用相机网络，暂时无法上网” instead of pretending both
-  networks are online.
+- Camera Wi-Fi uses a process-scoped route: CamPort joins the camera AP and
+  binds only its own process with `ConnectivityManager.bindProcessToNetwork`,
+  never a persistent `WifiNetworkSuggestion` or a system default-network
+  change. Where parallel Wi-Fi is unavailable, the same flow continues and
+  shows “正在使用相机网络，暂时无法上网”. Ownership, fallback rules, release
+  timing, and observed vendor-ROM limits live in
+  [Android camera Wi-Fi routing](docs/research/android-wifi-routing.md);
+  device results live in [V5 acceptance](docs/wiki/V5-Acceptance.md).
 - SSDP discovery limited to the local network; arbitrary address scanning is not
   performed.
 - Saved-camera reconnect from a credential store, with camera identity
@@ -282,9 +278,10 @@ preview redesign is tracked separately.
 V5 process-scoped camera routing, foreground auto-reconnect after camera sleep,
 bounded thumbnail/metadata storage, 7-day `.part` retention with manual
 cleanup, and universal plus ABI-split releases are covered by Flutter, mock
-camera, and Python release-pipeline tests. Physical Android + first-generation
-ZV-E10 acceptance for parallel Wi-Fi behavior, original Wi-Fi restoration, and
-sleep auto-reconnect is still pending; see
+camera, and Python release-pipeline tests. On 2026-12-17 the updated debug
+build reconnected to a saved ZV-E10 on a Xiaomi Android 17 tablet, where the
+original build rejected a redacted Wi-Fi name. The camera connection still
+displaced the tablet's original Wi-Fi. See
 [V5 acceptance](docs/wiki/V5-Acceptance.md).
 
 ## Verified on device
@@ -375,8 +372,9 @@ scripts/check.sh
 `tool/flutterw` resolves the shared Flutter SDK from `$FLUTTER_ROOT`, the
 repository root's `.tools/flutter`, or `$HOME/.tools/flutter`, and disables
 version checks.
-`scripts/check.sh` runs the CI format check, analysis, Flutter tests and Python
-tests. It prints a short summary and saves full output to `output/logs/check-*.log`.
+`scripts/check.sh` runs the CI format check, analysis, Flutter tests, Android
+native unit tests and Python tests. It prints a short summary and saves full
+output to `output/logs/check-*.log`.
 
 For local device testing, prefer Flutter hot reload instead of rebuilding and
 reinstalling an APK after every change:
@@ -520,9 +518,18 @@ python3 tool/summarize_logs.py --json output/logs/camport-*.log
 summarizes them. Use `--events 0` for the full current logcat buffer,
 `--follow` to capture until Ctrl-C and then summarize, `--json` for a sidecar
 JSON summary, `--screenshot output/screen.png` to save the current device
-screen, and `--serial SERIAL` when multiple devices are attached. The granular
-`device-status.sh`, `capture-logs.sh`, and `summarize_logs.py` commands remain
-available for focused diagnostics.
+screen, `--system-context` for a trimmed sidecar (`*.system.log`) containing
+the CamPort PID, foreground-service fields, power state and time-windowed
+`PowerManagerService`/`greeze`/transfer wake-lock lines, and `--serial SERIAL`
+when multiple devices are attached. The granular `device-status.sh`,
+`capture-logs.sh`, and `summarize_logs.py` commands remain available for
+focused diagnostics.
+
+Key buttons and saved-camera cards expose stable Flutter semantics identifiers
+that surface as Android `resource-id` values in `uiautomator dump` (for example
+`scan-connect`, `saved-camera-<id>`, `other-connections`, `manage-connections`).
+Use those IDs instead of screenshot coordinates during device checks; see
+[Diagnostics and observability](docs/wiki/Diagnostics-and-Observability.md#真机-ui-稳定定位).
 
 Exception messages and stacks require
 `--dart-define=CAMPORT_VERBOSE_LOG=true` and are redacted before output. The

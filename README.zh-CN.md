@@ -34,14 +34,12 @@ CamPort 聚焦快速连接、按需元信息浏览和可靠的原片导入。遥
 - 解析 Sony `W1:` 与标准 `WIFI:` 二维码，通过 Android
   `WifiNetworkSpecifier` 加入相机热点；WEP 相机网络会明确提示改从系统 Wi-Fi
   设置手动连接。
-- 相机 Wi-Fi 采用进程级路由：CamPort 通过 `WifiNetworkSpecifier` 加入相机
-  热点后，只用 `ConnectivityManager.bindProcessToNetwork` 绑定自身进程，并在
-  释放时恢复原绑定；不提交常驻的 `WifiNetworkSuggestion`，也不修改系统默认
-  网络。离开相机流程、取消、断开、退到后台且没有活动传输、关闭运行时会释放
-  路由；前台服务传输期间保持到传输结束。设备或系统支持两路并存时，其他应用
-  可继续使用原 Wi-Fi；无法并行时仍走同一流程，以 `routeMode=fallback`、
-  `originalWifiRetained=false` 如实报告并明确提示“正在使用相机网络，暂时无法
-  上网”，不假装两路网络同时在线。
+- 相机 Wi-Fi 采用进程级路由：CamPort 加入相机热点后只用
+  `ConnectivityManager.bindProcessToNetwork` 绑定自身进程，不提交常驻的
+  `WifiNetworkSuggestion`，也不修改系统默认网络。无法并行时仍走同一流程并提示
+  “正在使用相机网络，暂时无法上网”。路由所有权、并行/回退规则、释放时机与
+  厂商 ROM 限制见 [Android 相机 Wi-Fi 进程级路由调研](docs/research/android-wifi-routing.md)，
+  真机结果见 [V5 验收](docs/wiki/V5-Acceptance.md)。
 - 只在本地网络内做 SSDP 发现，不扫描任意地址。
 - 从凭证库重连已保存相机，并在复用会话或导入队列前核对相机身份。
 - 相机休眠导致原生网络或 PTP/IP 会话断开后，CamPort 在前台自动重连，无需重新
@@ -188,8 +186,9 @@ V4 完整图库的筛选、合并、按日选择、双向分页、锚点保留�
 
 V5 的进程级相机路由、相机休眠后的前台自动重连、缩略图/元信息快照存储预算、
 7 天 `.part` 自动清理与手动清理，以及通用 + ABI 分包发布由 Flutter、模拟相机
-和 Python 发布流水线测试覆盖。双路 Wi-Fi 并行、原 Wi-Fi 恢复与休眠自动重连的
-Android + 第一代 ZV-E10 真机验收仍待进行，详见
+和 Python 发布流水线测试覆盖。2026-12-17 在小米 Android 17 平板上实测，
+原版 V5 Debug 在热点名称不可读时误拒绝已保存的 ZV-E10，修复版 Debug
+已通过已保存相机连接并显示日历。该平板连接相机期间仍会断开原 Wi-Fi。详见
 [V5 验收](docs/wiki/V5-Acceptance.md)。
 
 ## 真机已验证
@@ -269,8 +268,8 @@ scripts/check.sh
 `scripts/dev.sh` 设置 `JAVA_HOME`、共享 Android SDK 和共享缓存；
 `tool/flutterw` 依次从 `$FLUTTER_ROOT`、仓库根的 `.tools/flutter` 或
 `$HOME/.tools/flutter` 解析共享 Flutter SDK，并关闭版本检查。
-`scripts/check.sh` 依次运行 CI 的格式检查、静态分析、Flutter 测试和 Python 测试。
-终端只显示摘要，完整输出保存在 `output/logs/check-*.log`。
+`scripts/check.sh` 依次运行 CI 的格式检查、静态分析、Flutter 测试、Android 原生
+单测和 Python 测试。终端只显示摘要，完整输出保存在 `output/logs/check-*.log`。
 
 本机真机调试优先使用 Flutter 热重载，不必每次重新构建和安装 APK：
 
@@ -401,8 +400,16 @@ python3 tool/summarize_logs.py --json output/logs/camport-*.log
 `output/logs/device-acceptance-<timestamp>.log` 并运行摘要。`--events 0` 采集
 完整当前缓冲区，`--follow` 持续采集到 Ctrl-C 后再摘要，`--json` 在旁边写入
 同名 JSON 摘要，`--screenshot output/screen.png` 保存当前屏幕，连接多台设备时
-用 `--serial SERIAL` 指定目标。按需排查仍可单独使用 `device-status.sh`、
-`capture-logs.sh` 和 `summarize_logs.py`。
+用 `--serial SERIAL` 指定目标，`--system-context` 另存精简系统旁路日志
+（`*.system.log`），包含 CamPort PID、前台服务、电源状态与时间窗内的
+`PowerManagerService`/`greeze`/传输唤醒锁行。按需排查仍可单独使用
+`device-status.sh`、`capture-logs.sh` 和 `summarize_logs.py`。
+
+关键按钮和已保存相机卡片带有稳定的 Flutter semantics 标识，在 Android
+`uiautomator dump` 中映射为 `resource-id`（如 `scan-connect`、
+`saved-camera-<id>`、`other-connections`、`manage-connections`）。真机操作时
+优先使用这些标识而不是截图坐标，详见
+[诊断与可观测性](docs/wiki/Diagnostics-and-Observability.md#真机-ui-稳定定位)。
 
 异常 message 与 stack 需要 `--dart-define=CAMPORT_VERBOSE_LOG=true`，输出前会先
 脱敏；本机用 `flutter run` 热重载调试时也可以直接带上该参数。仓库中的

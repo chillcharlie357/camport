@@ -24,13 +24,11 @@
 
 - 解析相机屏幕上显示的二维码，支持 Sony `W1:S:<prefix>:C:<name>:P:<password>:` 与标准 `WIFI:` 两种格式。
 - 从 Sony 负载推导 `DIRECT-<prefix>:<name>` 形式的 SSID，区分 WPA 与开放网络，并正确处理 `\;` 等转义。
-- 得到 SSID/密码后调用 Android `WifiNetworkSpecifier` 加入相机 Wi-Fi，随后用
-  `ConnectivityManager.bindProcessToNetwork` 只绑定 CamPort 进程并进入 SSDP
-  发现；释放时恢复 `previousBinding`。不提交 `WifiNetworkSuggestion` 或修改
-  系统默认网络；设备无法并行时以 `routeMode=fallback`、
-  `originalWifiRetained=false` 报告并在界面提示“正在使用相机网络，暂时无法
-  上网”。WEP 网络不支持自动加入，会提示改从系统设置手动连接。iOS 目前仅保留
-  编译检查，未接入自动加入相机 Wi-Fi。
+- 得到 SSID/密码后调用 Android `WifiNetworkSpecifier` 加入相机 Wi-Fi，并进入
+  SSDP 发现。进程级路由、所有权、并行/回退条件与字段定义见
+  [Android 相机 Wi-Fi 进程级路由调研](../research/android-wifi-routing.md)，真机结果见
+  [V5 验收](V5-Acceptance.md)。WEP 网络不支持自动加入，会提示改从系统设置
+  手动连接。iOS 目前仅保留编译检查，未接入自动加入相机 Wi-Fi。
 - 扫码连接成功并核实相机身份后，CamPort 将重连凭据交给[系统凭证库](https://github.com/chillcharlie357/camport/blob/main/docs/adr/0002-credential-store-for-reconnect.md)。普通配置和日志不保存密码或二维码原文。无法核实身份或保存失败时，下次可能需要重新扫码。
 
 ## 连接入口、阶段与相机记录

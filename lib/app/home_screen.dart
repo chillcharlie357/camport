@@ -137,6 +137,7 @@ class _CameraHomeScreenState extends State<CameraHomeScreen> {
           PrototypeButton(
             label: '忘记相机',
             kind: PrototypeButtonKind.secondaryDanger,
+            semanticIdentifier: 'confirm-forget-camera',
             onPressed: () => Navigator.of(sheetContext).pop(true),
           ),
         ],
@@ -203,6 +204,8 @@ class _CameraHomeScreenState extends State<CameraHomeScreen> {
                     title: camera.displayName,
                     subtitle: _lastSeen(camera) ?? '已保存的相机',
                     icon: 'cam',
+                    semanticIdentifier:
+                        'choose-camera-${semanticsIdPart(camera.id)}',
                     onTap: () => Navigator.pop(sheetContext, camera),
                   ),
               ],
@@ -262,11 +265,13 @@ class _CameraHomeScreenState extends State<CameraHomeScreen> {
                                     children: [
                                       PrototypeButton(
                                         label: '浏览相机日历',
+                                        semanticIdentifier: 'open-gallery',
                                         onPressed: _openGallery,
                                       ),
                                       PrototypeButton(
                                         label: '导入队列',
                                         kind: PrototypeButtonKind.link,
+                                        semanticIdentifier: 'open-import-queue',
                                         onPressed: () => unawaited(
                                           openImportQueue(context, runtime),
                                         ),
@@ -280,12 +285,15 @@ class _CameraHomeScreenState extends State<CameraHomeScreen> {
                                       PrototypeButton(
                                         label: '扫描相机二维码',
                                         icon: 'qr',
+                                        semanticIdentifier: 'scan-qr',
                                         onPressed: () =>
                                             _openConnection(scan: true),
                                       ),
                                       PrototypeButton(
                                         label: '已连接相机 Wi-Fi？搜索相机',
                                         kind: PrototypeButtonKind.link,
+                                        semanticIdentifier:
+                                            'search-connected-wifi',
                                         onPressed: () =>
                                             _openConnection(search: true),
                                       ),
@@ -323,6 +331,8 @@ class _CameraHomeScreenState extends State<CameraHomeScreen> {
                                               PrototypeRow(
                                                 icon: 'cam',
                                                 title: entry.displayName,
+                                                semanticIdentifier:
+                                                    'saved-camera-${semanticsIdPart(entry.id)}',
                                                 subtitle:
                                                     connected &&
                                                         profile?.id == entry.id
@@ -342,6 +352,8 @@ class _CameraHomeScreenState extends State<CameraHomeScreen> {
                                               title: '管理连接',
                                               subtitle: '查看设备与连接记录',
                                               bottomBorder: false,
+                                              semanticIdentifier:
+                                                  'manage-connections',
                                               onTap: () =>
                                                   _chooseCamera(manage: true),
                                             ),
@@ -356,6 +368,7 @@ class _CameraHomeScreenState extends State<CameraHomeScreen> {
                                 title: '其他连接方式',
                                 subtitle: '搜索附近的相机或输入 IP 地址',
                                 bottomBorder: true,
+                                semanticIdentifier: 'other-connections',
                                 onTap: _showManual,
                               ),
                               PrototypeRow(
@@ -363,6 +376,7 @@ class _CameraHomeScreenState extends State<CameraHomeScreen> {
                                 title: '浏览本机缓存',
                                 subtitle: '查看上次同步的拍摄日期',
                                 bottomBorder: false,
+                                semanticIdentifier: 'browse-local-cache',
                                 onTap: () {
                                   if (saved.isEmpty) {
                                     _tell('还没有已保存的相机，请先连接相机。');
@@ -626,15 +640,19 @@ class _HomeReconnectNotice extends StatelessWidget {
               ],
             ),
           ),
-          TextButton(
-            onPressed: onRetry,
-            style: TextButton.styleFrom(
-              foregroundColor: palette.accent,
-              minimumSize: const Size(44, 36),
-              padding: const EdgeInsets.symmetric(horizontal: 8),
-              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          Semantics(
+            identifier: 'reconnect-now',
+            container: true,
+            child: TextButton(
+              onPressed: onRetry,
+              style: TextButton.styleFrom(
+                foregroundColor: palette.accent,
+                minimumSize: const Size(44, 36),
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+              child: Text(exhausted ? '重试连接' : '立即重试'),
             ),
-            child: Text(exhausted ? '重试连接' : '立即重试'),
           ),
         ],
       ),
@@ -769,6 +787,9 @@ class _ManageSheet extends StatelessWidget {
           ),
         PrototypeButton(
           label: connected ? '断开连接' : '重新连接',
+          semanticIdentifier: connected
+              ? 'manage-disconnect'
+              : 'manage-reconnect',
           onPressed: () => Navigator.of(
             context,
           ).pop(connected ? _ManageAction.disconnect : _ManageAction.reconnect),
@@ -776,6 +797,7 @@ class _ManageSheet extends StatelessWidget {
         PrototypeButton(
           label: '忘记相机',
           kind: PrototypeButtonKind.dangerLink,
+          semanticIdentifier: 'manage-forget',
           onPressed: () => Navigator.of(context).pop(_ManageAction.forget),
         ),
       ],
@@ -836,6 +858,7 @@ class _ManualConnectSheetState extends State<_ManualConnectSheet> {
         PrototypeButton(
           label: '搜索附近的相机',
           kind: PrototypeButtonKind.secondary,
+          semanticIdentifier: 'manual-search-nearby',
           onPressed: widget.onSearch,
         ),
         Padding(
@@ -870,6 +893,7 @@ class _ManualConnectSheetState extends State<_ManualConnectSheet> {
         const SizedBox(height: 14),
         PrototypeButton(
           label: '连接相机',
+          semanticIdentifier: 'manual-connect',
           onPressed: () =>
               widget.onConnect(_host.text.trim(), _port.text.trim()),
         ),

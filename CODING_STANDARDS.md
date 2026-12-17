@@ -18,3 +18,7 @@ Android MediaStore 只允许系统识别的图片类型写入 `Pictures/` 主目
 ## 格式标签单一来源
 
 `CameraFileFormat` → 显示名（RAW/JPEG/PNG/MP4/…）的映射只能有一处。新增格式时只改那一处，不允许在图库条目、筛选、导入对话框等处各写一份 switch。
+
+## 相机网络与验收文档单一来源
+
+相机 Wi-Fi 路由条件、诊断字段和真机验收项必须分别引用 `docs/research/android-wifi-routing.md`、`docs/observability/log-schema.json` 和 `docs/wiki/V5-Acceptance.md`，不要在多个文档复制同一组条件、字段清单或验收矩阵。

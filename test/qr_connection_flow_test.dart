@@ -1217,6 +1217,7 @@ void main() {
     'tapping a saved camera rejoins the camera Wi-Fi and opens the gallery',
     (tester) async {
       GalleryPreferences.resetShared();
+      final semantics = tester.ensureSemantics();
       await tester.runAsync(() async {
         await runtime.connectFromQr(credential);
         await runtime.disconnect();
@@ -1226,10 +1227,15 @@ void main() {
       );
       expect(find.text('已保存的相机'), findsOneWidget);
       expect(find.text('Sony ZV-E10'), findsOneWidget);
+      expect(find.bySemanticsIdentifier('scan-connect'), findsOneWidget);
+      expect(
+        find.bySemanticsIdentifier('saved-camera-camera-1'),
+        findsOneWidget,
+      );
 
       final searchesBefore = factory.searches;
       await tester.runAsync(() async {
-        await tester.tap(find.text('Sony ZV-E10'));
+        await tester.tap(find.bySemanticsIdentifier('saved-camera-camera-1'));
         for (var i = 0; i < 100 && !runtime.connected; i++) {
           await Future<void>.delayed(const Duration(milliseconds: 5));
         }
@@ -1240,6 +1246,7 @@ void main() {
       expect(find.byType(CameraCalendarScreen), findsOneWidget);
       expect(runtime.profile?.id, camera.id);
       expect(factory.searches, searchesBefore + 1);
+      semantics.dispose();
     },
   );
 
@@ -1247,17 +1254,23 @@ void main() {
     tester,
   ) async {
     GalleryPreferences.resetShared();
+    final semantics = tester.ensureSemantics();
     await tester.pumpWidget(
       CameraTransferApp(runtimeFactory: () async => runtime),
     );
     await tester.pumpAndSettle();
     expect(find.text('已连接相机 Wi-Fi？搜索相机'), findsOneWidget);
     expect(find.text('其他连接方式'), findsOneWidget);
+    expect(find.bySemanticsIdentifier('scan-qr'), findsOneWidget);
+    expect(find.bySemanticsIdentifier('search-connected-wifi'), findsOneWidget);
+    expect(find.bySemanticsIdentifier('other-connections'), findsOneWidget);
 
-    await tester.tap(find.text('其他连接方式'));
+    await tester.tap(find.bySemanticsIdentifier('other-connections'));
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('camera-host')), findsOneWidget);
     expect(find.byKey(const Key('camera-port')), findsOneWidget);
+    expect(find.bySemanticsIdentifier('manual-search-nearby'), findsOneWidget);
+    expect(find.bySemanticsIdentifier('manual-connect'), findsOneWidget);
     await tester.tap(find.byTooltip('关闭'));
     await tester.pumpAndSettle();
 
@@ -1273,13 +1286,17 @@ void main() {
     expect(find.text('Sony ZV-E10'), findsOneWidget);
     expect(find.textContaining('上次连接于今天'), findsOneWidget);
     expect(find.text('浏览本机缓存'), findsOneWidget);
-    await tester.tap(find.text('管理连接'));
+    expect(find.bySemanticsIdentifier('saved-camera-camera-1'), findsOneWidget);
+    expect(find.bySemanticsIdentifier('manage-connections'), findsOneWidget);
+    await tester.tap(find.bySemanticsIdentifier('manage-connections'));
     await tester.pumpAndSettle();
     expect(find.text('重新连接'), findsOneWidget);
+    expect(find.bySemanticsIdentifier('manage-reconnect'), findsOneWidget);
+    expect(find.bySemanticsIdentifier('manage-forget'), findsOneWidget);
     await tester.tap(find.byTooltip('关闭'));
     await tester.pumpAndSettle();
 
-    await tester.tap(find.text('Sony ZV-E10'));
+    await tester.tap(find.bySemanticsIdentifier('saved-camera-camera-1'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.byType(ConnectScreen), findsOneWidget);
@@ -1295,6 +1312,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.byType(CameraCalendarScreen), findsOneWidget);
     expect(runtime.profile?.id, camera.id);
+    semantics.dispose();
   });
 
   testWidgets('home shows a subtle installed version at the bottom', (
@@ -2011,6 +2029,53 @@ void main() {
       reason: 'expected the last page owner to release the camera route',
     );
     expect(runtime.cameraNetworkNotice, isNull);
+  });
+
+  test('join and prepare log route evidence without credentials', () async {
+    const evidence = {
+      'routeMode': 'fallback',
+      'originalWifiRetained': false,
+      'internetAvailable': false,
+      'localOnlyConcurrency': false,
+      'fallback': true,
+    };
+    final response = {
+      'connected': true,
+      'host': '192.168.122.1',
+      'message': credential.ssid,
+      'password': credential.password,
+      ...evidence,
+    };
+    background.joining = Completer<Map<String, Object?>>()..complete(response);
+    background.preparing = Completer<Map<String, Object?>>()
+      ..complete(response);
+    final logged = <Map<String, Object?>>[];
+    final originalDebugPrint = debugPrint;
+    debugPrint = (String? message, {int? wrapWidth}) {
+      if (message == null || !message.startsWith(DiagnosticEvent.prefix)) {
+        return;
+      }
+      logged.add(
+        jsonDecode(message.substring(DiagnosticEvent.prefix.length))
+            as Map<String, Object?>,
+      );
+    };
+    try {
+      await runtime.connectFromQr(credential);
+    } finally {
+      debugPrint = originalDebugPrint;
+    }
+    for (final event in [
+      DiagnosticEvents.networkJoined,
+      DiagnosticEvents.networkPrepared,
+    ]) {
+      final record = logged.firstWhere((record) => record['event'] == event);
+      expect(record['fields'], {
+        'connected': true,
+        'host': '192.168.*.*',
+        ...evidence,
+      });
+    }
   });
 
   test(

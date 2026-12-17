@@ -25,8 +25,6 @@ internal class TransferNetwork(
     private val main = Handler(Looper.getMainLooper())
     private val ownership = CameraRoutePolicy()
     private var selected: Network? = null
-    private var requestedSsid: String? = null
-    private var requestedHidden: Boolean = false
     private var previousBinding: Network? = null
     private var priorWifi: Network? = null
     private var callback: ConnectivityManager.NetworkCallback? = null
@@ -36,10 +34,7 @@ internal class TransferNetwork(
     private var joinCompletion: ((Map<String, Any?>) -> Unit)? = null
     private var joinDeadline: Runnable? = null
     private var foreground = false
-    private var joinGeneration: Long? = null
-    private var joinCandidate: Network? = null
-    private var joinCapabilities: NetworkCapabilities? = null
-    private var joinLinkProperties: LinkProperties? = null
+    private val joinAttempt = JoinAttempt<Network>()
 
     val isJoining get() = joinCompletion != null
     val localOnlyConcurrencySupported: Boolean
@@ -64,20 +59,13 @@ internal class TransferNetwork(
         check(!isJoining && !ownership.transferring) { "A camera connection or transfer is in progress" }
         clearRoute("new_join")
         val generation = ownership.generation
-        requestedSsid = ssid
-        requestedHidden = hidden
+        joinAttempt.begin(generation, ssid)
         joinCompletion = completion
-        joinGeneration = generation
-        joinCandidate = null
-        joinCapabilities = null
-        joinLinkProperties = null
         val observer = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
                 if (generation != ownership.generation) return
                 if (isJoining) {
-                    joinCandidate = network
-                    joinCapabilities = null
-                    joinLinkProperties = null
+                    joinAttempt.onAvailable(generation, network)
                 } else if (network == selected) {
                     scheduleRefresh(network, generation)
                 }
@@ -85,10 +73,16 @@ internal class TransferNetwork(
 
             override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
                 if (generation != ownership.generation) return
-                if (isJoining && (joinCandidate == null || network == joinCandidate)) {
-                    joinCandidate = network
-                    joinCapabilities = caps
-                    scheduleJoinEvaluation(generation)
+                if (isJoining) {
+                    val observed = JoinCandidate(
+                        wifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI),
+                        ssid = transportSsid(caps),
+                        internet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET),
+                        validated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED),
+                    )
+                    if (joinAttempt.onCapabilities(generation, network, observed)) {
+                        scheduleJoinEvaluation(generation)
+                    }
                 } else if (!isJoining && network == selected) {
                     scheduleRefresh(network, generation)
                 }
@@ -96,11 +90,11 @@ internal class TransferNetwork(
 
             override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
                 if (generation != ownership.generation) return
-                if (isJoining && (joinCandidate == null || network == joinCandidate)) {
-                    if (linkProperties.linkAddresses.none { it.address is Inet4Address }) return
-                    joinCandidate = network
-                    joinLinkProperties = linkProperties
-                    scheduleJoinEvaluation(generation)
+                if (isJoining) {
+                    val ipv4 = linkProperties.linkAddresses.any { it.address is Inet4Address }
+                    if (joinAttempt.onLinkProperties(generation, network, ipv4)) {
+                        scheduleJoinEvaluation(generation)
+                    }
                 } else if (!isJoining && network == selected) {
                     scheduleRefresh(network, generation)
                 }
@@ -114,14 +108,10 @@ internal class TransferNetwork(
 
             override fun onLost(network: Network) {
                 if (generation != ownership.generation) return
-                if (joinCandidate == network) {
-                    joinCandidate = null
-                    joinCapabilities = null
-                    joinLinkProperties = null
-                }
+                val lostCandidate = joinAttempt.onLost(generation, network)
                 main.post {
                     if (generation != ownership.generation) return@post
-                    if (isJoining && joinCandidate == null) {
+                    if (isJoining && lostCandidate) {
                         failJoin("相机 Wi-Fi 已断开，请唤醒相机后重试。", "network_lost")
                     } else {
                         routeLost(network, generation)
@@ -250,8 +240,7 @@ internal class TransferNetwork(
     fun resumeForeground() {
         foreground = true
         if (isJoining) {
-            val generation = joinGeneration ?: ownership.generation
-            scheduleJoinEvaluation(generation)
+            joinAttempt.generation?.let(::scheduleJoinEvaluation)
         }
     }
 
@@ -322,10 +311,7 @@ internal class TransferNetwork(
         ownership.clearPreparation()
         joinDeadline?.let(main::removeCallbacks)
         joinDeadline = null
-        joinGeneration = null
-        joinCandidate = null
-        joinCapabilities = null
-        joinLinkProperties = null
+        joinAttempt.clear()
         val observer = callback
         callback = null
         if (observer != null) runCatching { connectivity.unregisterNetworkCallback(observer) }
@@ -357,8 +343,6 @@ internal class TransferNetwork(
             }
         }
         selected = null
-        requestedSsid = null
-        requestedHidden = false
         previousBinding = null
         priorWifi = null
         lastRouteSignature = null
@@ -378,10 +362,7 @@ internal class TransferNetwork(
     private fun finishJoin(result: Map<String, Any?>) {
         joinDeadline?.let(main::removeCallbacks)
         joinDeadline = null
-        joinGeneration = null
-        joinCandidate = null
-        joinCapabilities = null
-        joinLinkProperties = null
+        joinAttempt.finish()
         val completion = joinCompletion
         joinCompletion = null
         completion?.invoke(result)
@@ -401,36 +382,22 @@ internal class TransferNetwork(
     }
 
     private fun scheduleJoinEvaluation(generation: Long) {
-        if (generation != ownership.generation || !isJoining || !foreground) return
+        if (generation != ownership.generation || !joinAttempt.accepts(generation) || !foreground) return
         main.post { evaluateJoin(generation) }
     }
 
     private fun evaluateJoin(generation: Long) {
-        if (generation != ownership.generation || !isJoining || !foreground) return
-        val network = joinCandidate ?: return
-        val caps = joinCapabilities ?: return
-        val linkProperties = joinLinkProperties ?: return
-        if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
-            failJoin("收到的网络与相机 Wi-Fi 不匹配，请重试。", "route_mismatch")
-            return
-        }
-        val actual = transportSsid(caps)
-        if (actual != null && actual != requestedSsid) {
-            failJoin("收到的网络与相机 Wi-Fi 不匹配，请重试。", "route_mismatch")
-            return
-        }
-        if (actual == null &&
-            (!requestedHidden ||
-                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) ||
-                linkProperties.linkAddresses.none { it.address is Inet4Address })
-        ) {
+        if (generation != ownership.generation || !joinAttempt.accepts(generation) || !foreground) return
+        val network = joinAttempt.candidateNetwork ?: return
+        val matches = joinAttempt.matches() ?: return
+        if (!matches) {
             failJoin("收到的网络与相机 Wi-Fi 不匹配，请重试。", "route_mismatch")
             return
         }
         try {
             bind(network)
             ownership.prepared()
-            finishJoin(rememberRoute(snapshot(network, linkProperties)))
+            finishJoin(rememberRoute(snapshot(network)))
         } catch (_: RuntimeException) {
             failJoin("无法使用相机 Wi-Fi，请检查系统权限或手动连接。", "bind_failed")
         }
@@ -480,13 +447,13 @@ internal class TransferNetwork(
         val caps = connectivity.getNetworkCapabilities(network) ?: return false
         if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) return false
         val properties = connectivity.getLinkProperties(network) ?: return false
-        val ssid = transportSsid(caps) ?: requestedSsid?.takeIf { network == selected }
         return CameraRoutePolicy.matches(
-            ssid,
+            transportSsid(caps),
             expectedSsid,
             expectedHidden,
             expectedHost?.let { servesHost(properties, it) },
             caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED),
+            selectedRequestSsid = joinAttempt.requestedSsidForSelected(selected, network),
         )
     }
 
