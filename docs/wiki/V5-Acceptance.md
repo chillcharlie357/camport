@@ -45,6 +45,10 @@ Android 原生单测：
 | Python tests | `Ran 74 tests in 2.471s`（`OK`） |
 | Android native tests | `:app:testDebugUnitTest` 通过；`CameraRoutePolicyTest` 9 项 |
 
+2026-12-19 的 V4 UI 改版与队列缩略图修复再次运行 `scripts/check.sh` 全部通过，
+日志为 `output/logs/check-20261219-223758-51298.log`：Dart Format 136 个文件、
+Analyze 无问题、Flutter `+780 ~4`、Python 74 项；Android 原生单测与构建通过。
+
 2026-12-16 另外验证：
 
 - 全流程模拟日志 `output/logs/v5-flow.log`：`00:08 +1: All tests passed!`，
@@ -85,6 +89,34 @@ Android 原生单测：
 正式构建与项目发布签名由 tag 触发的 GitHub Actions 重新产出。
 
 ## GitHub Actions 与发布
+
+### Android v0.1.14 · V4 UI 改版与队列缩略图修复
+
+2026-12-19，[Release #16](https://github.com/chillcharlie357/camport/actions/runs/50501853878)
+从 `b475012e5c2825febc9433d2a1b6425a5b7dabaf` 构建并发布
+[android-v0.1.14](https://github.com/chillcharlie357/camport/releases/tag/android-v0.1.14)。
+已确认 `draft=false`、`prerelease=false`，GitHub Latest 从 `android-v0.1.13`
+切换到此版本。`BUILD-INFO.json` 记录版本 `0.1.14`、build number `16`、
+stable 通道与同一 commit；`Check tagged commit` 与 Android 构建均成功。
+
+| 附件 | 大小 | SHA-256 |
+| --- | ---: | --- |
+| `camport-0.1.14-android.apk` | 76,757,781 B | `a1f2b684d29bab0159b906dc7dc82cc771e01a625337b018359a2ef5aa566a17` |
+| `camport-0.1.14-arm64-v8a.apk` | 28,423,860 B | `905d2825cc57861cce14f030fc65c1818ca34c7b9649bcfd1c5bcd0c289e383f` |
+| `camport-0.1.14-armeabi-v7a.apk` | 24,473,894 B | `bba45d071303fed8fb22d803b779e07a65faa66e1da0ab111fad8fb80ec46503` |
+| `camport-0.1.14-x86_64.apk` | 30,963,375 B | `ef3f7e6a193c059df652273e2064e87e3edb8d069728eefe207cd900892aaf45` |
+| `BUILD-INFO.json` | 542 B | `b8fe9b20c56f191fc6948ae03b39174cfe3f971c9f8f98b9edc7f7068f29c355` |
+| `SHA256SUMS.txt` | 459 B | `834edca0522b6df47232fccf5d7e47718d02f426f9b2e1db313841f69f7aa8d5` |
+
+- 重新下载六个公开附件，`shasum -a 256 -c SHA256SUMS.txt` 全部通过，资产摘要与
+  GitHub API 一致。`tool/check_release_apk.py --abi-layout` 确认四包 ABI 内容与
+  无开发诊断前缀；`tool/verify_release_apks.py --version 0.1.14 --build-number 16`
+  验证四包为 `com.example.camport 0.1.14`、ABI `versionCode` 偏移
+  （`16` / `2016` / `1016` / `4016`）及项目签名，签名证书 SHA-256 均为
+  `a1353154ca70fa3e9ca0acfe7a5f0cb96ef55c31d758bbfd0d06cada178a8938`。
+- 本版包含 V4 首页/日历/队列/详情与平板布局改版、导入队列照片缩略图与全屏预览、
+  RAW 预览写入队列缓存及已核验 JPEG/PNG/ARW/DNG/CR2 的 MediaStore 缩略图回退。
+  真机记录见 [V4 验收](V4-Acceptance.md)。
 
 ### Android v0.1.13 · Wi-Fi 路由修复与 V5 收尾
 
