@@ -2210,6 +2210,7 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
     for (final (batchFiles, batchTarget) in _importBatches(resolved, files)) {
       await queue.add(
         cameraId: cameraId,
+        thumbnailNamespace: profile?.id == cameraId ? thumbnailNamespace : null,
         files: batchFiles,
         target: batchTarget,
       );
@@ -2239,6 +2240,7 @@ class AppRuntime extends ChangeNotifier with WidgetsBindingObserver {
     for (final (batchFiles, batchTarget) in _importBatches(resolved, files)) {
       final result = await queue.addOrReuse(
         cameraId: cameraId,
+        thumbnailNamespace: profile?.id == cameraId ? thumbnailNamespace : null,
         files: batchFiles,
         target: batchTarget,
       );

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -448,8 +449,10 @@ class _CameraCalendarScreenState extends State<CameraCalendarScreen>
         builder: (context, _) {
           final counts = calendar.countsByDay;
           final wide = galleryLandscape(context);
+          final tablet = MediaQuery.sizeOf(context).shortestSide >= 600;
+          final tabletLandscape = wide && tablet;
+          final inset = tablet ? (wide ? 26.0 : 24.0) : (wide ? 18.0 : 16.0);
           final progress = _buildCameraStatus(context);
-          final month = _buildCalendar(context, counts, wide: wide);
           final shortcuts = _buildDateShortcuts(context, counts, preferences);
           return Scaffold(
             appBar: AppBar(
@@ -506,41 +509,74 @@ class _CameraCalendarScreenState extends State<CameraCalendarScreen>
             ),
             body: SafeArea(
               top: false,
-              child: SingleChildScrollView(
-                padding: EdgeInsets.fromLTRB(
-                  wide ? 26 : 16,
-                  0,
-                  wide ? 26 : 16,
-                  12,
-                ),
-                child: wide
-                    ? Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Expanded(
-                            child: Column(
+              child: tabletLandscape
+                  ? Padding(
+                      padding: EdgeInsets.fromLTRB(inset, 0, inset, 12),
+                      child: CustomScrollView(
+                        slivers: [
+                          SliverToBoxAdapter(
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                progress,
-                                const SizedBox(height: 14),
-                                shortcuts,
+                                Expanded(child: progress),
+                                const SizedBox(width: 20),
+                                Expanded(child: shortcuts),
                               ],
                             ),
                           ),
-                          const SizedBox(width: 20),
-                          Expanded(child: month),
-                        ],
-                      )
-                    : Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          progress,
-                          const SizedBox(height: 14),
-                          month,
-                          const SizedBox(height: 9),
-                          shortcuts,
+                          const SliverToBoxAdapter(child: SizedBox(height: 14)),
+                          SliverLayoutBuilder(
+                            builder: (context, constraints) =>
+                                SliverToBoxAdapter(
+                                  child: _buildCalendar(
+                                    context,
+                                    counts,
+                                    wide: wide,
+                                    availableHeight:
+                                        constraints.viewportMainAxisExtent -
+                                        constraints.precedingScrollExtent,
+                                  ),
+                                ),
+                          ),
                         ],
                       ),
-              ),
+                    )
+                  : SingleChildScrollView(
+                      padding: EdgeInsets.fromLTRB(inset, 0, inset, 12),
+                      child: wide
+                          ? Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Expanded(
+                                  child: Column(
+                                    children: [
+                                      progress,
+                                      const SizedBox(height: 14),
+                                      shortcuts,
+                                    ],
+                                  ),
+                                ),
+                                const SizedBox(width: 20),
+                                Expanded(
+                                  child: _buildCalendar(
+                                    context,
+                                    counts,
+                                    wide: wide,
+                                  ),
+                                ),
+                              ],
+                            )
+                          : Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                progress,
+                                const SizedBox(height: 14),
+                                _buildCalendar(context, counts, wide: wide),
+                                const SizedBox(height: 9),
+                                shortcuts,
+                              ],
+                            ),
+                    ),
             ),
             bottomNavigationBar: GallerySelectionBar(
               selectedCount: calendar.selection.count,
@@ -749,6 +785,7 @@ class _CameraCalendarScreenState extends State<CameraCalendarScreen>
     BuildContext context,
     Map<String, int> counts, {
     required bool wide,
+    double? availableHeight,
   }) {
     final theme = Theme.of(context);
     final palette = context.prototype;
@@ -765,13 +802,58 @@ class _CameraCalendarScreenState extends State<CameraCalendarScreen>
               latest == null || key.compareTo(latest) > 0 ? key : latest,
         );
     final focus = _focusedDate ?? latestKey;
-    final weeks =
-        (_month.weekday -
+    int weeksIn(DateTime month) =>
+        (month.weekday -
             DateTime.monday +
-            DateUtils.getDaysInMonth(_month.year, _month.month) +
+            DateUtils.getDaysInMonth(month.year, month.month) +
             6) ~/
         7;
-    return _surface(
+    final weeks = weeksIn(_month);
+    final weekdayHeight = (wide ? 18.0 : 31.0) * math.max(1.0, scale);
+    final gridHeight = weeks * (cellHeight + 4);
+    final pager = LayoutBuilder(
+      builder: (context, constraints) =>
+          NotificationListener<ScrollStartNotification>(
+            onNotification: (event) {
+              if (event.dragDetails != null) _userNavigated = true;
+              return false;
+            },
+            child: PageView.builder(
+              controller: _pager,
+              itemCount: _monthCount,
+              onPageChanged: (page) {
+                setState(() {
+                  _page = page;
+                  _month = _monthFor(page);
+                });
+              },
+              itemBuilder: (context, page) {
+                final month = _monthFor(page);
+                final height = availableHeight == null
+                    ? cellHeight
+                    : constraints.maxHeight / weeksIn(month) - 4;
+                return OverflowBox(
+                  alignment: Alignment.topCenter,
+                  minHeight: 0,
+                  maxHeight: 6 * (height + 4),
+                  child: GalleryMonthGrid(
+                    month: month,
+                    counts: counts,
+                    cellHeight: height,
+                    inlineCounts: inlineCounts,
+                    focusedDate: focus,
+                    today: todayKey,
+                    onSelectDate: (date) {
+                      setState(() => _focusedDate = date);
+                      _openFiles(date);
+                    },
+                  ),
+                );
+              },
+            ),
+          ),
+    );
+    final surface = _surface(
       context,
       padding: wide
           ? const EdgeInsets.fromLTRB(8, 2, 8, 6)
@@ -806,7 +888,7 @@ class _CameraCalendarScreenState extends State<CameraCalendarScreen>
             ],
           ),
           SizedBox(
-            height: (wide ? 18 : 31) * (scale > 1 ? scale : 1),
+            height: weekdayHeight,
             child: Row(
               children: [
                 for (final day in '一二三四五六日'.split(''))
@@ -818,44 +900,20 @@ class _CameraCalendarScreenState extends State<CameraCalendarScreen>
               ],
             ),
           ),
-          SizedBox(
-            height: weeks * (cellHeight + 4),
-            child: NotificationListener<ScrollStartNotification>(
-              onNotification: (event) {
-                if (event.dragDetails != null) _userNavigated = true;
-                return false;
-              },
-              child: PageView.builder(
-                controller: _pager,
-                itemCount: _monthCount,
-                onPageChanged: (page) {
-                  setState(() {
-                    _page = page;
-                    _month = _monthFor(page);
-                  });
-                },
-                itemBuilder: (context, page) => OverflowBox(
-                  alignment: Alignment.topCenter,
-                  minHeight: 0,
-                  maxHeight: 6 * (cellHeight + 4),
-                  child: GalleryMonthGrid(
-                    month: _monthFor(page),
-                    counts: counts,
-                    cellHeight: cellHeight,
-                    inlineCounts: inlineCounts,
-                    focusedDate: focus,
-                    today: todayKey,
-                    onSelectDate: (date) {
-                      setState(() => _focusedDate = date);
-                      _openFiles(date);
-                    },
-                  ),
-                ),
-              ),
-            ),
-          ),
+          if (availableHeight != null)
+            Expanded(child: pager)
+          else
+            SizedBox(height: gridHeight, child: pager),
         ],
       ),
+    );
+    if (availableHeight == null) return surface;
+    return SizedBox(
+      height: math.max(
+        availableHeight,
+        gridHeight + weekdayHeight + 56 * math.max(1.0, scale),
+      ),
+      child: surface,
     );
   }
 

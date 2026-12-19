@@ -62,6 +62,7 @@ final class TransferJob {
     this.cameraId = '',
     this.fileName = '',
     this.sourceVersion,
+    this.thumbnailCacheKey,
     this.sourceCapturedAt,
     this.sourceName,
     this.sourceDirectory,
@@ -93,6 +94,7 @@ final class TransferJob {
   final String cameraId;
   final String fileName;
   final String? sourceVersion;
+  final String? thumbnailCacheKey;
   final DateTime? sourceCapturedAt;
 
   /// Names and directory are the camera's original metadata, never the
@@ -152,6 +154,7 @@ final class TransferJob {
     totalBytes: totalBytes,
     attemptCount: attemptCount ?? this.attemptCount,
     sourceVersion: sourceVersion,
+    thumbnailCacheKey: thumbnailCacheKey,
     sourceCapturedAt: sourceCapturedAt,
     sourceName: sourceName,
     sourceDirectory: sourceDirectory,
@@ -182,6 +185,7 @@ final class TransferJob {
     'attemptCount': attemptCount,
     'lastError': lastError,
     'sourceVersion': sourceVersion,
+    if (thumbnailCacheKey != null) 'thumbnailCacheKey': thumbnailCacheKey,
     'sourceCapturedAt': sourceCapturedAt?.toUtc().toIso8601String(),
     'sourceName': sourceName,
     'sourceDirectory': sourceDirectory,
@@ -221,6 +225,7 @@ final class TransferJob {
       cameraId: json['cameraId'] as String? ?? '',
       fileName: json['fileName'] as String? ?? '',
       sourceVersion: json['sourceVersion'] as String?,
+      thumbnailCacheKey: json['thumbnailCacheKey'] as String?,
       sourceName: json['sourceName'] as String?,
       sourceDirectory: json['sourceDirectory'] as String?,
       photoIdentity: json['photoIdentity'] as String?,

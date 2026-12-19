@@ -179,6 +179,7 @@ class _DebugCornerBadge extends StatelessWidget {
                     child: Text(
                       'DEBUG',
                       style: TextStyle(
+                        fontFamily: AppTypography.family,
                         color: Color(0xFF4B5662),
                         fontSize: 8,
                         fontWeight: FontWeight.w600,

@@ -39,11 +39,23 @@ abstract interface class SharedStorageBackend {
   Future<String> hashPhoto(String mediaStoreUri, int expectedSize);
 }
 
-final class MethodChannelSharedStorageBackend implements SharedStorageBackend {
+abstract interface class PublishedThumbnailSource {
+  Future<Uint8List?> readThumbnail(String mediaStoreUri, int expectedSize);
+}
+
+final class MethodChannelSharedStorageBackend
+    implements SharedStorageBackend, PublishedThumbnailSource {
   const MethodChannelSharedStorageBackend({MethodChannel? channel})
     : _channel = channel ?? const MethodChannel('camport/shared_storage');
 
   final MethodChannel _channel;
+
+  @override
+  Future<Uint8List?> readThumbnail(String mediaStoreUri, int expectedSize) =>
+      _channel.invokeMethod<Uint8List>('readThumbnail', {
+        'uri': mediaStoreUri,
+        'size': expectedSize,
+      });
 
   @override
   Future<Uint8List> readPhoto(String mediaStoreUri, int expectedSize) async {

@@ -8,7 +8,9 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:camport/app/app_runtime.dart';
 import 'package:camport/app/app_theme.dart';
+import 'package:camport/app/prototype_widgets.dart';
 import 'package:camport/data/local/shared_storage.dart';
+import 'package:camport/data/local/thumbnail_disk_cache.dart';
 import 'package:camport/domain/models/camera_file.dart';
 import 'package:camport/domain/models/transfer_job.dart';
 import 'package:camport/domain/models/transfer_progress.dart';
@@ -17,6 +19,8 @@ import 'package:camport/domain/ports/import_destination.dart';
 import 'package:camport/features/gallery/gallery_import_dialog.dart';
 import 'package:camport/features/import_queue/import_queue_screen.dart';
 import 'package:camport/platform/transfer_background.dart';
+
+import 'orientation_fixtures.dart';
 
 class ReverifyBackground extends TransferBackground {
   ReverifyBackground()
@@ -78,7 +82,8 @@ class ReverifySource implements CameraAdapter {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
-class FakeSharedStorage implements SharedStorageBackend {
+class FakeSharedStorage
+    implements SharedStorageBackend, PublishedThumbnailSource {
   FakeSharedStorage(this.root) {
     Directory(root).createSync(recursive: true);
   }
@@ -87,6 +92,26 @@ class FakeSharedStorage implements SharedStorageBackend {
   final entries = <String, String>{};
   bool unavailable = false;
   bool loseAcknowledgement = false;
+  Uint8List? thumbnailBytes;
+  bool thumbnailFails = false;
+  int thumbnailReads = 0;
+
+  @override
+  Future<Uint8List?> readThumbnail(
+    String mediaStoreUri,
+    int expectedSize,
+  ) async {
+    thumbnailReads++;
+    if (thumbnailFails) {
+      throw PlatformException(
+        code: 'shared_storage_error',
+        message: 'thumbnail unavailable',
+      );
+    }
+    final path = entries[mediaStoreUri];
+    if (path == null || File(path).lengthSync() != expectedSize) return null;
+    return thumbnailBytes;
+  }
 
   String _path(String displayName, String relativePath) =>
       '$root/$relativePath/$displayName';
@@ -551,6 +576,224 @@ void main() {
     expect(source.downloads, 2);
   });
 
+  testWidgets(
+    'offline restart restores only valid thumbnails and supports zoom',
+    (tester) async {
+      const namespace = 'camera-1/card-a';
+      String keyFor(CameraFile file) => ThumbnailDiskCache.keyFor(
+        namespace,
+        file.id,
+        file.thumbnailKey,
+        file.byteLength,
+        file.capturedAt,
+      );
+      await tester.runAsync(() async {
+        await runtime.cache.write(keyFor(raw), portraitJpeg());
+        await runtime.cache.write(keyFor(jpeg), Uint8List.fromList([1, 2, 3]));
+        await runtime.queue.add(
+          cameraId: 'camera-1',
+          thumbnailNamespace: namespace,
+          files: [raw, jpeg],
+          destination: runtime.importDirectory,
+        );
+        await reopen(null, offline: true);
+      });
+      final jobs = runtime.queue.jobs;
+      expect(jobs.first.thumbnailCacheKey, keyFor(raw));
+      expect(runtime.thumbnailNamespace, isNull);
+      await tester.pumpWidget(
+        MaterialApp(home: ImportQueueScreen(runtime: runtime)),
+      );
+      Finder thumb(TransferJob job) =>
+          find.byKey(Key('job-thumbnail-${job.id}'));
+      final folder = find.byWidgetPredicate(
+        (widget) => widget is PrototypeIcon && widget.name == 'folder',
+      );
+      final valid = find.descendant(
+        of: thumb(jobs.first),
+        matching: find.byType(RawImage),
+      );
+      await pumpUntil(
+        tester,
+        () =>
+            valid.evaluate().isNotEmpty &&
+            tester.widget<RawImage>(valid).image != null,
+      );
+      expect(valid, findsOneWidget);
+      expect(
+        find.descendant(of: thumb(jobs.last), matching: folder),
+        findsOneWidget,
+      );
+      await tester.tap(thumb(jobs.first));
+      await tester.pumpAndSettle();
+      final hint = find.text('点击查看大图');
+      await pumpUntil(tester, () => hint.evaluate().isNotEmpty);
+      expect(hint, findsOneWidget);
+      await tester.tap(find.byKey(const Key('detail-photo')));
+      await tester.pumpAndSettle();
+      final image = find.byKey(const Key('photo-viewer-image'));
+      await pumpUntil(
+        tester,
+        () => image.evaluate().isNotEmpty && tester.getSize(image).width > 0,
+      );
+      final controller = tester
+          .widget<InteractiveViewer>(find.byType(InteractiveViewer))
+          .transformationController!;
+      final backdrop = tester.getRect(
+        find.byKey(const Key('photo-viewer-backdrop')),
+      );
+      final focal = tester.getCenter(image) - backdrop.topLeft;
+      for (final scale in [2.0, 1.0]) {
+        await tester.tap(image);
+        await tester.pumpAndSettle();
+        expect(controller.value.getMaxScaleOnAxis(), scale);
+        expect(controller.toScene(focal), focal);
+      }
+      await tester.tapAt(backdrop.topLeft + const Offset(5, 5));
+      await tester.pumpAndSettle();
+      expect(find.text('导入详情'), findsOneWidget);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      await tester.tap(thumb(jobs.last));
+      await tester.pumpAndSettle();
+      await pumpUntil(
+        tester,
+        () =>
+            find
+                .byKey(const Key('detail-photo-fallback'))
+                .evaluate()
+                .isNotEmpty &&
+            hint.evaluate().isEmpty,
+      );
+      expect(find.byKey(const Key('detail-photo-fallback')), findsOneWidget);
+      expect(source.downloads, 0);
+      await closeWithPump(tester);
+    },
+  );
+
+  testWidgets(
+    'upgraded completed job shows a verified local thumbnail without cache key',
+    (tester) async {
+      final storage = FakeSharedStorage('${root.path}/shared');
+      await tester.runAsync(() async {
+        await reopen(null, storage: storage);
+        await runtime.importFiles('camera-1', [jpeg]);
+        await waitCompleted();
+        final job = runtime.queue.jobs.single;
+        expect(job.thumbnailCacheKey, isNull);
+        expect(job.verification, PublicationStatus.matched);
+        expect(job.isSharedStorage, isTrue);
+        storage.thumbnailBytes = portraitJpeg();
+        await reopen(null, storage: storage, offline: true);
+      });
+      final job = runtime.queue.jobs.single;
+      await tester.pumpWidget(
+        MaterialApp(home: ImportQueueScreen(runtime: runtime)),
+      );
+      final thumb = find.byKey(Key('job-thumbnail-${job.id}'));
+      final image = find.descendant(of: thumb, matching: find.byType(RawImage));
+      Finder folder() => find.descendant(
+        of: thumb,
+        matching: find.byWidgetPredicate(
+          (widget) => widget is PrototypeIcon && widget.name == 'folder',
+        ),
+      );
+      await pumpUntil(tester, () => image.evaluate().isNotEmpty);
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pump();
+      expect(image, findsOneWidget);
+      expect(folder(), findsNothing);
+      expect(storage.thumbnailReads, 1);
+      expect(source.downloads, 1);
+      await closeWithPump(tester);
+    },
+  );
+
+  testWidgets(
+    'unavailable local thumbnail falls back to folder without camera traffic',
+    (tester) async {
+      final storage = FakeSharedStorage('${root.path}/shared');
+      await tester.runAsync(() async {
+        await reopen(null, storage: storage);
+        await runtime.importFiles('camera-1', [jpeg]);
+        await waitCompleted();
+        storage.thumbnailFails = true;
+        await reopen(null, storage: storage, offline: true);
+      });
+      final job = runtime.queue.jobs.single;
+      await tester.pumpWidget(
+        MaterialApp(home: ImportQueueScreen(runtime: runtime)),
+      );
+      final thumb = find.byKey(Key('job-thumbnail-${job.id}'));
+      final folder = find.descendant(
+        of: thumb,
+        matching: find.byWidgetPredicate(
+          (widget) => widget is PrototypeIcon && widget.name == 'folder',
+        ),
+      );
+      await pumpUntil(
+        tester,
+        () => folder.evaluate().isNotEmpty && storage.thumbnailReads == 1,
+      );
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pump();
+      expect(folder, findsOneWidget);
+      expect(
+        find.descendant(of: thumb, matching: find.byType(RawImage)),
+        findsNothing,
+      );
+      expect(storage.thumbnailReads, 1);
+      expect(source.downloads, 1);
+      await closeWithPump(tester);
+    },
+  );
+
+  testWidgets(
+    'completed RAW uses a shared thumbnail when its cache is unavailable',
+    (tester) async {
+      final storage = FakeSharedStorage('${root.path}/shared-raw');
+      await tester.runAsync(() async {
+        await reopen(null, storage: storage);
+        await runtime.importFiles('camera-1', [raw]);
+        await waitCompleted();
+        final job = runtime.queue.jobs.single;
+        expect(job.fileName, endsWith('.ARW'));
+        expect(job.verification, PublicationStatus.matched);
+        expect(job.isSharedStorage, isTrue);
+        storage.thumbnailBytes = portraitJpeg();
+        await reopen(null, storage: storage, offline: true);
+      });
+      final job = runtime.queue.jobs.single;
+      await tester.pumpWidget(
+        MaterialApp(home: ImportQueueScreen(runtime: runtime)),
+      );
+      final thumb = find.byKey(Key('job-thumbnail-${job.id}'));
+      final image = find.descendant(of: thumb, matching: find.byType(RawImage));
+      await pumpUntil(tester, () => image.evaluate().isNotEmpty);
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pump();
+      expect(image, findsOneWidget);
+      expect(storage.thumbnailReads, 1);
+      expect(
+        find.descendant(
+          of: thumb,
+          matching: find.byWidgetPredicate(
+            (widget) => widget is PrototypeIcon && widget.name == 'folder',
+          ),
+        ),
+        findsNothing,
+      );
+      await tester.tap(thumb);
+      await tester.pumpAndSettle();
+      final hint = find.text('点击查看大图');
+      await pumpUntil(tester, () => hint.evaluate().isNotEmpty);
+      expect(hint, findsOneWidget);
+      expect(find.byKey(const Key('detail-photo-fallback')), findsNothing);
+      expect(source.downloads, 1);
+      await closeWithPump(tester);
+    },
+  );
+
   testWidgets('unconfirmed job shows 待核实 with reason and a reverify action', (
     tester,
   ) async {
@@ -580,7 +823,7 @@ void main() {
       tester,
       () => runtime.queue.jobs.single.verification == PublicationStatus.matched,
     );
-    expect(find.text('已完成'), findsOneWidget);
+    expect(find.text('已完成'), findsNWidgets(2));
     expect(runtime.queue.jobs.single.verification, PublicationStatus.matched);
     expect(source.downloads, 1);
     await closeWithPump(tester);
@@ -607,7 +850,7 @@ void main() {
       await tester.pump();
 
       expect(find.text('已完成 1 / 2'), findsOneWidget);
-      expect(find.text('8.0 KB'), findsOneWidget);
+      expect(find.text('8.0 KB'), findsNWidgets(2));
       expect(find.text('等待相机重新连接'), findsOneWidget);
       final overall = tester.widget<LinearProgressIndicator>(
         find.byKey(const Key('queue-overall-progress')),
@@ -722,7 +965,7 @@ void main() {
       );
       await tester.pump();
       expect(runtime.queue.jobs.single.state, TransferState.cancelled);
-      expect(find.text('已取消'), findsOneWidget);
+      expect(find.text('已取消'), findsNWidgets(2));
       // The button-triggered write runs in the widget test's fake-async zone,
       // so drain close() while frames can still be pumped.
       await closeWithPump(tester);
@@ -749,9 +992,10 @@ void main() {
     );
     await tester.pump();
     expect(find.textContaining('失败'), findsOneWidget);
+    expect(find.text('相机暂不可用'), findsOneWidget);
     await tester.tap(find.text(raw.name));
     await tester.pumpAndSettle();
-    expect(find.textContaining('相机暂不可用'), findsOneWidget);
+    expect(find.text('相机暂不可用'), findsOneWidget);
     await tester.pageBack();
     await tester.pumpAndSettle();
 
@@ -936,7 +1180,16 @@ void main() {
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
       for (final theme in [AppTheme.light, AppTheme.dark]) {
-        for (final size in [const Size(390, 844), const Size(844, 390)]) {
+        for (final size in const [
+          Size(320, 568),
+          Size(568, 320),
+          Size(390, 844),
+          Size(844, 390),
+          Size(668, 1069),
+          Size(1069, 668),
+          Size(800, 1280),
+          Size(1280, 800),
+        ]) {
           tester.view.physicalSize = size;
           tester.view.devicePixelRatio = 1;
           await tester.pumpWidget(
@@ -949,6 +1202,25 @@ void main() {
           expect(tester.takeException(), isNull);
           expect(find.text('已完成 2 / 2'), findsOneWidget);
           expect(find.text('已完成'), findsNWidgets(2));
+          final wide = size.width > size.height;
+          final tablet = size.shortestSide >= 600;
+          final summary = tester.getRect(
+            find.byKey(const Key('queue-summary')),
+          );
+          final list = tester.getRect(
+            wide
+                ? find.byKey(const Key('queue-list'))
+                : find.byKey(ValueKey(job.id)),
+          );
+          if (wide && !tablet) {
+            expect(summary.width, 200);
+            expect(list.left, greaterThan(summary.right));
+          } else {
+            expect(list.top, greaterThanOrEqualTo(summary.bottom));
+          }
+          if (wide) {
+            expect(list.bottom, closeTo(size.height - (tablet ? 12 : 8), 1));
+          }
           expect(
             find.byKey(const Key('queue-overall-progress')),
             findsOneWidget,
@@ -958,6 +1230,23 @@ void main() {
           await tester.pumpAndSettle();
           expect(tester.takeException(), isNull);
           expect(find.text('保存目标'), findsOneWidget);
+          final photo = tester.getRect(find.byKey(const Key('detail-photo')));
+          if (wide) {
+            expect(size.width - photo.right, tablet ? 320 : 236);
+            expect(photo.bottom, size.height);
+          } else {
+            expect(photo.left, tablet ? 24 : 16);
+            expect(
+              photo.height,
+              closeTo(
+                (photo.width * (tablet ? 2 / 3 : 3 / 4)).clamp(
+                  0,
+                  tablet ? 430 : 300,
+                ),
+                1,
+              ),
+            );
+          }
           expect(find.text('保存位置'), findsOneWidget);
           expect(find.text(job.mediaStoreUri!), findsOneWidget);
           expect(find.text('查看本机照片'), findsOneWidget);

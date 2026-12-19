@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 
@@ -244,18 +243,8 @@ class ThumbnailRepository extends ChangeNotifier {
     _pump();
   }
 
-  // Bump when the rendered thumbnail pipeline changes (for example EXIF
-  // orientation handling) so stale local images cannot survive the fix.
-  static const _thumbnailCacheVersion = 'thumbnail-v3';
-
-  String _diskKey(_ThumbnailKey key) => jsonEncode([
-    _thumbnailCacheVersion,
-    key.$1,
-    key.$2,
-    key.$3,
-    key.$4,
-    key.$5?.toIso8601String(),
-  ]);
+  String _diskKey(_ThumbnailKey key) =>
+      ThumbnailDiskCache.keyFor(key.$1, key.$2, key.$3, key.$4, key.$5);
 
   Future<void> _removeDisk(_ThumbnailKey key) async {
     try {

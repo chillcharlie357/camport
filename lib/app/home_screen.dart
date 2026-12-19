@@ -232,12 +232,12 @@ class _CameraHomeScreenState extends State<CameraHomeScreen> {
             final wide =
                 constraints.maxWidth >= 520 &&
                 constraints.maxWidth > constraints.maxHeight;
-            final canvasWidth = wide ? 806.0 : 380.0;
+            final tablet = MediaQuery.sizeOf(context).shortestSide >= 600;
+            final tabletWide = tablet && wide;
+            final inset = tablet ? (wide ? 26.0 : 24.0) : (wide ? 18.0 : 16.0);
             return Center(
               child: SizedBox(
-                width: constraints.maxWidth < canvasWidth
-                    ? constraints.maxWidth
-                    : canvasWidth,
+                width: constraints.maxWidth,
                 height: constraints.maxHeight,
                 child: MediaQuery(
                   data: MediaQuery.of(context)
@@ -257,6 +257,7 @@ class _CameraHomeScreenState extends State<CameraHomeScreen> {
                               connected: connected,
                               model: profile?.displayName,
                               wide: wide,
+                              expanded: tabletWide,
                             );
                             final actions = connected
                                 ? Column(
@@ -299,69 +300,6 @@ class _CameraHomeScreenState extends State<CameraHomeScreen> {
                                       ),
                                     ],
                                   );
-                            final savedSection = saved.isEmpty
-                                ? null
-                                : Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.stretch,
-                                    children: [
-                                      Padding(
-                                        padding: EdgeInsets.fromLTRB(
-                                          3,
-                                          12,
-                                          3,
-                                          10,
-                                        ),
-                                        child: Text(
-                                          '已保存的相机',
-                                          style: AppTypography.style(
-                                            fontSize: 14,
-                                            fontWeight: 550,
-                                            color: palette.foreground,
-                                          ),
-                                        ),
-                                      ),
-                                      PrototypeCard(
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 14,
-                                        ),
-                                        child: Column(
-                                          children: [
-                                            for (final entry in saved)
-                                              PrototypeRow(
-                                                icon: 'cam',
-                                                title: entry.displayName,
-                                                semanticIdentifier:
-                                                    'saved-camera-${semanticsIdPart(entry.id)}',
-                                                subtitle:
-                                                    connected &&
-                                                        profile?.id == entry.id
-                                                    ? '管理当前连接'
-                                                    : (_lastSeen(entry) ??
-                                                          '点击重新连接'),
-                                                onTap:
-                                                    connected &&
-                                                        profile?.id == entry.id
-                                                    ? () => _showManage(entry)
-                                                    : () => _openConnection(
-                                                        saved: entry,
-                                                      ),
-                                              ),
-                                            PrototypeRow(
-                                              icon: 'options',
-                                              title: '管理连接',
-                                              subtitle: '查看设备与连接记录',
-                                              bottomBorder: false,
-                                              semanticIdentifier:
-                                                  'manage-connections',
-                                              onTap: () =>
-                                                  _chooseCamera(manage: true),
-                                            ),
-                                          ],
-                                        ),
-                                      ),
-                                    ],
-                                  );
                             final otherRows = <Widget>[
                               PrototypeRow(
                                 icon: 'wifi',
@@ -386,43 +324,77 @@ class _CameraHomeScreenState extends State<CameraHomeScreen> {
                                 },
                               ),
                             ];
-                            final otherSection = PrototypeCard(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 14,
+                            final savedRows = [
+                              for (final entry in saved)
+                                PrototypeRow(
+                                  icon: 'cam',
+                                  title: entry.displayName,
+                                  semanticIdentifier:
+                                      'saved-camera-${semanticsIdPart(entry.id)}',
+                                  subtitle: connected && profile?.id == entry.id
+                                      ? '管理当前连接'
+                                      : (_lastSeen(entry) ?? '点击重新连接'),
+                                  onTap: connected && profile?.id == entry.id
+                                      ? () => _showManage(entry)
+                                      : () => _openConnection(saved: entry),
+                                ),
+                              PrototypeRow(
+                                icon: 'options',
+                                title: '管理连接',
+                                subtitle: '查看设备与连接记录',
+                                bottomBorder: false,
+                                semanticIdentifier: 'manage-connections',
+                                onTap: () => _chooseCamera(manage: true),
                               ),
-                              child: Column(children: otherRows),
-                            );
+                            ];
                             final left = Column(
                               crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: [hero, actions],
+                              children: [
+                                if (tabletWide) Expanded(child: hero) else hero,
+                                actions,
+                              ],
+                            );
+                            final sections = Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                if (saved.isNotEmpty) ...[
+                                  Padding(
+                                    padding: EdgeInsets.fromLTRB(
+                                      3,
+                                      tabletWide ? 4 : 12,
+                                      3,
+                                      10,
+                                    ),
+                                    child: Text(
+                                      '已保存的相机',
+                                      style: AppTypography.style(
+                                        fontSize: 14,
+                                        fontWeight: 550,
+                                        color: palette.foreground,
+                                      ),
+                                    ),
+                                  ),
+                                  _homeCard(savedRows, tabletWide),
+                                  if (tabletWide) const SizedBox(height: 14),
+                                ],
+                                _homeCard(otherRows, tabletWide),
+                              ],
                             );
                             final content = wide
                                 ? Row(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
+                                    crossAxisAlignment: tabletWide
+                                        ? CrossAxisAlignment.stretch
+                                        : CrossAxisAlignment.start,
                                     children: [
                                       Expanded(child: left),
                                       const SizedBox(width: 20),
-                                      Expanded(
-                                        child: Column(
-                                          crossAxisAlignment:
-                                              CrossAxisAlignment.stretch,
-                                          children: [
-                                            ?savedSection,
-                                            otherSection,
-                                          ],
-                                        ),
-                                      ),
+                                      Expanded(child: sections),
                                     ],
                                   )
                                 : Column(
                                     crossAxisAlignment:
                                         CrossAxisAlignment.stretch,
-                                    children: [
-                                      left,
-                                      ?savedSection,
-                                      otherSection,
-                                    ],
+                                    children: [left, sections],
                                   );
                             final notice = runtime.cameraNetworkNotice;
                             final reconnecting =
@@ -443,11 +415,62 @@ class _CameraHomeScreenState extends State<CameraHomeScreen> {
                                   )
                                 : null;
                             final appVersion = widget.appVersion;
+                            if (tabletWide) {
+                              return Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  if (banner != null)
+                                    Padding(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 26,
+                                      ),
+                                      child: banner,
+                                    ),
+                                  Expanded(
+                                    child: Padding(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 26,
+                                      ),
+                                      child: TweenAnimationBuilder<double>(
+                                        key: ValueKey(connected),
+                                        tween: Tween(begin: 0.35, end: 1),
+                                        duration:
+                                            MediaQuery.disableAnimationsOf(
+                                              context,
+                                            )
+                                            ? Duration.zero
+                                            : const Duration(milliseconds: 190),
+                                        curve: Curves.easeOut,
+                                        builder: (context, opacity, child) =>
+                                            Opacity(
+                                              opacity: opacity,
+                                              child: child,
+                                            ),
+                                        child: content,
+                                      ),
+                                    ),
+                                  ),
+                                  appVersion == null
+                                      ? const SizedBox(height: 12)
+                                      : Padding(
+                                          padding: const EdgeInsets.fromLTRB(
+                                            26,
+                                            10,
+                                            26,
+                                            12,
+                                          ),
+                                          child: _HomeVersionLabel(
+                                            version: appVersion,
+                                          ),
+                                        ),
+                                ],
+                              );
+                            }
                             return CustomScrollView(
                               slivers: [
                                 SliverPadding(
                                   padding: EdgeInsets.symmetric(
-                                    horizontal: wide ? 26 : 16,
+                                    horizontal: inset,
                                   ),
                                   sliver: SliverToBoxAdapter(
                                     child: Column(
@@ -486,9 +509,9 @@ class _CameraHomeScreenState extends State<CameraHomeScreen> {
                                         ? SizedBox(height: wide ? 12 : 10)
                                         : Padding(
                                             padding: EdgeInsets.fromLTRB(
-                                              wide ? 26 : 16,
+                                              inset,
                                               14,
-                                              wide ? 26 : 16,
+                                              inset,
                                               wide ? 12 : 10,
                                             ),
                                             child: _HomeVersionLabel(
@@ -512,6 +535,32 @@ class _CameraHomeScreenState extends State<CameraHomeScreen> {
       ),
     );
   }
+}
+
+Widget _homeCard(List<Widget> rows, bool stretch) {
+  if (!stretch) {
+    return PrototypeCard(
+      padding: const EdgeInsets.symmetric(horizontal: 14),
+      child: Column(children: rows),
+    );
+  }
+  return Expanded(
+    child: PrototypeCard(
+      margin: EdgeInsets.zero,
+      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 6),
+      child: LayoutBuilder(
+        builder: (context, constraints) => ListView(
+          primary: false,
+          padding: EdgeInsets.zero,
+          itemExtent: (constraints.maxHeight / rows.length).clamp(
+            72.0,
+            double.infinity,
+          ),
+          children: rows,
+        ),
+      ),
+    ),
+  );
 }
 
 class _HomeVersionLabel extends StatelessWidget {
@@ -665,16 +714,18 @@ class _Hero extends StatelessWidget {
     required this.connected,
     required this.model,
     required this.wide,
+    this.expanded = false,
   });
 
   final bool connected;
   final String? model;
   final bool wide;
+  final bool expanded;
 
   @override
   Widget build(BuildContext context) {
     return Container(
-      height: wide ? 178 : 236,
+      height: expanded ? null : (wide ? 178 : 236),
       margin: const EdgeInsets.only(top: 4, bottom: 14),
       clipBehavior: Clip.antiAlias,
       decoration: BoxDecoration(

@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:camport/app/app_runtime.dart';
 import 'package:camport/data/adapters/camera_session_factory.dart';
+import 'package:camport/data/local/thumbnail_disk_cache.dart';
 import 'package:camport/domain/models/camera_file.dart';
 import 'package:camport/domain/models/camera_page.dart';
 import 'package:camport/domain/models/camera_profile.dart';
@@ -41,6 +42,8 @@ class _Session extends RuntimeSource
   CameraProfile? profile;
   @override
   bool get connected => profile != null;
+  @override
+  String get cacheNamespace => 'simulated/card';
   @override
   Future<CameraProfile> connect(CameraProfile profile) async =>
       this.profile = profile;
@@ -139,6 +142,16 @@ void main() {
     }
     final job = runtime.queue.jobs.single;
     expect(job.state, TransferState.completed);
+    expect(
+      job.thumbnailCacheKey,
+      ThumbnailDiskCache.keyFor(
+        camera.cacheNamespace,
+        current.id,
+        current.thumbnailKey,
+        current.byteLength,
+        current.capturedAt,
+      ),
+    );
     expect(await target.isPublished(job), isTrue);
     expect(await File(job.destinationPath).readAsBytes(), camera.bytes);
     expect(camera.downloads, 1);

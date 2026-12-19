@@ -666,7 +666,10 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('查看本机照片'));
       await tester.pump();
-      await expectPortrait(tester);
+      await expectPortrait(
+        tester,
+        within: find.byKey(const Key('photo-viewer')),
+      );
       final saved = await tester.runAsync(
         () => File(job.destinationPath).readAsBytes(),
       );
@@ -778,10 +781,12 @@ void main() {
   testWidgets(
     'home and connection screens adapt to light, dark, portrait, and landscape',
     (tester) async {
-      addTearDown(() => tester.binding.setSurfaceSize(null));
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
       addTearDown(tester.platformDispatcher.clearPlatformBrightnessTestValue);
       tester.platformDispatcher.platformBrightnessTestValue = Brightness.dark;
-      await tester.binding.setSurfaceSize(const Size(390, 844));
+      tester.view.physicalSize = const Size(390, 844);
       await tester.pumpWidget(
         CameraTransferApp(runtimeFactory: () async => runtime),
       );
@@ -791,19 +796,39 @@ void main() {
       expect(darkHomeTitle.style?.fontSize, 26);
       expect(
         tester.getRect(find.byType(Image)),
-        const Rect.fromLTWH(21, 59, 348, 236),
+        const Rect.fromLTWH(16, 59, 358, 236),
       );
       expect(
         tester.getSize(find.widgetWithText(TextButton, '扫描相机二维码')),
-        const Size(348, 46),
+        const Size(358, 46),
       );
       expect(tester.takeException(), isNull);
 
-      await tester.binding.setSurfaceSize(const Size(844, 390));
+      for (final size in const [
+        Size(668, 1069),
+        Size(1069, 668),
+        Size(1280, 800),
+      ]) {
+        tester.view.physicalSize = size;
+        await tester.pumpAndSettle();
+        final cover = tester.getRect(find.byType(Image));
+        if (size.width > size.height) {
+          expect(cover.left, 26);
+          expect(cover.bottom, greaterThan(size.height - 175));
+          expect(
+            tester.getCenter(find.text('浏览本机缓存')).dy,
+            greaterThan(size.height * .65),
+          );
+        } else {
+          expect(cover.width, size.width - 48);
+        }
+        expect(tester.takeException(), isNull);
+      }
+      tester.view.physicalSize = const Size(844, 390);
       await tester.pumpAndSettle();
       expect(
         tester.getRect(find.byType(Image)),
-        const Rect.fromLTWH(45, 50, 367, 178),
+        const Rect.fromLTWH(18, 50, 394, 178),
       );
       expect(find.text('已连接相机 Wi-Fi？搜索相机'), findsOneWidget);
       expect(tester.takeException(), isNull);
@@ -819,7 +844,7 @@ void main() {
       await tester.pump();
       expect(tester.takeException(), isNull);
 
-      await tester.binding.setSurfaceSize(const Size(390, 844));
+      tester.view.physicalSize = const Size(390, 844);
       await tester.pumpAndSettle();
       expect(
         tester

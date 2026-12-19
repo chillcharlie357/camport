@@ -779,7 +779,7 @@ void main() {
         final canvas = tester.getRect(find.byKey(photoPreviewCanvasSurfaceKey));
         final sidePanel = tester.getRect(find.byKey(photoPreviewInfoPanelKey));
         expect(sidePanel.left, greaterThanOrEqualTo(canvas.right - 0.01));
-        expect(sidePanel.width, closeTo(844 * 252 / 806, 1));
+        expect(sidePanel.width, 252);
         expect(tester.takeException(), isNull);
         expect(harness.adapter.originalRequests, 0);
       },

@@ -2,17 +2,25 @@
 
 2026-12-16。按 2026-12-15 冻结的 [CamPort v4 设计基线](../design/baselines/camport-v4/README.md) 核对，其中首页已按亮色竖屏与暗色横屏参考复刻。全部图片来自真实 Flutter 页面与 widget harness，使用模拟相机和脱敏数据；它们不是 APK 或 Android 真机截图。真机验收状态见 [V4 验收](V4-Acceptance.md)。
 
+## 当前工作原型
+
+2026-12-19 的 [工作原型](../design/sony-transfer/CamPort-prototype.html) 和 Flutter 页面增加了平板布局。平板横屏时，首页两栏按可用高度伸展，日历在相机状态和快捷入口下方铺满剩余空间。导入队列的摘要在手机横屏时位于列表左侧，平板横屏时位于列表上方。
+
+导入队列使用对应文件的缓存缩略图，RAW 预览也会写入 512 px 队列缓存；已核验的 JPEG/PNG/ARW/DNG/CR2 任务没有可用缓存键时可使用 Android 系统缩略图，仍不可用或无法解码时显示文件夹图标。导入详情在竖屏时上图下文，横屏时左图右文，照片优先取缓存或系统缩略图。点击照片打开全屏预览，点击图片切换 2 倍缩放，点击空白关闭。内置字体子集缺少「轻」，应用提示使用「点击」。断网重启、旧任务无缓存键时的缩略图与失败回退、损坏缩略图和缩放交互由 `test/import_queue_reverify_test.dart` 覆盖，RAW 预览写入队列缓存由 `test/preview_service_test.dart` 覆盖。
+
+2026-12-19 已在 Android 17 平板实机覆盖离线首页、日历、导入队列、导入详情与全屏缩放/旋转；实机保留 10 条旧的任务并恢复了系统缩略图。同日连接真实第一代 ZV-E10 后完成了同步、图库、单图预览、拍摄详情与 JPEG/RAW 导入，并修复了新导入 RAW 行的缩略图显示（修复版离线复测通过）。手机尺寸、修复版连接状态复测及断线重连等仍未做真机核对，详见 [V4 验收](V4-Acceptance.md)。
+
 ## 运行方式
 
 视觉截图默认跳过，避免普通回归写出大图。需要显式指定输出目录：
 
 ```sh
 source scripts/dev.sh
-CAMPORT_V4_VISUAL_DIR=/private/tmp/camport-v4-visual-final \
+CAMPORT_V4_VISUAL_DIR="$PWD/output/camport-ui" \
   tool/flutterw --no-version-check test --no-pub test/v4_visual_test.dart
 ```
 
-2026-12-16 运行结果：`00:28 +4: All tests passed!`。四个用例分别渲染亮色竖屏、亮色横屏、暗色竖屏、暗色横屏；逻辑尺寸为 390×844 和 844×390，导出时按 1.5 倍像素比保存。
+当前截图测试覆盖手机 390×844、844×390 和平板 668×1069、1069×668，分别使用亮暗主题，共 8 组，按 1.5 倍像素比导出。模拟队列有 5 个任务，截图前等待缩略图解码完成。
 
 - 文件：`test/v4_visual_test.dart` 负责流程、截图和拼图，`test/v4_visual_fixtures.dart` 提供模拟相机、样片和文件夹具。
 - 字体：设计稿使用 `-apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif`。Flutter 主题和首页内置 `assets/fonts/Inter-VF.ttf`（拉丁与数字）与 `assets/fonts/NotoSansSC-VF.ttf`（中文），测试把二者同时加载到 `Inter`、`NotoSansSC`、`Roboto` 和 `FlutterTest`，并从打包资源加载 `MaterialIcons`。系统字体与内置字体的字形仍有细微差别，但截图与应用使用同一套内置字体，不依赖机器已装字体。`CAMPORT_V4_VISUAL_FONT=/path/to/chinese-font` 可覆盖两族；找不到文件时测试直接失败。
@@ -27,9 +35,14 @@ CAMPORT_V4_VISUAL_DIR=/private/tmp/camport-v4-visual-final \
 | 连接与恢复 | 01 连接相机、02 扫码配对、03 连接失败、13 相机管理 | `connection-<mode>.png` |
 | 日历、图库与预览 | 04 相机日历、05 完整图库、06 单图预览、07 筛选与显示、12 离线缓存、14 拍摄详情 | `browse-<mode>.png` |
 | 导入 | 08 确认导入、09 导入队列、10 导入详情、11 传输失败 | `transfer-<mode>.png` |
-| 旋转与大字号 | 单图预览在 1.5× 字号与旋转后保持当前文件 | `large-text-<theme>-<orientation>.png` |
+| 旋转与大字号 | 单图预览在 1.5× 字号与旋转后保持当前文件 | `large-text-<mode>.png` |
+| 独立截图 | 首页、日历、导入队列、导入详情、全屏预览 | `home-`、`calendar-`、`queue-`、`detail-`、`viewer-` 加 `<mode>.png` |
 
-`<mode>` 为 `light-portrait`、`light-landscape`、`dark-portrait`、`dark-landscape`。共 12 张分组拼图和 4 张大字号单图。分组拼图只加了灰底、编号和场景名；格内是原始渲染画面的完整单元格。
+手机的 `<mode>` 为 `light-portrait`、`light-landscape`、`dark-portrait`、`dark-landscape`，平板增加 `tablet-` 前缀。分组拼图只加了灰底、编号和场景名。
+
+## 2026-12-16 历史截图与验收记录
+
+下方图片与差异说明保留当时的冻结基线核对结果。新版队列缩略图、导入详情预览和平板布局请按上面的命令重新生成。
 
 ### 亮色 · 竖屏（390×844）
 

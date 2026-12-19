@@ -13,6 +13,7 @@ import '../../domain/models/transfer_progress.dart';
 import '../../domain/ports/camera_adapter.dart';
 import '../../domain/ports/import_destination.dart';
 import '../../data/dev_log.dart';
+import '../../data/local/thumbnail_disk_cache.dart';
 
 final class TransferQueueAddResult {
   const TransferQueueAddResult({
@@ -289,11 +290,13 @@ final class TransferQueue extends ChangeNotifier {
 
   Future<List<TransferJob>> add({
     required String cameraId,
+    String? thumbnailNamespace,
     required List<CameraFile> files,
     Directory? destination,
     ImportDestination? target,
   }) async => (await addOrReuse(
     cameraId: cameraId,
+    thumbnailNamespace: thumbnailNamespace,
     files: files,
     destination: destination,
     target: target,
@@ -301,6 +304,7 @@ final class TransferQueue extends ChangeNotifier {
 
   Future<TransferQueueAddResult> addOrReuse({
     required String cameraId,
+    String? thumbnailNamespace,
     required List<CameraFile> files,
     Directory? destination,
     ImportDestination? target,
@@ -376,6 +380,15 @@ final class TransferQueue extends ChangeNotifier {
             cameraId: cameraId,
             fileName: _basename(path),
             sourceVersion: file.thumbnailKey,
+            thumbnailCacheKey: thumbnailNamespace == null
+                ? null
+                : ThumbnailDiskCache.keyFor(
+                    thumbnailNamespace,
+                    file.id,
+                    file.thumbnailKey,
+                    file.byteLength,
+                    file.capturedAt,
+                  ),
             sourceCapturedAt: file.capturedAt,
             sourceName: file.name,
             sourceDirectory: file.directory,

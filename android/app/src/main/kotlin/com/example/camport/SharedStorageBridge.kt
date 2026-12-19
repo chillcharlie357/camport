@@ -3,6 +3,7 @@ package com.example.camport
 import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -11,10 +12,12 @@ import android.provider.MediaStore
 import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
+import android.util.Size
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import io.flutter.plugin.common.StandardMethodCodec
+import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.File
 import java.io.FileInputStream
@@ -44,6 +47,7 @@ class SharedStorageBridge(private val context: Context) : MethodChannel.MethodCa
                 "publish" -> publish(call, result)
                 "find" -> find(call, result)
                 "readPhoto" -> result.success(readPhoto(call))
+                "readThumbnail" -> result.success(readThumbnail(call))
                 "hashPhoto" -> result.success(hashPhoto(call))
                 "listNames" -> listNames(call, result)
                 else -> result.notImplemented()
@@ -169,6 +173,20 @@ class SharedStorageBridge(private val context: Context) : MethodChannel.MethodCa
     private fun mediaUri(value: String): Uri {
         require(MEDIA_URI.matches(value)) { "Invalid MediaStore item URI" }
         return Uri.parse(value)
+    }
+
+    private fun readThumbnail(call: MethodCall): ByteArray? {
+        if (Build.VERSION.SDK_INT < 29) return null
+        val uri = mediaUri(required(call, "uri"))
+        val expectedSize = requireNotNull(call.argument<Number>("size")).toLong()
+        if (expectedSize <= 0 || findByUri(uri)?.size != expectedSize) return null
+        val bitmap = context.contentResolver.loadThumbnail(uri, Size(256, 256), null)
+        return try {
+            val output = ByteArrayOutputStream()
+            if (bitmap.compress(Bitmap.CompressFormat.JPEG, 88, output)) output.toByteArray() else null
+        } finally {
+            bitmap.recycle()
+        }
     }
 
     private fun readPhoto(call: MethodCall): ByteArray {

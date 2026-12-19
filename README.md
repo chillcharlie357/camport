@@ -27,8 +27,10 @@ the first release.
 
 - Home offers four visible entries: QR scan, search while already on the camera
   Wi-Fi, manual LAN IPv4 address and port, and reconnect for a saved camera.
-- The home screen reproduces the frozen v4 layout, colors, icon strokes, type
-  weights, and 190 ms appearance animation in light/dark and portrait/landscape.
+- Home keeps the v4 colors, icon strokes, type weights, and 190 ms entrance
+  animation. In tablet landscape, the cover and connection cards expand to
+  fill both columns. The calendar places camera status and shortcuts above
+  a full-width month grid that uses the remaining height.
   Inter and Noto Sans SC are bundled so the typography does not depend on the
   device's installed fonts. A low-contrast `v<version>` label at the bottom
   reads the installed package version; it stays at the bottom of the viewport
@@ -223,6 +225,22 @@ the first release.
   record and resets temporary path, progress, and verification so a later
   retry recreates `.part`. Media remains regular files with atomic JSON
   queue/metadata state; no SQLite database is introduced.
+- Import queue rows reuse gallery thumbnails. New jobs keep the cache key
+  when available, so a matching thumbnail can appear offline after restart.
+  RAW previews also seed the queue thumbnail cache (bounded to the 512 px
+  thumbnail edge), so newly imported RAW rows do not depend on a prior gallery
+  thumbnail request. Verified shared-storage JPEG/PNG/ARW/DNG/CR2 jobs without
+  a usable cache key, including jobs from earlier builds, can use an Android
+  MediaStore thumbnail offline on Android 10+.
+  Missing, expired or unreadable thumbnails fall back to the folder icon.
+  In landscape, the summary sits beside the list on phones and above it
+  on tablets.
+- Tap a row for the photo and job details. In landscape, the information
+  pane scrolls beside the photo. Tap the photo to open a full-screen view
+  that prefers a verified local JPEG/PNG when available and otherwise uses the
+  cached or MediaStore thumbnail (including RAW). Tap the image to
+  toggle 2× zoom or the empty area to close. Previewing a job never starts
+  a camera download.
 - Import detail shows the actual system-returned save location, retry count,
   latest error, publication and verification results, and local SHA-256.
   Shared-storage jobs can be re-verified, and completed decodable JPEG/PNG
@@ -263,8 +281,15 @@ The v4 home and camera-management flow is covered by widget and runtime tests
 plus a local mock PTP/IP camera (success, refused connection, timeout, identity
 mismatch, and re-entry after forgetting). The home layout was additionally
 checked on a physical Android 17 tablet on 2026-12-16 in light/dark and
-portrait/landscape; full connected-camera V4 device acceptance is still
-pending.
+portrait/landscape. On 2026-12-19 the same tablet was used for an
+offline UI regression of the updated home, calendar, import queue, import
+detail, local original preview, 2× zoom, and rotation while retaining 10
+existing completed jobs; full connected-camera V4 device acceptance and
+phone-size hardware checks are still pending. A later connected run on the
+same tablet with a first-generation ZV-E10 completed sync, gallery, preview,
+shooting detail, and JPEG plus RAW import checkpoints, and found and fixed a
+missing thumbnail for newly imported RAW rows; see
+[V4 acceptance](docs/wiki/V4-Acceptance.md).
 
 Remote capture, live view, camera settings, USB/MTP import, and rating write-back
 are out of scope for the first release.
@@ -298,6 +323,27 @@ On 2026-12-16, a physical Android 17 tablet installed the debug APK and
 confirmed the v4 home screen in light/dark and portrait/landscape with no
 runtime exceptions. That run did not connect a ZV-E10; the rest of the V4
 device matrix remains pending.
+
+On 2026-12-19, the Android 17 tablet installed the updated debug APK over an
+existing installation and retained 10 verified completed jobs. Offline queue
+rows showed real local thumbnails in portrait and landscape after adding a
+verified MediaStore thumbnail fallback for older jobs without a cache key;
+the full-screen local original preview, 2× zoom, blank-area dismissal, and
+portrait/landscape detail layouts worked. No phone-size hardware or live
+camera transfer was tested in this run; see
+[V4 acceptance](docs/wiki/V4-Acceptance.md).
+
+Later on 2026-12-19 the same tablet connected to a first-generation ZV-E10. The
+calendar synced 4,988 files, gallery thumbnails and single-photo previews
+(including embedded RAW previews with EXIF) rendered, and real JPEG and RAW
+imports completed to `Pictures/CamPort` and `Download/CamPort`. A newly
+imported RAW row initially showed the folder icon; RAW previews now seed the
+queue thumbnail cache and verified RAW-family jobs can fall back to MediaStore.
+The rebuilt APK was confirmed offline to show the real RAW thumbnail in the
+queue, import detail, and full-screen view. The camera hotspot was no longer
+scanned after reinstall, so the fixed build was not re-tested while connected;
+disconnect/reconnect, batch confirmation, connected dark theme, and phone
+hardware remain untested.
 
 On 2026-12-13, a first-generation ZV-E10 and an Android device confirmed:
 

@@ -249,6 +249,45 @@ PreviewService _service(
 }
 
 void main() {
+  test('embedded RAW preview seeds the queue thumbnail cache', () async {
+    final root = await Directory.systemTemp.createTemp('preview-queue-thumb');
+    addTearDown(() => root.delete(recursive: true));
+    final disk = ThumbnailDiskCache(
+      directory: Directory('${root.path}/thumbs'),
+    );
+    addTearDown(disk.close);
+    final embedded = _jpeg(width: 1280, height: 720);
+    final camera = _Camera()
+      ..head = _rawHead(embedded.length)
+      ..embedded = embedded;
+    final service = _service(camera, disk: disk);
+    final file = _file();
+    final preview = await service.loadPreview(
+      file,
+      priority: PreviewPriority.current,
+      isNeeded: () => true,
+    );
+    expect(preview?.source, PreviewOrigin.embedded);
+    final key = ThumbnailDiskCache.keyFor(
+      'storage-a',
+      file.id,
+      file.thumbnailKey,
+      file.byteLength,
+      file.capturedAt,
+    );
+    Uint8List? queued;
+    for (var attempt = 0; attempt < 200 && queued == null; attempt++) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      queued = await disk.read(key);
+    }
+    expect(queued, isNotNull);
+    final decoded = img.decodeJpg(queued!);
+    expect(decoded, isNotNull);
+    expect(decoded!.width, lessThanOrEqualTo(CameraAdapter.maxThumbnailEdge));
+    expect(decoded.height, lessThanOrEqualTo(CameraAdapter.maxThumbnailEdge));
+    expect(camera.originalRequests, 0);
+  });
+
   test(
     'rapid swipes discard queued pages and stop after the active header',
     () async {

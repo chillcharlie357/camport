@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 
 import '../../data/dev_log.dart';
 import '../../data/embedded_preview.dart';
+import '../../data/local/thumbnail_disk_cache.dart';
 import '../../data/preview_codec.dart';
 import '../../domain/models/camera_file.dart';
 import '../../domain/models/gallery_entry.dart';
@@ -566,6 +567,7 @@ final class PreviewService {
 
   void _remember(CameraFile file, String key, PreviewImage result) {
     _store(key, result);
+    _rememberQueueThumbnail(file, result);
     final disk = thumbnails.diskCache;
     if (file.thumbnailKey?.isNotEmpty == true &&
         disk != null &&
@@ -574,6 +576,41 @@ final class PreviewService {
         ..first = result.source.index
         ..setAll(1, result.bytes);
       unawaited(disk.write(key, data).catchError((_) {}));
+    }
+  }
+
+  void _rememberQueueThumbnail(CameraFile file, PreviewImage result) {
+    if (file.format != CameraFileFormat.raw) return;
+    final disk = thumbnails.diskCache;
+    final version = file.thumbnailKey;
+    if (disk == null || version == null || version.isEmpty) return;
+    final key = ThumbnailDiskCache.keyFor(
+      thumbnails.namespace,
+      file.id,
+      version,
+      file.byteLength,
+      file.capturedAt,
+    );
+    unawaited(_writeQueueThumbnail(disk, key, result));
+  }
+
+  Future<void> _writeQueueThumbnail(
+    ThumbnailDiskCache disk,
+    String key,
+    PreviewImage result,
+  ) async {
+    try {
+      final existing = await disk.read(key);
+      if (existing != null && existing.isNotEmpty) return;
+      final pixels = await preparePreview(
+        result.bytes,
+        CameraAdapter.maxThumbnailEdge,
+      );
+      final bytes = pixels?.bytes;
+      if (bytes == null || bytes.isEmpty) return;
+      await disk.write(key, bytes);
+    } catch (_) {
+      // A cache is disposable and must never disrupt previewing.
     }
   }
 

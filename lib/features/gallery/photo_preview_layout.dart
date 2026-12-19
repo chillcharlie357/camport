@@ -36,9 +36,6 @@ String photoPreviewCaptureTimeLabel(CameraFile file) {
 bool isPhotoPreviewLandscape(BoxConstraints constraints) =>
     constraints.maxWidth > constraints.maxHeight && constraints.maxWidth >= 520;
 
-double photoPreviewSideWidth(double width) =>
-    (width * 252 / 806).clamp(244.0, 360.0);
-
 /// Fixed black stage that keeps the full photo visible in every app theme.
 final class PhotoPreviewCanvas extends StatelessWidget {
   const PhotoPreviewCanvas({
@@ -150,7 +147,9 @@ final class PhotoPreviewLayout extends StatelessWidget {
               if (panel case final panelWidget?)
                 ConstrainedBox(
                   constraints: BoxConstraints.tightFor(
-                    width: photoPreviewSideWidth(constraints.maxWidth),
+                    width: MediaQuery.sizeOf(context).shortestSide >= 600
+                        ? 330
+                        : 252,
                   ),
                   child: panelWidget,
                 ),

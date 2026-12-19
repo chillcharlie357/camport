@@ -83,6 +83,9 @@ class _VisualSession extends FlowSession
     implements CameraPreviewSource, PreviewRangeSource {
   _VisualSession(this.camera) : super(camera);
 
+  @override
+  String get cacheNamespace => 'visual-camera/card';
+
   final VisualCameraFactory camera;
   final _exifHead = wrapJpegExif(
     buildTiff(ifd0: standardIfd0(), exif: standardExif()),

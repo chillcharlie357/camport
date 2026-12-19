@@ -49,6 +49,30 @@ scripts/check.sh
 
 - 后续变更：本轮核对早于首页底部低对比度版本号的新增；版本号读取、弱化样式与底部布局已由 Flutter widget 测试和视觉捕获覆盖，真机视觉效果待复测。
 
+## Android 平板离线 UI 实机回归（2026-12-19，部分）
+
+本轮在保留设备已有数据的前提下回归新版首页、相机日历、导入队列、导入详情与全屏预览，不替代连接相机后的完整 V4 验收。
+
+- 设备与构建：`25079RPDCC`，Android 17，物理分辨率 1880×3008，密度 450 dpi，系统字体缩放 1.1；当前工作区 debug APK，应用 ID `com.example.camport`，`0.1.0+1`（versionCode 1，targetSdk 36）。
+- 安装与数据保留：设备原有 10 条已完成 JPEG 导入任务（保存目标 `Pictures/CamPort`，校验均为 `matched`）。用与旧安装包签名一致的 debug APK 执行 `adb install -r`，安装后队列恢复事件为 `import.queue.recovered`、`count=10`；未连接相机，未重新下载或改写已有原片。
+- 发现与修复：旧任务的持久化记录没有 `thumbnailCacheKey`，首次安装新版后 10 行全部显示文件夹图标。补充 Android MediaStore 系统缩略图回退后重新构建并覆盖安装：仅对已核验发布、文件大小匹配的 JPEG/PNG 请求系统缩略图，不写入缓存或触发相机传输。复测竖屏和平板横屏队列时 10 行均显示真实照片，离线重启后仍成立。
+- 实机核对：平板横屏首页双栏和日历月视图铺满可用高度，底部无大片空白；手机宽度仅由自动化覆盖。导入队列手机形态为摘要与列表上下布局、平板横屏为摘要与统计在列表上方。导入详情竖屏上图下文、横屏左图右文，长路径与 SHA-256 可在固定操作区上方滚动查看。点照片进入全屏显示已核验的本机 JPEG；单击图片切换 2× 放大并还原，点击右侧空白返回详情，旋转后仍保持同一文件和对应布局。返回日历与首页后页面状态正常。
+- 日志：`scripts/device-acceptance.sh --serial JFX85PGQYLE6NR85 --events 50 --json --system-context` 记录 2 条 `import.queue.recovered` 事件、0 条错误；CamPort 进程日志无 Flutter 异常或 `E/F` 级错误。测试结束后已恢复系统自动旋转设置。
+- 未覆盖：没有第二台手机尺寸真机，未在真机核对手机 390×844/844×390 布局与暗色主题；文件夹图标回退由 widget 测试覆盖，未在真机删除原片复现。未连接第一代 ZV-E10，实时相机 Wi-Fi/PTP 导入、失败重试与断线恢复仍待实测。
+- 后续变更：Android 10 以下的系统缩略图读取返回空，仍由持久化缓存或文件夹图标承接；该限制只在单元测试和代码路径核对中覆盖。
+
+## 连接真实第一代 ZV-E10 的 Android 平板回归（2026-12-19，部分）
+
+同一天稍后，同一台 Android 17 平板连接第一代 ZV-E10 完成连接状态的界面与导入回归。本轮不是完整 V4 验收，失败重试、断线重连与批量确认等仍未覆盖。
+
+- 连接与同步：相机日历识别 `ZV-E10`，显示上次同步 22:19、4,988 个文件及 18 日 72 个；竖屏与平板横屏布局无底部大片空白。截图为 `output/real-ui-20261219/live-calendar-*.png`（产物已忽略，不作为版本库附件）。
+- 图库与预览：完整图库显示真实相机缩略图；`DSC06065.JPG` 先显示低清缩略图，随后升级为「同拍 RAW 内嵌预览 · 13.7 MB」；切到 `DSC06065.ARW`（23.7 MB）显示「内嵌预览 · 非原片」。两者均显示可信 EXIF（35 mm、f/1.7、1/80 s、ISO 100、2026.12.18 21:31），拍摄详情横屏布局正常。
+- 真实导入：JPEG 导入 `Pictures/CamPort`，队列 11/11；RAW 导入 `Download/CamPort`，队列 12/12、共 190.0 MB。任务完成后详情显示实际路径、校验与发布结果。
+- 发现与修复：新导入的 `DSC06065.ARW` 队列行显示文件夹图标。原因是合并卡片以 JPEG 为代表，RAW 预览走内嵌预览不写图库缩略图缓存，而队列在缓存未命中时仅对 JPEG/PNG 启用 MediaStore 回退；实机缓存索引确认 JPEG 键存在、RAW 键缺失，同时 MediaStore 已索引该 ARW（`image/x-sony-arw`，6000×4000）。修复为 RAW 预览写入 512 px 队列缩略图缓存，且已核验发布、共享存储且大小匹配的 JPEG/PNG/ARW/DNG/CR2 任务可回退到 MediaStore 缩略图；详情页同样回退，本机原片查看仍仅限 JPEG/PNG。新增 `test/import_queue_reverify_test.dart` 与 `test/preview_service_test.dart` 用例，针对性测试 52 通过、2 跳过。
+- 修复版复测：重新构建并覆盖安装后，离线实机确认 `DSC06065.ARW` 队列行、导入详情与全屏查看均显示真实照片，详情显示已完成、已发布、重试 0 与 `Downloads/CamPort` 路径。重装后相机热点已不在 Wi-Fi 扫描结果中，平板当前连接本地 Wi-Fi，因此修复版未在连接状态复测。
+- 日志：`scripts/device-acceptance.sh --serial JFX85PGQYLE6NR85 --events 50 --json --system-context` 捕获 44 条 `CAMPORT_EVENT`、0 条无效记录；连接阶段一次保存相机重连因 `CameraWifiUnavailableException` 终止，随后连接在 `CameraStorageUnavailableException` 后重试存储初始化并进入 `connection.ready`，两次导入任务均完成（4.1 s / 6.1 s）。日志无 Flutter 异常、`E/flutter` 或 `FATAL`；测试结束后已恢复系统自动旋转。
+- 未覆盖：修复版连接状态复测、浏览或传输中断开 Wi-Fi 后的重连继续、退后台/重启恢复、批量确认、连接状态暗色主题与手机尺寸真机；这些仍按下方矩阵待实测。
+
 ## Android + 第一代 ZV-E10
 
 2026-12-16 的完整设备验收状态为 **待实测**（首页视觉核对已完成，见上节）。已从当前工作区构建并安装 debug APK（`com.example.camport`，`0.1.0+1`，targetSdk 36）。第一代 ZV-E10 当前不可用，因此下表涉及相机连接、媒体浏览、原片导入与断线恢复的矩阵仍待实测。

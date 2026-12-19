@@ -19,6 +19,21 @@ import 'package:crypto/crypto.dart';
 /// atomically replace the index and retain a recoverable old blob until commit.
 /// This is a cache, not durable storage: power loss can discard recent entries.
 class ThumbnailDiskCache {
+  static String keyFor(
+    String namespace,
+    String fileId,
+    String? version,
+    int length,
+    DateTime? capturedAt,
+  ) => jsonEncode([
+    'thumbnail-v3',
+    namespace,
+    fileId,
+    version,
+    length,
+    capturedAt?.toIso8601String(),
+  ]);
+
   ThumbnailDiskCache({
     required Directory directory,
     this.maxBytes = 64 * 1024 * 1024,

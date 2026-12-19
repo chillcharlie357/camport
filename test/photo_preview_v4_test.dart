@@ -299,9 +299,13 @@ void main() {
         final panel = _rectOf(tester, photoPreviewInfoPanelKey);
         expect(panel.left, greaterThanOrEqualTo(canvas.right - 0.01));
         expect(panel.right, closeTo(844, 0.5));
-        expect(panel.width, closeTo(844 * 252 / 806, 1));
-        expect(canvas.width, closeTo(844 * 554 / 806, 1));
+        expect(panel.width, 252);
+        expect(canvas.width, 592);
         expect(panel.top, closeTo(canvas.top, 0.5));
+        tester.view.physicalSize = const Size(1069, 668);
+        await tester.pumpAndSettle();
+        expect(_rectOf(tester, photoPreviewInfoPanelKey).width, 330);
+        expect(_rectOf(tester, photoPreviewCanvasSurfaceKey).width, 739);
         final image = tester.widget<Image>(
           find.byKey(const ValueKey('compressed-preview-image')),
         );

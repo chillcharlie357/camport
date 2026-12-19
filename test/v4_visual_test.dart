@@ -5,8 +5,10 @@ import 'package:camport/app/app_runtime.dart';
 import 'package:camport/app/camera_transfer_app.dart';
 import 'package:camport/data/adapters/camera_session_factory.dart';
 import 'package:camport/data/local/gallery_preferences.dart';
+import 'package:camport/data/local/thumbnail_disk_cache.dart';
 import 'package:camport/domain/models/transfer_job.dart';
 import 'package:camport/features/gallery/photo_details_panel.dart';
+import 'package:camport/features/gallery/photo_preview_gestures.dart';
 import 'package:camport/features/gallery/photo_preview_layout.dart';
 import 'package:camport/features/gallery/preview_histogram_widget.dart';
 import 'package:flutter/material.dart';
@@ -94,9 +96,16 @@ void main() {
   });
 
   for (final brightness in Brightness.values) {
-    for (final size in [_portrait, _landscape]) {
-      final portrait = size == _portrait;
-      final mode = '${brightness.name}-${portrait ? 'portrait' : 'landscape'}';
+    for (final size in const [
+      _portrait,
+      _landscape,
+      Size(668, 1069),
+      Size(1069, 668),
+    ]) {
+      final portrait = size.height > size.width;
+      final device = size.shortestSide >= 600 ? 'tablet-' : '';
+      final mode =
+          '$device${brightness.name}-${portrait ? 'portrait' : 'landscape'}';
       testWidgets('renders 13 V4 scenes in $mode', (tester) async {
         final previousPreferences = SharedPreferencesAsyncPlatform.instance;
         SharedPreferencesAsyncPlatform.instance =
@@ -140,6 +149,17 @@ void main() {
           camera.failuresBeforeFound = 0;
           camera.downloads = 0;
           await runtime.connectFromQr(credential);
+          final namespace = runtime.thumbnailNamespace!;
+          for (final file in camera.files.take(6)) {
+            final key = ThumbnailDiskCache.keyFor(
+              namespace,
+              file.id,
+              file.thumbnailKey,
+              file.byteLength,
+              file.capturedAt,
+            );
+            await runtime.cache.write(key, camera.photoFor(file.id));
+          }
           await runtime.disconnect();
           return runtime;
         }))!;
@@ -165,6 +185,7 @@ void main() {
           await _tap(tester, find.text('重新搜索'));
           await _waitFor(tester, find.text('2026 年 11 月'));
           await shots.capture(4, find.textContaining('上次同步'));
+          await shots.writeSingle(output, 'calendar-$mode.png', 4);
 
           await _tap(
             tester,
@@ -199,9 +220,27 @@ void main() {
 
           await _seedQueue(tester, runtime, camera);
           await _tap(tester, find.byTooltip('导入队列'));
+          for (final job in runtime.queue.jobs) {
+            await _waitFor(
+              tester,
+              find.descendant(
+                of: find.byKey(Key('job-thumbnail-${job.id}')),
+                matching: find.byWidgetPredicate(
+                  (widget) => widget is RawImage && widget.image != null,
+                ),
+              ),
+            );
+          }
           await shots.capture(9, find.text('导入队列'));
+          await shots.writeSingle(output, 'queue-$mode.png', 9);
           await _tap(tester, find.text(camera.files[0].name));
+          await _waitFor(tester, find.text('点击查看大图'));
           await shots.capture(10, find.text('已通过'));
+          await shots.writeSingle(output, 'detail-$mode.png', 10);
+          await _tap(tester, find.byKey(const Key('detail-photo-expand')));
+          await shots.capture(16, find.byKey(const Key('photo-viewer-image')));
+          await shots.writeSingle(output, 'viewer-$mode.png', 16);
+          await _back(tester);
           await _back(tester);
           await _tap(tester, find.text(camera.files[2].name));
           await shots.capture(11, find.text('最近错误'));
@@ -321,20 +360,35 @@ Future<void> _exercisePreview(
 ) async {
   final canvas = find.byKey(photoPreviewCanvasSurfaceKey);
   final center = tester.getCenter(canvas);
+  final photo = tester
+      .widgetList<RawImage>(
+        find.descendant(of: canvas, matching: find.byType(RawImage)),
+      )
+      .firstWhere((widget) => widget.image != null)
+      .image!;
+  final limit = photoPreviewZoomLimit(
+    viewport: tester.getSize(canvas),
+    imageWidth: photo.width,
+    imageHeight: photo.height,
+  );
   await tester.tapAt(center);
   await tester.pump(const Duration(milliseconds: 50));
   await tester.tapAt(center);
   await tester.pumpAndSettle();
-  expect(find.byTooltip('缩小查看'), findsOneWidget);
-  await _tap(tester, find.byTooltip('缩小查看'));
-  final rotated = size == _portrait ? _landscape : _portrait;
+  if (limit > 1.001) {
+    expect(find.byTooltip('缩小查看'), findsOneWidget);
+    await _tap(tester, find.byTooltip('缩小查看'));
+  } else {
+    expect(find.byTooltip('放大查看'), findsOneWidget);
+  }
+  final rotated = Size(size.height, size.width);
   tester.view.physicalSize = rotated;
   tester.platformDispatcher.textScaleFactorTestValue = 1.5;
   try {
     await shots.capture(15, find.text('DSC_2840.JPG'));
     final rotatedMode = mode.replaceFirst(
-      size == _portrait ? 'portrait' : 'landscape',
-      size == _portrait ? 'landscape' : 'portrait',
+      size.height > size.width ? 'portrait' : 'landscape',
+      size.height > size.width ? 'landscape' : 'portrait',
     );
     await shots.writeSingle(output, 'large-text-$rotatedMode.png', 15);
   } finally {
@@ -353,6 +407,7 @@ Future<void> _seedQueue(
     final target = runtime.importDestination('pictures');
     await runtime.queue.add(
       cameraId: camera.cameraId,
+      thumbnailNamespace: runtime.thumbnailNamespace,
       files: [camera.files[0], camera.files[2]],
       target: target,
     );
@@ -363,7 +418,8 @@ Future<void> _seedQueue(
     ]);
     await runtime.queue.add(
       cameraId: camera.cameraId,
-      files: [camera.files[1]],
+      thumbnailNamespace: runtime.thumbnailNamespace,
+      files: [camera.files[1], camera.files[4], camera.files[5]],
       target: runtime.importDestination('downloads'),
     );
   });

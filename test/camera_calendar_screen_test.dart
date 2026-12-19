@@ -1379,10 +1379,16 @@ void main() {
   }
 
   for (final brightness in Brightness.values) {
-    for (final size in const [Size(390, 844), Size(844, 390)]) {
+    for (final size in const [
+      Size(390, 844),
+      Size(844, 390),
+      Size(668, 1069),
+      Size(1069, 668),
+      Size(1280, 800),
+    ]) {
       final orientation = size.width > size.height ? 'landscape' : 'portrait';
       testWidgets(
-        '$orientation ${brightness.name} layout stays usable without overflow',
+        '$orientation ${brightness.name} $size layout stays usable without overflow',
         (tester) async {
           _usePhoneViewport(tester, size: size);
           final now = DateTime.now();
@@ -1421,6 +1427,17 @@ void main() {
           await _pumpUntil(tester, () => controller.cacheLoaded);
           await tester.pump();
           expect(tester.takeException(), isNull);
+          final tabletWide =
+              size.shortestSide >= 600 && size.width > size.height;
+          if (tabletWide) {
+            final month = tester.getRect(find.byType(PageView));
+            expect(month.width, greaterThan(size.width * .9));
+            expect(month.bottom, greaterThan(size.height - 115));
+            expect(
+              tester.getCenter(find.text('筛选与显示')).dx,
+              greaterThan(size.width / 2),
+            );
+          }
 
           await tester.tap(_dayButton(date));
           await _pumpRoute(tester);
@@ -1430,7 +1447,7 @@ void main() {
           await tester.binding.handlePopRoute();
           await _pumpRoute(tester);
 
-          await _scrollCalendar(tester, 500);
+          if (!tabletWide) await _scrollCalendar(tester, 500);
           final monthLabel = find.text('${now.year} 年 ${now.month} 月');
           await tester.tap(monthLabel);
           await tester.pumpAndSettle();
